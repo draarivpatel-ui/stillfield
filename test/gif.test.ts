@@ -59,36 +59,70 @@ test('looping covers at least two loops and 6 s, including the wrap', () => {
 });
 
 test('Chromium plays 0 and 1 hundredth delays at about 100 ms, and 2 hundredths unchanged', async () => {
-  // Headless Chromium advances GIFs only when it renders, so the page is sampled with screenshots (about 60 a second)
+  // Headless Chromium advances GIFs only when it renders, so the page is sampled with screenshots. A two colour
+  // toggle cannot be measured that way on a slow host: when a screenshot round trip takes longer than the frame
+  // period the samples alias and the count collapses. The playback rate is encoded in the GIF itself instead,
+  // as a cycle of 40 distinct grey levels; the frame advance between two samples divided by the elapsed time is
+  // the rate directly, at any sample rate, as long as one gap spans less than half the cycle. Gaps too long to
+  // be unambiguous are skipped, and jumps beyond the fastest possible real advance are dropped as noise.
   const { chromium } = await import('playwright-core');
   const { PNG } = await import('pngjs');
+
+  const LEVELS = 40;
+  const levelOf = (i: number) => 20 + i * 6;
+  const indexOf = (v: number) => Math.min(LEVELS - 1, Math.max(0, Math.round((v - 20) / 6)));
+
+  const makeClockGif = (delay: number): Uint8Array => {
+    const buf = new Uint8Array(1 << 20);
+    const g = new omggif.GifWriter(buf as unknown as number[], 16, 16, { loop: 0 });
+    const palette: number[] = [];
+    for (let i = 0; i < 64; i++) {
+      const v = levelOf(i % LEVELS);
+      palette.push((v << 16) | (v << 8) | v);
+    }
+    for (let i = 0; i < LEVELS; i++) {
+      g.addFrame(0, 0, 16, 16, new Array(16 * 16).fill(i), { palette, delay, disposal: 0 });
+    }
+    return buf.slice(0, g.end());
+  };
+
   const b = await chromium.launch({ headless: true });
   try {
     const p = await b.newPage();
     const rate = async (delay: number) => {
-      const frames = Array.from({ length: 40 }, (_, i) => ({ color: i % 2, delay }));
-      const src = 'data:image/gif;base64,' + Buffer.from(makeGif(16, 16, frames, 0)).toString('base64');
+      const src = 'data:image/gif;base64,' + Buffer.from(makeClockGif(delay)).toString('base64');
       await p.setContent(`<style>body{margin:0}</style><img src="${src}" width="16" height="16">`);
-      await p.waitForTimeout(200);
-      let last = -1;
-      let changes = 0;
+      await p.waitForTimeout(300);
+      let prevIndex = -1;
+      let prevTime = 0;
+      let advance = 0;
+      let measuredMs = 0;
       const t0 = Date.now();
-      while (Date.now() - t0 < 2000) {
+      while (Date.now() - t0 < 2500) {
         const png = PNG.sync.read(await p.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
-        const v = png.data[(8 * 16 + 8) * 4];
-        if (v !== last) {
-          if (last >= 0) changes++;
-          last = v;
+        const index = indexOf(png.data[(8 * 16 + 8) * 4]);
+        const now = Date.now();
+        if (prevIndex >= 0) {
+          const gap = now - prevTime;
+          if (gap < 350) {
+            const forward = (index - prevIndex + LEVELS) % LEVELS;
+            if (forward <= LEVELS / 2) {
+              advance += forward;
+              measuredMs += gap;
+            }
+          }
         }
+        prevIndex = index;
+        prevTime = now;
       }
-      return changes / ((Date.now() - t0) / 1000);
+      return advance / (measuredMs / 1000);
     };
     const r0 = await rate(0);
     const r1 = await rate(1);
     const r2 = await rate(2);
     const r10 = await rate(10);
-    for (const [d, r] of [[0, r0], [1, r1], [10, r10]]) assert.ok(r > 7 && r < 13, `${d} hundredths: ${r.toFixed(1)} changes a second`);
-    assert.ok(r2 > 25, `2 hundredths: ${r2.toFixed(1)} changes a second`);
+    for (const [d, r] of [[0, r0], [1, r1], [10, r10]]) assert.ok(r > 7 && r < 13, `${d} hundredths: ${r.toFixed(1)} frames a second`);
+    assert.ok(r2 > 25, `2 hundredths: ${r2.toFixed(1)} frames a second`);
   } finally {
     await b.close();
   }

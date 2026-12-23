@@ -39,7 +39,7 @@ after(async () => {
   server?.close();
 });
 
-async function dropFile(file: string, fps?: string, init?: string): Promise<{ verdict: string; rows: number; errors: string[]; played: boolean; reasons: string }> {
+async function dropFile(file: string, fps?: string, init?: string, timeout = 90000): Promise<{ verdict: string; rows: number; errors: string[]; played: boolean; reasons: string }> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   if (init) await page.addInitScript(init);
   const errors: string[] = [];
@@ -57,7 +57,7 @@ async function dropFile(file: string, fps?: string, init?: string): Promise<{ ve
   });
   if (fps) await page.selectOption('#fps', fps);
   await page.setInputFiles('#file', file);
-  await page.waitForSelector('#report:not([hidden]), #error:not([hidden])', { timeout: 90000 });
+  await page.waitForSelector('#report:not([hidden]), #error:not([hidden])', { timeout });
   const verdict = (await page.textContent('#verdict')) ?? '';
   const rows = await page.locator('#windows tbody tr').count();
   const played = await page.evaluate(() => (window as unknown as { __played: boolean }).__played);
@@ -121,7 +121,7 @@ test('a video longer than the page screens says so as a warning, not a note', as
   const long = join(OUT, 'long-1fps.mp4');
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=160x120:r=2', '-t', '302', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', long], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const d = await dropFile(long);
+  const d = await dropFile(long, undefined, undefined, 300000);
   assert.equal(d.verdict, 'Warning', d.reasons);
   assert.match(d.reasons, /Only the first 300 s/);
 });

@@ -316,7 +316,13 @@ async function screenUrl(raw: string, signal: AbortSignal): Promise<void> {
     return;
   }
   const blob = await res.blob();
-  const name = decodeURIComponent(url.pathname.split('/').pop() || url.hostname);
+  const rawName = url.pathname.split('/').pop() || url.hostname;
+  let name = rawName;
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {
+    // keep rawName as it appears in the address when it contains a bare '%'
+  }
   await screenBlob(blob, name, signal);
 }
 

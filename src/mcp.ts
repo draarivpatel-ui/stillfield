@@ -128,6 +128,10 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
+  if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    return;
+  }
   const p = handle(msg).finally(() => pending.delete(p));
   pending.add(p);
 });

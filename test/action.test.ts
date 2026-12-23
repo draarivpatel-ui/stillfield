@@ -37,6 +37,29 @@ test('explicit paths: fails the job on a failing clip and writes SARIF, summary 
   assert.equal(sarif.runs[0].results[0].ruleId, 'general-flash');
 });
 
+test('explicit paths report missing files and unmatched patterns', async () => {
+  const dir = join(OUT, 'action-missing');
+  mkdirSync(dir, { recursive: true });
+  const missing = runAction(dir, { INPUT_PATHS: 'flsh.gif' });
+  assert.equal(missing.code, 2, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /flsh\.gif/);
+
+  copyFileSync(await writeClip('pass-slow-fade', '.gif'), join(dir, 'flash.gif'));
+  const partial = runAction(dir, { INPUT_PATHS: 'flash.gif\nmissing-*.gif' });
+  assert.equal(partial.code, 2, partial.stdout + partial.stderr);
+  assert.match(partial.stdout, /missing-\*\.gif/);
+});
+
+test('explicit paths prefer literal files with glob characters in their names', async () => {
+  const dir = join(OUT, 'action-literal');
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(await writeClip('pass-slow-fade', '.gif'), join(dir, 'flash [1].gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash [1].gif' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PASS flash \[1\]\.gif/);
+  assert.match(r.output, /verdict=pass/);
+});
+
 test('changed files mode: screens only media added by the last commit of a pull request', async () => {
   const dir = join(OUT, 'action-repo');
   rmSync(dir, { recursive: true, force: true });
@@ -68,6 +91,16 @@ test('fail-on warn fails the job on a warning', async () => {
   mkdirSync(dir, { recursive: true });
   assert.equal(runAction(dir, { INPUT_PATHS: warn }).code, 0);
   assert.equal(runAction(dir, { INPUT_PATHS: warn, INPUT_FAIL_ON: 'warn' }).code, 1);
+});
+
+test('a bad fail-on input stops the job with exit 2', () => {
+  const dir = join(OUT, 'action-bad-fail-on');
+  mkdirSync(dir, { recursive: true });
+  for (const bad of ['warning', 'Warn']) {
+    const r = runAction(dir, { INPUT_PATHS: 'none.mp4', INPUT_FAIL_ON: bad });
+    assert.equal(r.code, 2);
+    assert.match(r.stdout, /fail-on must be/);
+  }
 });
 
 test('changed files mode finds media with non ASCII names (git path quoting is off)', async () => {
@@ -145,4 +178,14 @@ test('a push of several commits screens all of them from a checkout with fetch-d
   assert.match(r.stdout, /FAIL first\.gif/, r.stdout + r.stderr);
   assert.match(r.stdout, /third\.gif/);
   assert.equal(r.code, 1);
+});
+
+test('unreadable files appear in the summary without counting as screened', () => {
+  const dir = join(OUT, 'action-broken');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'broken.gif'), 'not a GIF');
+  const r = runAction(dir, { INPUT_PATHS: 'broken.gif' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.summary, /Screened 0 files/);
+  assert.match(r.summary, /broken\.gif.*NOT SCREENED/);
 });

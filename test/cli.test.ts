@@ -1,9 +1,10 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { OUT, clip, runCli, writeClip, writePngFolder } from './helpers.ts';
 
 const MP4_CASES = [
@@ -81,6 +82,21 @@ test('SARIF 2.1.0 output', async () => {
   assert.match(res[0].message.text, /not a certification/);
 });
 
+test('SARIF output to stdout prints clean JSON and rejects --json', async () => {
+  const file = await writeClip('fail-red-4hz', '.mp4');
+  const r = runCli([file, '--sarif', '-', '--no-color']);
+  assert.equal(r.code, 1);
+  const s = JSON.parse(r.stdout);
+  assert.equal(s.version, '2.1.0');
+  assert.ok(s.runs[0].results.length >= 1);
+  assert.match(r.stderr, /FAIL|red-flash/);
+
+  const conflict = runCli([file, '--json', '--sarif', '-']);
+  assert.equal(conflict.code, 2);
+  assert.equal(conflict.stdout, '');
+  assert.match(conflict.stderr, /--json and --sarif -/);
+});
+
 test('missing ffmpeg gives a clear message and exit code 2', async () => {
   const file = await writeClip('pass-full-2hz', '.mp4');
   const r = runCli([file], { FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe' });
@@ -133,4 +149,15 @@ test('without ffmpeg a video is reported and the other inputs are still screened
   // how to install ffmpeg is said once, however many videos there are
   assert.equal(r.stderr.match(/ffmpeg\.org/g)?.length, 1, r.stderr);
   assert.equal(r.stderr.match(/pass-full-2hz\.mp4/g)?.length, 2, r.stderr);
+});
+
+test('--fix rejects folders, PNGs, local pages and file URLs before screening', () => {
+  const folder = writePngFolder('pass-full-2hz');
+  const page = join(OUT, 'fix-input.html');
+  writeFileSync(page, '<p>Still</p>');
+  for (const input of [folder, join(folder, 'frame0.png'), page, pathToFileURL(page).href]) {
+    const r = runCli([input, '--fix']);
+    assert.equal(r.code, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /--fix works on video files and GIFs/);
+  }
 });

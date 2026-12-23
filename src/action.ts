@@ -42,6 +42,21 @@ export function changedFiles(exts: Set<string>): string[] {
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)) && existsSync(f));
 }
 
+function explicitFiles(patterns: string[]): string[] {
+  const files = new Set<string>();
+  const unmatched: string[] = [];
+  for (const pattern of patterns) {
+    // An existing literal path takes precedence over glob syntax in its name.
+    const matches = existsSync(pattern) ? [pattern] : /[*?[{]/.test(pattern) ? globSync(pattern) : [];
+    if (!matches.length) unmatched.push(pattern);
+    for (const path of matches) files.add(path);
+  }
+  if (unmatched.length) {
+    throw new Error(`paths did not match any files: ${unmatched.map((p) => JSON.stringify(p)).join(', ')}`);
+  }
+  return [...files];
+}
+
 function rank(v: Report['verdict']): number {
   return v === 'fail' ? 2 : v === 'warn' ? 1 : 0;
 }
@@ -49,13 +64,12 @@ function rank(v: Report['verdict']): number {
 async function main(): Promise<number> {
   const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
-  const files = patterns.length
-    ? [...new Set(patterns.flatMap((p) => (/[*?[{]/.test(p) ? globSync(p) : [p])))].filter((f) => existsSync(f))
-    : changedFiles(exts);
   const area = (env('INPUT_AREA', 'wcag') || 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`area must be wcag, understanding or frame (got "${area}")`);
   const display = parseDisplay(env('INPUT_DISPLAY', 'auto') || 'auto');
-  const failOn = env('INPUT_FAIL_ON', 'fail');
+  const failOn = env('INPUT_FAIL_ON', 'fail') || 'fail';
+  if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
+  const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const reports: Report[] = [];
   const rows: string[] = [];
@@ -77,6 +91,7 @@ async function main(): Promise<number> {
       }
     } catch (e) {
       errors++;
+      rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED | | | | |`);
       console.log(`::error file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(e instanceof Error ? e.message : String(e))}`);
     }
   }
@@ -86,7 +101,7 @@ async function main(): Promise<number> {
     '## Stillfield',
     '',
     files.length
-      ? `Screened ${files.length} file${files.length === 1 ? '' : 's'} against WCAG 2.2 SC 2.3.1 (area rule \`${area}\`).`
+      ? `Screened ${reports.length} file${reports.length === 1 ? '' : 's'} against WCAG 2.2 SC 2.3.1 (area rule \`${area}\`).`
       : 'No changed media files to screen.',
     '',
     ...(rows.length

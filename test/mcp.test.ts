@@ -1,5 +1,6 @@
 // The MCP server, driven by the official MCP TypeScript SDK client over stdio.
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -41,4 +42,16 @@ test('screen_media over MCP stdio with the SDK client', async () => {
   } finally {
     await client.close();
   }
+});
+
+test('invalid JSON-RPC values return errors without stopping the server', () => {
+  const ping = { jsonrpc: '2.0', id: 7, method: 'ping' };
+  const input = [null, 5, 'text', [], ping].map((v) => JSON.stringify(v)).join('\n') + '\n';
+  const r = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'src', 'mcp.ts')], {
+    input, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const replies = r.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  const invalid = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+  assert.deepEqual(replies, [invalid, invalid, invalid, invalid, { jsonrpc: '2.0', id: 7, result: {} }]);
 });

@@ -190,3 +190,13 @@ test('a file dropped on the drop zone is screened once', async () => {
   assert.equal(await count(page, '__workers'), 1);
   await page.close();
 });
+
+test('a URL whose file cannot be decoded says so', async () => {
+  const page = await openPage();
+  await page.route('**/not-a-video.png', (r) => r.fulfill({ contentType: 'image/png', body: 'not a video' }));
+  await page.fill('#url', `${base}/not-a-video.png`);
+  await page.press('#url', 'Enter');
+  await page.waitForSelector('#error:not([hidden])', { timeout: 10000 });
+  assert.match((await page.textContent('#error-text')) ?? '', /cannot decode this video/);
+  await page.close();
+});

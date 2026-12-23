@@ -508,7 +508,7 @@ function setup(): void {
   $('url-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const u = ($('url') as HTMLInputElement).value.trim();
-    if (u) screenUrl(u);
+    if (u) screenUrl(u).catch((err) => fail(err instanceof Error ? err.message : String(err)));
   });
   $('cancel').addEventListener('click', () => {
     cancelled = true;

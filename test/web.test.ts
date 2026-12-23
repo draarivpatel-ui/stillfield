@@ -242,3 +242,20 @@ test('a screened or stopped video is let go', async () => {
   await page.waitForFunction(() => (window as unknown as { __urls: number }).__urls === 0, null, { timeout: 10000 });
   await page.close();
 });
+
+test('a URL with a bare % in its name is screened and shown as is', async () => {
+  const page = await openPage();
+  const body = await readFile(await writeClip('pass-full-2hz', '.gif'));
+  await page.route('**/100%.gif', (r) => r.fulfill({ contentType: 'image/gif', body }));
+  await page.route('**/my%20clip.gif', (r) => r.fulfill({ contentType: 'image/gif', body }));
+
+  await page.fill('#url', `${base}/100%.gif`);
+  await page.press('#url', 'Enter');
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  assert.match((await page.textContent('#media-line')) ?? '', /100%\.gif/);
+
+  await page.fill('#url', `${base}/my%20clip.gif`);
+  await page.press('#url', 'Enter');
+  await page.waitForFunction(() => /my clip\.gif/.test(document.getElementById('media-line')?.textContent ?? ''), null, { timeout: 60000 });
+  await page.close();
+});

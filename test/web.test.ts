@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -160,4 +160,33 @@ test('a video whose length reads Infinity until its end is read is screened to i
   assert.equal(d.verdict, 'Pass', d.reasons);
   assert.doesNotMatch(d.reasons, /Infinity|300 s/);
   assert.ok(Date.now() - t0 < 45000, `took ${Date.now() - t0} ms`);
+});
+
+/** A page that counts the workers it starts and the object URLs it still holds. */
+async function openPage(): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.addInitScript(`(() => {
+    window.__workers = 0;
+    window.__urls = 0;
+    window.Worker = class extends Worker { constructor(...a) { super(...a); window.__workers++; } };
+    const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+    URL.createObjectURL = (b) => { window.__urls++; return create.call(URL, b); };
+    URL.revokeObjectURL = (u) => { window.__urls--; revoke.call(URL, u); };
+  })();`);
+  await page.goto(`${base}/index.html`);
+  return page;
+}
+const count = (page: Page, name: '__workers' | '__urls') => page.evaluate((n) => (window as unknown as Record<string, number>)[n], name);
+
+test('a file dropped on the drop zone is screened once', async () => {
+  const page = await openPage();
+  const gif = (await readFile(await writeClip('pass-full-2hz', '.gif'))).toString('base64');
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'clip.gif', { type: 'image/gif' }));
+    document.getElementById('drop')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+  }, gif);
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  assert.equal(await count(page, '__workers'), 1);
+  await page.close();
 });

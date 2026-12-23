@@ -497,16 +497,14 @@ function setup(): void {
     e.preventDefault();
     drop.classList.toggle('is-over', on);
   };
-  for (const t of [drop, document.body]) {
-    t.addEventListener('dragover', over(true) as EventListener);
-    t.addEventListener('dragleave', over(false) as EventListener);
-    t.addEventListener('drop', ((e: DragEvent) => {
-      e.preventDefault();
-      drop.classList.remove('is-over');
-      const f = e.dataTransfer?.files?.[0];
-      if (f) start(f, f.name);
-    }) as EventListener);
-  }
+  // The whole page takes a drop. The zone is part of it, so it needs no listeners of its own.
+  document.body.addEventListener('dragover', over(true));
+  document.body.addEventListener('dragleave', over(false));
+  document.body.addEventListener('drop', (e) => {
+    over(false)(e);
+    const f = e.dataTransfer?.files?.[0];
+    if (f) start(f, f.name);
+  });
   $('url-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const u = ($('url') as HTMLInputElement).value.trim();

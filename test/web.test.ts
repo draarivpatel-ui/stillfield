@@ -200,3 +200,32 @@ test('a URL whose file cannot be decoded says so', async () => {
   assert.match((await page.textContent('#error-text')) ?? '', /cannot decode this video/);
   await page.close();
 });
+
+test('Stop during a download ends the job', async () => {
+  const page = await openPage();
+  const body = await readFile(await writeClip('pass-full-2hz', '.gif'));
+  await page.route('**/slow.gif', async (r) => {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    await r.fulfill({ contentType: 'image/gif', body }).catch(() => {});
+  });
+  await page.fill('#url', `${base}/slow.gif`);
+  await page.press('#url', 'Enter');
+  await page.waitForSelector('#busy:not([hidden])');
+  await page.click('#cancel');
+  await page.waitForTimeout(4000);
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await count(page, '__workers'), 0);
+  await page.close();
+});
+
+test('a URL that fails replaces the video being screened', async () => {
+  const page = await openPage();
+  await page.setInputFiles('#file', await writeClip('pass-full-2hz', '.mp4'));
+  await page.waitForFunction(() => /screened/.test(document.getElementById('busy-detail')!.textContent ?? ''), null, { timeout: 30000 });
+  await page.fill('#url', `${base}/missing.mp4`);
+  await page.press('#url', 'Enter');
+  await page.waitForSelector('#error:not([hidden])', { timeout: 10000 });
+  await page.waitForTimeout(2000);
+  assert.match((await page.textContent('#error:not([hidden]) #error-text', { timeout: 1000 })) ?? '', /404/);
+  await page.close();
+});

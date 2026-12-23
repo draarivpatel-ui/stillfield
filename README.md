@@ -2,7 +2,7 @@
 
 [![A frame from the Stillfield launch film: the web page's Fail verdict, 5.5 flashes a second and 404% of the area limit, above the flash rate chart. Select to watch the film.](docs/launch/poster.jpg)](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4)
 
-[Watch the launch film](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4) (43 s, 1920 x 1080, MP4) · [Try it in your browser](https://aariv.me/stillfield/) · [Release v0.1.0](https://github.com/draarivpatel-ui/stillfield/releases/tag/v0.1.0)
+[Watch the launch film](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4) (43 s, 1920 x 1080, MP4) · [Try it in your browser](https://aariv.xyz/stillfield/) · [Release v0.1.0](https://github.com/draarivpatel-ui/stillfield/releases/tag/v0.1.0)
 
 ![The Stillfield web page showing a failing result: the verdict, a flash rate chart, the worst window, a map of the 10 degree field and the reduced flash filter's before and after. The clip is synthetic and shown only as still frames.](docs/screenshots/report-desktop.png)
 
@@ -16,7 +16,7 @@ reduced flash version of a failing clip and screen it again, and runs four ways:
 - a command line tool for files, folders of frames and web pages;
 - a GitHub Action that screens the media files a pull request changes;
 - an MCP server, so a coding agent can screen the animations and videos it makes;
-- [a web page](https://aariv.me/stillfield/) that screens a dropped video or GIF on your own computer. Nothing is
+- [a web page](https://aariv.xyz/stillfield/) that screens a dropped video or GIF on your own computer. Nothing is
   uploaded, and the dropped file is never played: results are numbers, charts and still frames.
 
 The name comes from that last rule. The page shows the field of view as stills and numbers and never replays the
@@ -107,7 +107,7 @@ videos.
 
 ### Web page
 
-Use it at [aariv.me/stillfield](https://aariv.me/stillfield/), or run `npm run build:web` and serve `web/` from any
+Use it at [aariv.xyz/stillfield](https://aariv.xyz/stillfield/), or run `npm run build:web` and serve `web/` from any
 static host. Drop a video or GIF, or paste a media URL; it is decoded by seeking frame by frame and screened in a Web
 Worker. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
 the command line.

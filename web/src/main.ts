@@ -151,6 +151,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   v.preload = 'auto';
   v.playsInline = true;
   v.src = url;
+  const release = () => {
+    v.removeAttribute('src');
+    v.load();
+    URL.revokeObjectURL(url);
+  };
   try {
     await new Promise<void>((res, rej) => {
       v.addEventListener('loadeddata', () => res(), { once: true });
@@ -221,26 +226,30 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       `Decoded by this browser and sampled at ${Number.isInteger(fps) ? fps : fps.toFixed(3)} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
     runJob(signal, async (w) => {
-      post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
-      const n = Math.floor(total * fps + 1e-6);
-      for (let i = 0; i < n; i++) {
-        if (signal.aborted) return;
-        const t = i / fps;
-        const end = Number.isFinite(v.duration) ? v.duration : total;
-        if (!lengthKnown && t >= end) break;
-        const target = Math.min(end - 1e-3, t + 0.5 / fps);
-        await new Promise<void>((res) => {
-          v.addEventListener('seeked', () => res(), { once: true });
-          v.currentTime = target;
-        });
-        ctx.drawImage(v, 0, 0, fw, fh);
-        const img = ctx.getImageData(0, 0, fw, fh);
-        post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
+      try {
+        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
+        const n = Math.floor(total * fps + 1e-6);
+        for (let i = 0; i < n; i++) {
+          if (signal.aborted) return;
+          const t = i / fps;
+          const end = Number.isFinite(v.duration) ? v.duration : total;
+          if (!lengthKnown && t >= end) break;
+          const target = Math.min(end - 1e-3, t + 0.5 / fps);
+          await new Promise<void>((res) => {
+            v.addEventListener('seeked', () => res(), { once: true });
+            v.currentTime = target;
+          });
+          ctx.drawImage(v, 0, 0, fw, fh);
+          const img = ctx.getImageData(0, 0, fw, fh);
+          post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
+        }
+        post(w, { type: 'end' });
+      } finally {
+        release();
       }
-      post(w, { type: 'end' });
     }, name, false, total);
   } catch (err) {
-    URL.revokeObjectURL(url);
+    release();
     throw err;
   }
 }

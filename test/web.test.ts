@@ -229,3 +229,16 @@ test('a URL that fails replaces the video being screened', async () => {
   assert.match((await page.textContent('#error:not([hidden]) #error-text', { timeout: 1000 })) ?? '', /404/);
   await page.close();
 });
+
+test('a screened or stopped video is let go', async () => {
+  const page = await openPage();
+  const file = await writeClip('pass-full-2hz', '.mp4');
+  await page.setInputFiles('#file', file);
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  assert.equal(await count(page, '__urls'), 0, 'after a finished screen');
+  await page.setInputFiles('#file', file);
+  await page.waitForSelector('#busy:not([hidden])');
+  await page.click('#cancel');
+  await page.waitForFunction(() => (window as unknown as { __urls: number }).__urls === 0, null, { timeout: 10000 });
+  await page.close();
+});

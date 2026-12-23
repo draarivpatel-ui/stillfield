@@ -123,3 +123,14 @@ test('a video with a 90 degree display rotation is screened upright, not squashe
   assert.equal(rep.wcag231, 'fail');
   assert.ok(rep.media.notes.some((n: string) => /rotation/.test(n)));
 });
+
+test('without ffmpeg a video is reported and the other inputs are still screened', async () => {
+  const video = await writeClip('pass-full-2hz', '.mp4');
+  const gif = await writeClip('fail-full-4hz', '.gif');
+  const r = runCli([video, video, gif, '-q'], { FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe' });
+  assert.equal(r.code, 2);
+  assert.match(r.stdout, /FAIL .*fail-full-4hz\.gif/);
+  // how to install ffmpeg is said once, however many videos there are
+  assert.equal(r.stderr.match(/ffmpeg\.org/g)?.length, 1, r.stderr);
+  assert.equal(r.stderr.match(/pass-full-2hz\.mp4/g)?.length, 2, r.stderr);
+});

@@ -123,6 +123,8 @@ async function main(argv: string[]): Promise<number> {
   /** One entry per input that produced a report: written by --json and by --out. */
   const jsonOut: unknown[] = [];
   let code = 0;
+  /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
+  let toolMissing = false;
   for (const input of inputs) {
     try {
       let report: Report;
@@ -160,10 +162,11 @@ async function main(argv: string[]): Promise<number> {
       const written = values.fix ? reports[reports.length - 1] : null;
       if (written && written.wcag231 !== 'fail' && !written.complete) code = 2;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const missing = e instanceof ToolMissingError;
+      const msg = missing && toolMissing ? 'not screened, ffmpeg is missing (see above)' : e instanceof Error ? e.message : String(e);
+      if (missing) toolMissing = true;
       console.error(`stillfield: ${input}: ${msg}`);
       code = 2;
-      if (e instanceof ToolMissingError) break;
     }
   }
   const single = inputs.length === 1 && jsonOut.length === 1;

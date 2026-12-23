@@ -16,7 +16,7 @@ let browser: Browser;
 const types: Record<string, string> = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 before(async () => {
-  const b = spawnSync('npm', ['run', 'build:web', '--silent'], { cwd: join(root, '..'), encoding: 'utf8' });
+  const b = spawnSync('npm run build:web --silent', { cwd: join(root, '..'), encoding: 'utf8', shell: true });
   assert.equal(b.status, 0, b.stderr);
   server = createServer(async (req, res) => {
     const p = normalize(decodeURIComponent((req.url ?? '/').split('?')[0])).replace(/^(\.\.[/\\])+/, '');

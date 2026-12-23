@@ -163,7 +163,8 @@ test('page mode reads local images only from inside the page folder, and only re
   // a FIFO inside the folder: reading it would block forever. The image is lazy and far below, so Chromium never
   // loads it, but its URL is on the page.
   const fifo = join(dir, 'pipe.gif');
-  if (!existsSync(fifo)) spawnSync('mkfifo', [fifo]);
+  const hasFifo = process.platform !== 'win32'; // Windows has no mkfifo; the other checks still run there
+  if (hasFifo && !existsSync(fifo)) spawnSync('mkfifo', [fifo]);
   const link = join(dir, 'escape.gif');
   rmSync(link, { force: true });
   symlinkSync(gif, link);
@@ -178,7 +179,7 @@ test('page mode reads local images only from inside the page folder, and only re
   assert.equal(rep.complete, false, msgs(rep));
   const refused = rep.reasons.find((x) => x.code === 'uncontrolled-content' && /not read/.test(x.message));
   assert.ok(refused, msgs(rep));
-  for (const name of ['pipe.gif', 'fail-full-4hz.gif', 'escape.gif']) assert.match(refused.message, new RegExp(name.replace('.', '\\.')));
+  for (const name of [...(hasFifo ? ['pipe.gif'] : []), 'fail-full-4hz.gif', 'escape.gif']) assert.match(refused.message, new RegExp(name.replace('.', '\\.')));
   // none of them was read and found animated: the files outside the folder were never opened
   assert.ok(!rep.reasons.some((x) => /animated image/.test(x.message)), msgs(rep));
 });

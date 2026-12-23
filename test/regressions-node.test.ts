@@ -14,6 +14,8 @@ const ff = (...a: string[]) => {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...a], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
 };
+// these tests stand in for ffmpeg or ffprobe with a #!/bin/sh script, which Windows cannot execute
+const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
@@ -78,7 +80,7 @@ test('--fix-out that names the input by another spelling or link is refused, inp
   assert.equal(hash(copy), h);
 });
 
-test('a failed --fix write deletes only its own file, never one already at --fix-out', async () => {
+test('a failed --fix write deletes only its own file, never one already at --fix-out', { skip: noShell }, async () => {
   const src = await writeClip('fail-full-4hz', '.gif');
   const input = join(OUT, 'fail-enc-in.gif');
   copyFileSync(src, input);
@@ -99,7 +101,7 @@ test('a failed --fix write deletes only its own file, never one already at --fix
   assert.deepEqual(left, []);
 });
 
-test('--fix reports that the written file was not fully screened when its screen is incomplete', async () => {
+test('--fix reports that the written file was not fully screened when its screen is incomplete', { skip: noShell }, async () => {
   // simulated by an ffprobe that claims the written file holds 60 s and 1800 frames, far more than it does
   const src = await writeClip('fail-full-4hz', '.mp4');
   const out = join(OUT, 'fix-after-incomplete.mp4');

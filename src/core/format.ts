@@ -2,9 +2,10 @@
 import type { Report } from './types.ts';
 
 export function fmtTime(s: number): string {
-  const m = Math.floor(s / 60);
-  const r = s - m * 60;
-  return `${m}:${r.toFixed(2).padStart(5, '0')}`;
+  // Rounded before it is split, so 59.996 s is a full minute and not 60.00 seconds.
+  const hundredths = Math.round(s * 100);
+  const m = Math.floor(hundredths / 6000);
+  return `${m}:${((hundredths - m * 6000) / 100).toFixed(2).padStart(5, '0')}`;
 }
 
 const LABEL: Record<Report['verdict'], string> = { pass: 'PASS', warn: 'WARN', fail: 'FAIL' };

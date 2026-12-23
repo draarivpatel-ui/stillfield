@@ -18,6 +18,13 @@ function gitDiff(args: string[]): string[] {
   return r.stdout.split('\0').filter(Boolean);
 }
 
+/** A push of several commits starts before a shallow checkout does, so that one commit is fetched. */
+function fetchCommit(sha: string): void {
+  if (spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`]).status === 0) return;
+  const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', sha], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`The commit before this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+}
+
 /** Media files changed by this pull request or push. */
 export function changedFiles(exts: Set<string>): string[] {
   let files: string[] = [];
@@ -27,6 +34,7 @@ export function changedFiles(exts: Set<string>): string[] {
     // actions/checkout checks out the merge commit; its first parent is the base branch
     files = gitDiff(['HEAD^1', 'HEAD']);
   } else if (payload.before && !/^0+$/.test(payload.before)) {
+    fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);

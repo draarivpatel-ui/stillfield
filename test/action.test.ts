@@ -109,3 +109,40 @@ test('a bad area input stops the job with exit 2', () => {
   assert.equal(r.code, 2);
   assert.match(r.stdout, /area must be/);
 });
+
+test('a push of several commits screens all of them from a checkout with fetch-depth 2', async () => {
+  const dir = join(OUT, 'action-push');
+  rmSync(dir, { recursive: true, force: true });
+  const origin = join(dir, 'origin');
+  const checkout = join(dir, 'checkout');
+  mkdirSync(origin, { recursive: true });
+  const g = (cwd: string, ...a: string[]) => {
+    const r = spawnSync('git', a, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  g(origin, 'init', '-q');
+  g(origin, 'config', 'user.email', 'test@example.invalid');
+  g(origin, 'config', 'user.name', 'test');
+  // GitHub also hands out a commit asked for by its id
+  g(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const commit = async (file: string, clip: string | null) => {
+    if (clip) copyFileSync(await writeClip(clip, '.gif'), join(origin, file));
+    else writeFileSync(join(origin, file), file);
+    g(origin, 'add', '.');
+    g(origin, 'commit', '-qm', file);
+    return g(origin, 'rev-parse', 'HEAD');
+  };
+  const before = await commit('base.txt', null);
+  await commit('first.gif', 'fail-red-4hz');
+  await commit('second.txt', null);
+  const after = await commit('third.gif', 'pass-full-2hz');
+  g(dir, 'clone', '-q', '--depth', '2', `file://${origin}`, checkout);
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', before], { cwd: checkout }).status, 0, 'the checkout must not hold the commit before the push');
+  const event = join(dir, 'event.json');
+  writeFileSync(event, JSON.stringify({ before, after }));
+  const r = runAction(checkout, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.match(r.stdout, /FAIL first\.gif/, r.stdout + r.stderr);
+  assert.match(r.stdout, /third\.gif/);
+  assert.equal(r.code, 1);
+});

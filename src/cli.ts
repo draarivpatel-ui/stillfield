@@ -135,7 +135,10 @@ async function main(argv: string[]): Promise<number> {
       let report: Report;
       if (values.fix) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
-        if (/^file:\/\//i.test(input) || /\.(?:html?|a?png)$/i.test(input) || statSync(input).isDirectory()) {
+        // FFmpeg can open a photo as a one-frame video. Reject known image formats
+        // here rather than restricting the video containers it can handle.
+        const pageOrImage = /\.(?:html?|a?png|jpe?g|jpe|jfif|webp|bmp|tiff?|avif|hei[cf]|svgz?|ico|jxl|p[bgpna]m)$/i.test(input);
+        if (/^file:\/\//i.test(input) || pageOrImage || statSync(input).isDirectory()) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
         }
         const res = await fix(input, fixOut, opts);

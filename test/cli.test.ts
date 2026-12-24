@@ -161,3 +161,14 @@ test('--fix rejects folders, PNGs, local pages and file URLs before screening', 
     assert.match(r.stderr, /--fix works on video files and GIFs/);
   }
 });
+
+test('--fix rejects other still-image files before probing them as videos', () => {
+  const inputs = ['photo.JPG', 'photo.jpeg', 'scan.webp', 'icon.bmp', 'scan.tiff', 'phone.heic'].map((name) => join(OUT, name));
+  for (const input of inputs) writeFileSync(input, '');
+  const r = runCli([...inputs, '--fix'], { FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe' });
+  assert.equal(r.code, 2);
+  for (const input of inputs) {
+    assert.ok(r.stderr.includes(`stillfield: ${input}: --fix works on video files and GIFs only.`), r.stderr);
+  }
+  assert.equal(r.stdout, '');
+});

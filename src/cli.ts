@@ -135,7 +135,11 @@ async function main(argv: string[]): Promise<number> {
       let report: Report;
       if (values.fix) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
-        if (/^file:\/\//i.test(input) || /\.(?:html?|a?png)$/i.test(input) || statSync(input).isDirectory()) {
+        if (
+          /^file:\/\//i.test(input) ||
+          /\.(?:html?|a?png|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          statSync(input).isDirectory()
+        ) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
         }
         const res = await fix(input, fixOut, opts);

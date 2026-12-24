@@ -151,6 +151,28 @@ test('without ffmpeg a video is reported and the other inputs are still screened
   assert.equal(r.stderr.match(/pass-full-2hz\.mp4/g)?.length, 2, r.stderr);
 });
 
+test('--fix rejects still image extensions before screening', () => {
+  const output = join(OUT, 'still-image-fix.reduced.mp4');
+  const extensions = [
+    'jpg', 'jpeg', 'jpe', 'jfif', 'webp', 'bmp', 'dib', 'tif', 'tiff', 'avif', 'heic', 'heif',
+    'jxl', 'ico', 'svg', 'pbm', 'pgm', 'ppm', 'pnm', 'pam', 'png', 'apng',
+  ];
+  for (const ext of extensions) {
+    for (const suffix of [ext, ext.toUpperCase()]) {
+      const input = join(OUT, `fix-still.${suffix}`);
+      // The contents must never be decoded, and no external tools are needed.
+      writeFileSync(input, 'not encoded media');
+      const r = runCli([input, '--fix', '--fix-out', output], {
+        FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
+      });
+      assert.equal(r.code, 2, input + ': ' + r.stdout + r.stderr);
+      assert.equal(r.stdout, '', input);
+      assert.match(r.stderr, /--fix works on video files and GIFs only\. Use a local media file\./, input);
+      assert.equal(existsSync(output), false, input);
+    }
+  }
+});
+
 test('--fix rejects folders, PNGs, local pages and file URLs before screening', () => {
   const folder = writePngFolder('pass-full-2hz');
   const page = join(OUT, 'fix-input.html');

@@ -39,6 +39,9 @@ npm run build && npm link              # optional: a `stillfield` command from d
 npx playwright-core install chromium   # only for screening web pages
 ```
 
+`npm link` writes into npm's global folder. If it answers EACCES on Linux, either use the `node` form above or first
+choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
+
 The commands below write `stillfield` for either form.
 
 ## Use
@@ -83,9 +86,9 @@ jobs:
   flashing:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 2 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - uses: draarivpatel-ui/stillfield@v0.1.0   # screens media files changed by the pull request
         with: { fail-on: fail }
@@ -141,7 +144,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 
 ### Proof
 
-- `npm test` runs 140 tests (unit, end to end, browser): colour maths against hand computed values, 23 synthetic
+- `npm test` runs about 150 tests (unit, end to end, browser): colour maths against hand computed values, 23 synthetic
   clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes a second, small area,
   saturated red at constant luminance, red starting from an in between pink, smooth red fades, slow fades, smooth
   multi frame fades, borderlines at exactly 3 a second and at 85% and 117% of the area limit, counter phase flashing,

@@ -68,6 +68,19 @@ async function dropFile(file: string, fps?: string, init?: string, timeout = 900
   return { verdict, rows, errors, played, reasons };
 }
 
+test('the Before and After canvases have an accessible name', async () => {
+  const html = await readFile(join(root, 'index.html'), 'utf8');
+  const tag = (id: string) => html.match(new RegExp(`<canvas[^>]*\\bid="${id}"[^>]*>`))?.[0] ?? '';
+  const label = (t: string) => /\baria-label="([^"]+)"/.exec(t)?.[1] ?? '';
+  const before = tag('still-before');
+  const after = tag('still-after');
+  assert.match(before, /\brole="img"/, 'the Before canvas needs role="img"');
+  assert.match(after, /\brole="img"/, 'the After canvas needs role="img"');
+  assert.match(label(before), /before/i, 'the Before canvas needs an aria-label that says what it shows');
+  assert.match(label(after), /after/i, 'the After canvas needs an aria-label that says what it shows');
+  assert.notEqual(label(before), label(after), 'the two canvases need different labels');
+});
+
 test('a failing MP4 dropped on the page fails, and nothing is played', async () => {
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);

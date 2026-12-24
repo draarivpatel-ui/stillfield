@@ -68,6 +68,23 @@ async function dropFile(file: string, fps?: string, init?: string, timeout = 900
   return { verdict, rows, errors, played, reasons };
 }
 
+test('the filter comparison canvases have image roles and accessible names', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${base}/index.html`);
+    for (const [id, label] of [
+      ['still-before', 'Frame before the reduced flash filter'],
+      ['still-after', 'The same frame after the reduced flash filter'],
+    ]) {
+      const canvas = page.locator(`canvas#${id}`);
+      assert.equal(await canvas.getAttribute('role'), 'img');
+      assert.equal(await canvas.getAttribute('aria-label'), label);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test('a failing MP4 dropped on the page fails, and nothing is played', async () => {
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);

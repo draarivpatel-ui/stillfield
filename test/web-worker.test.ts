@@ -29,6 +29,21 @@ test('stills cover the whole video after the worker reaches its storage cap', as
     assert.ok(done.stills.length <= 1200, `stored ${done.stills.length} stills`);
     assert.ok(done.stills[0].t <= 0.125, `first still is at ${done.stills[0].t}`);
     assert.ok(done.stills[done.stills.length - 1].t >= 159.5, `last still is at ${done.stills[done.stills.length - 1].t}`);
+
+    messages.length = 0;
+    send({
+      type: 'start', width: 320, height: 569, format: 'rgba', displayWidth: 320, displayHeight: 569,
+      fps: 8, areaRule: 'wcag', media: { source: 'portrait.mp4', kind: 'video' }, sampled: false,
+    });
+    const frame = new Uint8Array(320 * 569 * 4);
+    for (let i = 0; i < 300; i++) send({ type: 'frame', data: frame.buffer, t: i / 8 });
+    send({ type: 'end' });
+    const result = messages.find((m) => m.type === 'done');
+    assert.ok(result && result.type === 'done');
+    const bytes = result.stills.reduce((n, s) => n + s.before.byteLength + s.after.byteLength, 0);
+    assert.ok(bytes <= 128 * 1024 * 1024, `stored ${bytes} bytes of portrait stills`);
+    assert.equal(result.stills[0].t, 0);
+    assert.ok(result.stills.at(-1)!.t >= 37);
   } finally {
     if (descriptor) Object.defineProperty(globalThis, 'self', descriptor);
     else delete (globalThis as { self?: unknown }).self;

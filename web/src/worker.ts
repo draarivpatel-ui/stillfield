@@ -4,7 +4,8 @@ import { FlashAnalyzer, ReducedFlashFilter, CLIPS, generateClip } from '../../sr
 import type { AreaRule, Report } from '../../src/core/index.ts';
 import type { FieldSnapshot, Still, ToWorker, FromWorker } from './protocol.ts';
 
-const THUMB_W = 320;
+const THUMB_EDGE = 320;
+const STILL_BYTES = 128 * 1024 * 1024;
 const THUMB_EVERY = 1 / 8;
 const MAX_STILLS = 1200;
 
@@ -18,6 +19,9 @@ class Job {
   h: number;
   format: 'rgb' | 'rgba';
   stills: Still[] = [];
+  thumbWidth: number;
+  thumbHeight: number;
+  maxStills: number;
   nextThumb = 0;
   thumbEvery = THUMB_EVERY;
   snaps: FieldSnapshot[] = [];
@@ -26,6 +30,11 @@ class Job {
   constructor(m: Extract<ToWorker, { type: 'start' }>) {
     this.w = m.width;
     this.h = m.height;
+    const scale = Math.min(1, THUMB_EDGE / Math.max(this.w, this.h));
+    this.thumbWidth = Math.max(1, Math.round(this.w * scale));
+    this.thumbHeight = Math.max(1, Math.round(this.h * scale));
+    // Each comparison keeps two RGBA images.
+    this.maxStills = Math.min(MAX_STILLS, Math.floor(STILL_BYTES / (8 * this.thumbWidth * this.thumbHeight)));
     this.format = m.format;
     const base = {
       width: m.width,
@@ -49,8 +58,8 @@ class Job {
   }
 
   thumb(data: Uint8Array | Uint8ClampedArray): Uint8ClampedArray {
-    const tw = Math.min(THUMB_W, this.w);
-    const th = Math.max(1, Math.round((this.h * tw) / this.w));
+    const tw = this.thumbWidth;
+    const th = this.thumbHeight;
     const out = new Uint8ClampedArray(tw * th * 4);
     const s = this.format === 'rgba' ? 4 : 3;
     for (let y = 0; y < th; y++) {
@@ -139,12 +148,11 @@ class Job {
     if (t >= this.nextThumb - 1e-6) {
       // At the cap, keep every other still and sample half as often, so late frames still have a picture while
       // memory stays bounded.
-      if (this.stills.length >= MAX_STILLS) {
+      if (this.stills.length >= this.maxStills) {
         this.stills = this.stills.filter((_, i) => i % 2 === 0);
         this.thumbEvery *= 2;
       }
-      const tw = Math.min(THUMB_W, this.w);
-      this.stills.push({ t, width: tw, height: Math.max(1, Math.round((this.h * tw) / this.w)), before: this.thumb(data), after: this.thumb(fixed) });
+      this.stills.push({ t, width: this.thumbWidth, height: this.thumbHeight, before: this.thumb(data), after: this.thumb(fixed) });
       this.nextThumb = t + this.thumbEvery;
     }
   }

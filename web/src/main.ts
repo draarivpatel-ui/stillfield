@@ -168,6 +168,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const cleanup = () => {
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', startLimit);
       signal.removeEventListener('abort', abort);
       v.removeEventListener(event, ready);
       v.removeEventListener('error', error);
@@ -178,10 +179,18 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       cleanup();
       reject(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.'));
     };
-    const timer = event === 'seeked' ? setTimeout(() => {
-      cleanup();
-      reject(new Error('Reading a video frame timed out. Try screening the file with the command line.'));
-    }, 10000) : undefined;
+    // Browsers can hold back the first picture while the tab is hidden, so that time does not count.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const startLimit = () => {
+      clearTimeout(timer);
+      if (event === 'loadeddata' && document.hidden) return;
+      timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Reading a video frame timed out. Try screening the file with the command line.'));
+      }, event === 'seeked' ? 10000 : 30000);
+    };
+    startLimit();
+    if (event === 'loadeddata') document.addEventListener('visibilitychange', startLimit);
     signal.addEventListener('abort', abort);
     v.addEventListener(event, ready);
     v.addEventListener('error', error);

@@ -145,6 +145,7 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
  * Several cuts can join short holds, and a speed change rescales every hold.
  */
 function keepsHolds(moov: Uint8Array, elst: Box): boolean {
+  if (elst.end - elst.start < 8) return false; // version, flags and entry count
   const version = moov[elst.start];
   if (version > 1) return false;
   const wide = version === 1;

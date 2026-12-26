@@ -343,6 +343,9 @@ test('transparent GIF flashing only on dark backgrounds fails with flash-on-dark
   const reason = rep.reasons.find((x: { code: string }) => x.code === 'flash-on-dark-background');
   assert.ok(reason, 'expected flash-on-dark-background reason');
   assert.equal(reason.level, 'fail');
+  // The explanation belongs with the failure, before the low frame rate note.
+  assert.equal(rep.reasons[0].code, 'general-flash');
+  assert.equal(rep.reasons[1].code, 'flash-on-dark-background');
   assert.match(reason.message, /#000000/);
   assert.match(reason.message, /--background ffffff/);
   assert.ok(rep.media.notes.some((n: string) => n.includes('#000000')));

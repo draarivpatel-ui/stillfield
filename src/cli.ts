@@ -158,13 +158,20 @@ async function main(argv: string[]): Promise<number> {
     }
   }
   const destinations = new Set<string>();
+  const newOutputs = new Set<string>();
   for (const output of outputs) {
     const dest = outputs.length > 1 ? destination(output) : output;
     if (destinations.has(dest) || reserved.some((path) => sameFile(output, path))) {
       throw new Error(`refusing to overwrite an input or another output with ${output}`);
     }
     destinations.add(dest);
+    if (!existsSync(output)) newOutputs.add(output);
     reserved.push(output);
+  }
+  // On a case-insensitive volume, writing one new output can make another spelling exist.
+  function checkedOutput(path: string): string {
+    if (newOutputs.has(path) && existsSync(path)) throw new Error(`refusing to overwrite a new file at ${path}`);
+    return path;
   }
   const opts = {
     display: parseDisplay(values.display ?? values.viewport),
@@ -197,7 +204,7 @@ async function main(argv: string[]): Promise<number> {
         ) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
         }
-        const res = await fix(input, fixOut, opts);
+        const res = await fix(input, checkedOutput(fixOut ?? defaultFixPath(input)), opts);
         if (res.timingWarning) console.error(`stillfield: ${input}: warning: ${res.timingWarning}`);
         report = res.before;
         jsonOut.push({ before: strip(res.before, values.timeline), after: strip(res.after, values.timeline), output: res.output, tries: res.tries });
@@ -239,11 +246,11 @@ async function main(argv: string[]): Promise<number> {
   }
   const single = inputs.length === 1 && jsonOut.length === 1;
   if (values.json) console.log(JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
-  if (values.out) writeFileSync(values.out, JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
+  if (values.out) writeFileSync(checkedOutput(values.out), JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
   if (values.sarif) {
     const s = JSON.stringify(toSarif(reports), null, 2);
     if (values.sarif === '-') console.log(s);
-    else writeFileSync(values.sarif, s);
+    else writeFileSync(checkedOutput(values.sarif), s);
   }
   return code;
 }

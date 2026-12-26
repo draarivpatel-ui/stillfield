@@ -233,6 +233,45 @@ test('report paths cannot overwrite inputs or each other', async () => {
   assert.equal(runCli([file, '--out', out, '--sarif', out]).code, 2);
 });
 
+test('new reports differing only in case cannot overwrite each other on a case-insensitive volume', async () => {
+  const dir = mkdtempSync(join(OUT, 'case-'));
+  const json = join(dir, 'report.json');
+  const sarif = join(dir, 'REPORT.json');
+  const file = await writeClip('pass-full-2hz', '.gif');
+  // On Linux, make both spellings name the same inode as soon as the first file is created.
+  const aliases = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (path, ...args) => {
+      write(path, ...args);
+      if (path === ${JSON.stringify(json)} && !fs.existsSync(${JSON.stringify(sarif)})) {
+        fs.linkSync(path, ${JSON.stringify(sarif)});
+      }
+    };
+    syncBuiltinESMExports();
+  `;
+  const r = runCli([file, '--out', json, '--sarif', sarif], {
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(aliases)}`,
+  });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.equal(JSON.parse(readFileSync(json, 'utf8')).schema, 'stillfield/report@1');
+});
+
+test('distinct report names differing only in case still work on a case-sensitive volume', async (t) => {
+  const dir = mkdtempSync(join(OUT, 'case-sensitive-'));
+  const file = join(dir, 'input.gif');
+  writeFileSync(file, readFileSync(await writeClip('pass-full-2hz', '.gif')));
+  if (existsSync(join(dir, 'INPUT.gif'))) return t.skip('case-insensitive volume');
+  const json = join(dir, 'report.json');
+  const sarif = join(dir, 'REPORT.json');
+  const r = runCli([file, '--out', json, '--sarif', sarif]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(readFileSync(json, 'utf8')).schema, 'stillfield/report@1');
+  assert.equal(JSON.parse(readFileSync(sarif, 'utf8')).version, '2.1.0');
+});
+
 test('a report cannot overwrite a file URL input even when --fix rejects it', () => {
   const page = join(OUT, 'local page.html');
   writeFileSync(page, '<p>original</p>');

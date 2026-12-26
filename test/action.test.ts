@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OUT, writeClip, writeSpatialClip } from './helpers.ts';
+import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
 
@@ -115,6 +115,15 @@ test('fail-on warn catches flashes that change place as a warning', async () => 
   assert.match(r.stdout, /::warning file=.*title=stillfield general-spatial-flash::/);
   const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
   assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'general-spatial-flash' && x.level === 'warning'));
+});
+
+test('the Action identifies --background as a command line option', () => {
+  const dir = join(OUT, 'action-transparent');
+  mkdirSync(dir, { recursive: true });
+  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash.gif', INPUT_DISPLAY: '200x200' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /flash-on-dark-background.*command line.*--background ffffff/i);
 });
 
 test('a bad fail-on input stops the job with exit 2', () => {
@@ -341,4 +350,16 @@ test('a SARIF destination cannot replace screened media', async () => {
   assert.equal(r.code, 2, r.stdout + r.stderr);
   assert.match(r.stdout, /overwrite/);
   assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('a SARIF destination cannot replace a frame in a PNG folder', () => {
+  const dir = join(OUT, 'action-frame-collision');
+  mkdirSync(dir, { recursive: true });
+  const frames = writePngFolder('pass-full-2hz');
+  const frame = join(frames, 'frame0.png');
+  const bytes = readFileSync(frame);
+  const r = runAction(dir, { INPUT_PATHS: frames, INPUT_SARIF: frame });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /overwrite/);
+  assert.deepEqual(readFileSync(frame), bytes);
 });

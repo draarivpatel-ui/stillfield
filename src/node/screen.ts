@@ -32,13 +32,15 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   ) {
     const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
     if (dark.report.wcag231 === 'fail') {
-      const failReason = dark.report.reasons.find((x) => x.level === 'fail');
-      dark.report.reasons.push({
+      // The analyzer orders reasons by severity and time. Keep this explanation next to its failure.
+      const index = dark.report.reasons.findIndex((x) => x.level === 'fail');
+      const failReason = dark.report.reasons[index];
+      dark.report.reasons.splice(index + 1, 0, {
         code: 'flash-on-dark-background',
         level: 'fail',
         message:
           'This transparent GIF passes over white but fails over a dark background (#000000). ' +
-          'Pass --background ffffff if it is only ever shown on white.',
+          'If it is only ever shown on white, screen it on the command line with --background ffffff.',
         ...(failReason && {
           start: failReason.start,
           end: failReason.end,

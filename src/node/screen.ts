@@ -32,8 +32,10 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   ) {
     const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
     if (dark.report.wcag231 === 'fail') {
-      const failReason = dark.report.reasons.find((x) => x.level === 'fail');
-      dark.report.reasons.push({
+      // The analyzer orders reasons by severity and time. Keep this explanation next to its failure.
+      const index = dark.report.reasons.findIndex((x) => x.level === 'fail');
+      const failReason = dark.report.reasons[index];
+      dark.report.reasons.splice(index + 1, 0, {
         code: 'flash-on-dark-background',
         level: 'fail',
         message:

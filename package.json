@@ -1,6 +1,6 @@
 {
   "name": "stillfield",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Screens video, GIFs and web pages for flashing that can trigger photosensitive seizures (WCAG 2.2 SC 2.3.1). Not a certification.",
   "license": "MIT",
   "type": "module",

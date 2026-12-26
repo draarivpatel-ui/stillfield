@@ -298,3 +298,12 @@ test('an input that cannot be found does not stop the others', async () => {
     assert.match(r.stdout, /FAIL/, r.stderr);
   }
 });
+
+
+test('empty report filenames are rejected before reading input', () => {
+  for (const option of ['--out', '--sarif']) {
+    const r = runCli(['no-such-input.gif', option, '']);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, new RegExp(option + ' needs a filename'));
+  }
+});

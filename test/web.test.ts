@@ -22,6 +22,15 @@ test('the Before and After canvases have an accessible name', async () => {
   assert.notEqual(label(before), label(after), 'the two canvases need different labels');
 });
 
+test('a seek that never finishes stops screening with an error', async () => {
+  const result = await dropFile(await writeClip('fail-full-4hz', '.mp4'), undefined, `
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set() {} });
+  `, 20000);
+  assert.match(result.errors.join(' '), /timed out/i);
+  assert.equal(result.rows, 0);
+});
+
 test('a failing MP4 dropped on the page fails, and nothing is played', async () => {
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);

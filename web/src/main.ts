@@ -164,7 +164,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   };
   signal.addEventListener('abort', release, { once: true });
   // Removing the source can leave a pending load or seek without a completion event.
-  const waitFor = (event: 'loadeddata' | 'seeked', timeout?: number) => new Promise<void>((resolve, reject) => {
+  const waitFor = (event: 'loadeddata' | 'seeked') => new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const cleanup = () => {
       clearTimeout(timer);
@@ -178,7 +178,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       cleanup();
       reject(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.'));
     };
-    const timer = timeout ? setTimeout(ready, timeout) : undefined;
+    const timer = event === 'seeked' ? setTimeout(() => {
+      cleanup();
+      reject(new Error('Reading a video frame timed out. Try screening the file with the command line.'));
+    }, 10000) : undefined;
     signal.addEventListener('abort', abort);
     v.addEventListener(event, ready);
     v.addEventListener('error', error);
@@ -195,7 +198,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     if (!Number.isFinite(duration)) {
       const seekTo = (t: number) => {
         v.currentTime = t;
-        return waitFor('seeked', 10000);
+        return waitFor('seeked');
       };
       await seekTo(1e101);
       duration = v.duration;

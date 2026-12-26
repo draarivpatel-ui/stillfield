@@ -173,6 +173,19 @@ test('a double speed movie edit cannot use the unedited sampling rate', async ()
   }
 });
 
+test('a truncated edit list header cannot establish the video rate', async () => {
+  const file = make('rate-short-edit.mp4', '25', ['-c:v', 'libx264', '-bf', '0', '-use_editlist', '1']);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  const edit = data.indexOf('elst');
+  assert.ok(edit > 0);
+  const size = data.readUInt32BE(edit - 4);
+  // The last byte of the entry count is missing. The next box starts with a zero byte.
+  data.writeUInt32BE(15, edit - 4);
+  data.writeUInt32BE(size - 15, edit + 11);
+  data.write('free', edit + 15);
+  assert.equal(await detectFrameRate(new Blob([data])), null);
+});
+
 test('a video that starts after its sound keeps its rate', async () => {
   // The delay is an empty entry in the edit list, before the entry for the video.
   const video = make('rate-delay-video.mp4', '25', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']);

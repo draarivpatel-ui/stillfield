@@ -591,8 +591,8 @@ function setup(): void {
     show(current ? 'report' : 'empty');
   });
   $('again').addEventListener('click', () => {
-    current = null;
-    show('empty');
+    // Keep the current report until a file is actually chosen; canceling
+    // the picker must not lose the report being read.
     file.click();
   });
   $('download-json').addEventListener('click', () => {

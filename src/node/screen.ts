@@ -40,7 +40,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
         level: 'fail',
         message:
           'This transparent GIF passes over white but fails over a dark background (#000000). ' +
-          'Pass --background ffffff if it is only ever shown on white.',
+          'If it is only ever shown on white, screen it on the command line with --background ffffff.',
         ...(failReason && {
           start: failReason.start,
           end: failReason.end,

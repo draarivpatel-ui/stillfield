@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
+import omggif from 'omggif';
 import { CLIPS, generateClip } from '../src/core/index.ts';
 import type { ClipSpec } from '../src/core/index.ts';
 import { encodeVideo } from '../src/node/ffmpeg.ts';
@@ -24,6 +25,15 @@ export async function writeClip(name: string, ext: '.mp4' | '.gif'): Promise<str
   for (const f of generateClip(spec)) await enc.write(f.data);
   await enc.close();
   return file;
+}
+
+/** White alternating with transparency, visible only against a darker background. */
+export function writeWhiteFlashGif(path: string): void {
+  const bytes = new Uint8Array(1024);
+  const writer = new omggif.GifWriter(bytes, 1, 1, { loop: 0, palette: [0, 0xffffff] });
+  writer.addFrame(0, 0, 1, 1, [1], { delay: 10, disposal: 2 });
+  writer.addFrame(0, 0, 1, 1, [0], { delay: 10, transparent: 0 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
 export function writePngFolder(name: string): string {

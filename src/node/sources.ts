@@ -177,7 +177,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
 
 function transparentNote(subject: string, background?: [number, number, number]): string {
   const colour = background ? `#${background.map((v) => v.toString(16).padStart(2, '0')).join('')}` : 'white';
-  return `${subject} transparent pixels; they were screened over ${colour} (set the colour they are shown on with --background).`;
+  return `${subject} transparent pixels; they were screened over ${colour}. On the command line, use --background to set the colour behind them.`;
 }
 
 function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {

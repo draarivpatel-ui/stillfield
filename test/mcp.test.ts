@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { writeClip, writeSpatialClip } from './helpers.ts';
+import { OUT, writeClip, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 
 test('screen_media over MCP stdio with the SDK client', async () => {
   const fail = await writeClip('fail-full-4hz', '.mp4');
@@ -67,6 +67,12 @@ test('screen_media over MCP stdio with the SDK client', async () => {
     assert.equal(r5.isError, true);
     assert.match((r5.content as { text: string }[])[0].text, /at most 120/);
     assert.equal((s1 as { complete?: boolean }).complete, true);
+    const transparent = join(OUT, 'mcp-transparent.gif');
+    writeWhiteFlashGif(transparent);
+    const dark = await client.callTool({ name: 'screen_media', arguments: { path_or_url: transparent, display: '200x200' } });
+    const report = dark.structuredContent as { reasons: { code: string; message: string }[]; media: { notes: string[] } };
+    assert.match(report.reasons.find((x) => x.code === 'flash-on-dark-background')!.message, /command line.*--background ffffff/i);
+    assert.match(report.media.notes.find((note) => note.includes('--background'))!, /command line.*--background/i);
   } finally {
     await client.close();
   }

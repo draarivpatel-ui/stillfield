@@ -178,10 +178,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       cleanup();
       reject(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.'));
     };
-    const timer = event === 'seeked' ? setTimeout(() => {
+    const timer = setTimeout(() => {
       cleanup();
       reject(new Error('Reading a video frame timed out. Try screening the file with the command line.'));
-    }, 10000) : undefined;
+    }, event === 'seeked' ? 10000 : 30000);
     signal.addEventListener('abort', abort);
     v.addEventListener(event, ready);
     v.addEventListener('error', error);

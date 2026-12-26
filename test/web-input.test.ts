@@ -11,6 +11,7 @@ import type { FromWorker, ToWorker } from '../web/src/protocol.ts';
 
 const file = Object.assign(new EventTarget(), { files: [] as File[] });
 const cancel = new EventTarget();
+const errorText = { textContent: '' };
 const element = Object.assign(new EventTarget(), {
   querySelectorAll: () => [], setAttribute() {}, style: {},
   parentElement: { querySelector: () => ({ setAttribute() {} }) },
@@ -31,6 +32,7 @@ Object.assign(globalThis, {
     getElementById: (id: string) => {
       if (id === 'file') return file;
       if (id === 'cancel') return cancel;
+      if (id === 'error-text') return errorText;
       if (id === 'area') return { value: 'wcag' };
       if (id === 'fps') return { value: 'auto' };
       if (id === 'display') return { value: 'native' };
@@ -111,6 +113,20 @@ test('replacing a video still waiting for its first picture releases its URL', a
   cancel.dispatchEvent(new Event('click'));
   await new Promise((resolve) => setImmediate(resolve));
   await assert.rejects(fetch(videos[1].src));
+});
+
+test('a video that never loads its first picture times out and releases its URL', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const video = Object.assign(new EventTarget(), { src: '', removeAttribute() {}, load() {} });
+  Object.assign(document, { createElement: () => video });
+  file.files = [new File(['video'], 'stalled.mp4')];
+  file.dispatchEvent(new Event('change'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(video.src.startsWith('blob:'));
+  t.mock.timers.tick(30000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(errorText.textContent, /timed out/i);
+  await assert.rejects(fetch(video.src));
 });
 
 test('the page counts GIF pictures and their final hold once, before and after filtering', async () => {

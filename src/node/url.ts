@@ -129,6 +129,13 @@ const INIT_SCRIPT = `(() => {
   Object.defineProperty(window, '__fcClosedMade', { value: () => made.filter((r) => r.mode === 'closed' && r.host && r.host.isConnected).length });
 })();`;
 
+interface CaptureClock {
+  base: WeakMap<object, { time: number; elapsed: number }>;
+  videos: WeakSet<object>;
+  seen: number;
+  frames: number;
+}
+
 interface Inventory {
   images: string[];
   videos: number;
@@ -315,7 +322,7 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         }
       }
       await page.evaluate(() => {
-        const w = window as unknown as { __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number } };
+        const w = window as unknown as { __fc: CaptureClock };
         w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0 };
       });
       const first = await page.evaluate(inventory);
@@ -326,7 +333,7 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         if (k > 0) await page.clock.runFor(dtMs);
         const step = page.evaluate(async (elapsed: number) => {
           const w = window as unknown as {
-            __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number };
+            __fc: CaptureClock;
             __fcRoots: () => (Document | ShadowRoot)[];
           };
           const fc = w.__fc;
@@ -337,9 +344,14 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
           const anims = new Set<Animation>();
           for (const r of roots) for (const a of r.getAnimations()) anims.add(a);
           for (const a of anims) {
-            if (!fc.base.has(a)) fc.base.set(a, Number(a.currentTime ?? 0) - elapsed);
-            a.pause();
-            a.currentTime = fc.base.get(a)! + elapsed;
+            // Only take over running timelines. A page can start a paused one on a later tick.
+            if (!fc.base.has(a)) {
+              if (a.playState !== 'running') continue;
+              fc.base.set(a, { time: Number(a.currentTime ?? 0), elapsed });
+              a.pause();
+            }
+            const base = fc.base.get(a)!;
+            a.currentTime = base.time + (elapsed - base.elapsed) * a.playbackRate;
           }
           const seeks: Promise<void>[] = [];
           for (const r of roots) {
@@ -347,11 +359,14 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
               if (!fc.videos.has(v)) {
                 fc.videos.add(v);
                 fc.seen++;
-                v.muted = true;
               }
-              if (!fc.base.has(v)) fc.base.set(v, v.currentTime - elapsed / 1000);
-              v.pause();
-              const target = fc.base.get(v)! + elapsed / 1000;
+              if (!fc.base.has(v)) {
+                if (v.paused) continue;
+                fc.base.set(v, { time: v.currentTime, elapsed });
+                v.pause();
+              }
+              const base = fc.base.get(v)!;
+              const target = base.time + (elapsed - base.elapsed) * v.playbackRate / 1000;
               const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
               const tt = v.loop && dur !== Infinity ? target % dur : Math.min(target, dur);
               if (Math.abs(v.currentTime - tt) > 1e-3) {

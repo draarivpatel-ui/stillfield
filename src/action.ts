@@ -96,12 +96,15 @@ async function main(): Promise<number> {
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
   const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
-  const overwritesInput = (file: string) => sameFile(file, sarifPath);
-  for (const file of files) {
-    if (overwritesInput(file) || (statSync(file, { throwIfNoEntry: false })?.isDirectory() && pngFiles(file).some(overwritesInput))) {
-      throw new Error(`refusing to overwrite an input with ${sarifPath}`);
+  const overwritesInput = (file: string) => {
+    if (sameFile(file, sarifPath)) return true;
+    try {
+      return statSync(file).isDirectory() && pngFiles(file).some((frame) => sameFile(frame, sarifPath));
+    } catch {
+      return false; // Screening this input reports why it cannot be read.
     }
-  }
+  };
+  if (files.some(overwritesInput)) throw new Error(`refusing to overwrite an input with ${sarifPath}`);
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;

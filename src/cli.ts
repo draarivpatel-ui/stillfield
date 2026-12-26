@@ -147,6 +147,7 @@ async function main(argv: string[]): Promise<number> {
       // Not a file on this computer. The input itself reports that below.
     }
   }
+  const fixCount = outputs.length;
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
   // A sequence names a directory, but each frame is an input too.
@@ -158,15 +159,32 @@ async function main(argv: string[]): Promise<number> {
     }
   }
   const destinations = new Set<string>();
+  const planned: string[] = [];
   const newOutputs = new Set<string>();
-  for (const output of outputs) {
-    const dest = outputs.length > 1 ? destination(output) : output;
-    if (destinations.has(dest) || reserved.some((path) => sameFile(output, path))) {
+  const refused = new Set<string>();
+  let code = 0;
+  function reportError(path: string, error: unknown): void {
+    console.error(`stillfield: ${path}: ${error instanceof Error ? error.message : error}`);
+    code = 2;
+  }
+  for (const [index, output] of outputs.entries()) {
+    let dest: string;
+    try {
+      dest = outputs.length > 1 ? destination(output) : output;
+      if (reserved.some((path) => sameFile(output, path))) throw new Error(`refusing to overwrite an input with ${output}`);
+    } catch (e) {
+      if (index < fixCount) throw e;
+      refused.add(output);
+      reportError(output, e);
+      continue;
+    }
+    // Conflicting outputs still stop the batch before either file is written.
+    if (destinations.has(dest) || planned.some((path) => sameFile(output, path))) {
       throw new Error(`refusing to overwrite an input or another output with ${output}`);
     }
     destinations.add(dest);
+    planned.push(output);
     if (!existsSync(output)) newOutputs.add(output);
-    reserved.push(output);
   }
   // On a case-insensitive volume, writing one new output can make another spelling exist.
   function checkedOutput(path: string): string {
@@ -189,7 +207,6 @@ async function main(argv: string[]): Promise<number> {
   const reports: Report[] = [];
   /** One entry per input that produced a report: written by --json and by --out. */
   const jsonOut: unknown[] = [];
-  let code = 0;
   /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
   let toolMissing = false;
   for (const input of inputs) {
@@ -244,13 +261,21 @@ async function main(argv: string[]): Promise<number> {
       code = 2;
     }
   }
+  function writeReport(path: string, data: string): void {
+    if (refused.has(path)) return;
+    try {
+      writeFileSync(checkedOutput(path), data);
+    } catch (e) {
+      reportError(path, e);
+    }
+  }
   const single = inputs.length === 1 && jsonOut.length === 1;
   if (values.json) console.log(JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
-  if (values.out) writeFileSync(checkedOutput(values.out), JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
+  if (values.out) writeReport(values.out, JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
   if (values.sarif) {
     const s = JSON.stringify(toSarif(reports), null, 2);
     if (values.sarif === '-') console.log(s);
-    else writeFileSync(checkedOutput(values.sarif), s);
+    else writeReport(values.sarif, s);
   }
   return code;
 }

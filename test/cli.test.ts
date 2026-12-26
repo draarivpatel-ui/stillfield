@@ -233,6 +233,24 @@ test('report paths cannot overwrite inputs or each other', async () => {
   assert.equal(runCli([file, '--out', out, '--sarif', out]).code, 2);
 });
 
+for (const flag of ['--out', '--sarif']) {
+  test(`a failed ${flag} leaves the other report available`, async () => {
+    const file = await writeClip('fail-full-4hz', '.gif');
+    const original = readFileSync(file);
+    const other = flag === '--out' ? '--sarif' : '--out';
+    for (const bad of [join(OUT, 'missing', 'report'), file]) {
+      const good = join(mkdtempSync(join(OUT, 'reports-')), 'report');
+      const r = runCli([file, flag, bad, other, good]);
+      assert.equal(r.code, 2, r.stderr);
+      assert.ok(r.stderr.includes(bad), r.stderr);
+      assert.deepEqual(readFileSync(file), original);
+      const report = JSON.parse(readFileSync(good, 'utf8'));
+      if (other === '--out') assert.equal(report.verdict, 'fail');
+      else assert.ok(report.runs[0].results.length);
+    }
+  });
+}
+
 test('new reports differing only in case cannot overwrite each other on a case-insensitive volume', async () => {
   const dir = mkdtempSync(join(OUT, 'case-'));
   const json = join(dir, 'report.json');

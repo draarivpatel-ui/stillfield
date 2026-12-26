@@ -133,6 +133,7 @@ interface CaptureClock {
   base: WeakMap<object, { time: number; elapsed: number }>;
   videos: WeakSet<object>;
   seen: number;
+  smil: number;
   frames: number;
 }
 
@@ -323,7 +324,7 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
       }
       await page.evaluate(() => {
         const w = window as unknown as { __fc: CaptureClock };
-        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0 };
+        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0, smil: 0 };
       });
       const first = await page.evaluate(inventory);
       let timeouts = 0;
@@ -340,6 +341,9 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
           // A frame can appear and disappear between the two full inventories.
           fc.frames = Math.max(fc.frames, window.frames.length);
           const roots = w.__fcRoots();
+          let smil = 0;
+          for (const root of roots) smil += root.querySelectorAll('animate, animateMotion, animateTransform, set').length;
+          fc.smil = Math.max(fc.smil, smil);
           // animations in shadow trees are not in document.getAnimations(), so each root is asked
           const anims = new Set<Animation>();
           for (const r of roots) for (const a of r.getAnimations()) anims.add(a);
@@ -386,13 +390,13 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
       // look again after the capture: content added while it ran counts as much as content there at the start
       const last = await page.evaluate(inventory);
       const peak = await page.evaluate(() => {
-        const { seen, frames } = (window as unknown as { __fc: { seen: number; frames: number } }).__fc;
-        return { videos: seen, frames };
+        const { seen, frames, smil } = (window as unknown as { __fc: CaptureClock }).__fc;
+        return { videos: seen, frames, smil };
       });
       const closedAll = await closedShadowRoots(context, page);
       const images = [...new Set([...first.images, ...last.images, ...loaded.keys()])];
       await checkImages(images, rootDir, context, loaded, page.url(), reasons);
-      const smil = Math.max(first.smil, last.smil);
+      const smil = Math.max(peak.smil, first.smil, last.smil);
       const framesCount = Math.max(peak.frames, first.frames, last.frames);
       const videos = Math.max(peak.videos, first.videos, last.videos);
       if (smil) {

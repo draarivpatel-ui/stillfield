@@ -354,8 +354,11 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
               fc.base.set(a, { time: Number(a.currentTime ?? 0), elapsed });
               a.pause();
             }
+            // Step by step, so that a new playback rate counts from the moment the page sets it.
             const base = fc.base.get(a)!;
-            a.currentTime = base.time + (elapsed - base.elapsed) * a.playbackRate;
+            base.time += (elapsed - base.elapsed) * a.playbackRate;
+            base.elapsed = elapsed;
+            a.currentTime = base.time;
           }
           const seeks: Promise<void>[] = [];
           for (const r of roots) {
@@ -370,7 +373,9 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
                 v.pause();
               }
               const base = fc.base.get(v)!;
-              const target = base.time + (elapsed - base.elapsed) * v.playbackRate / 1000;
+              base.time += (elapsed - base.elapsed) * v.playbackRate / 1000;
+              base.elapsed = elapsed;
+              const target = base.time;
               const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
               const tt = v.loop && dur !== Infinity ? target % dur : Math.min(target, dur);
               if (Math.abs(v.currentTime - tt) > 1e-3) {

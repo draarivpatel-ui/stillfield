@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag whose assets get keyless signatures attached
         required: true
-        default: v0.4.1
+        default: v0.4.2
 
 permissions: {}
 

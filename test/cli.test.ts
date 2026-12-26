@@ -298,3 +298,18 @@ test('an input that cannot be found does not stop the others', async () => {
     assert.match(r.stdout, /FAIL/, r.stderr);
   }
 });
+
+test('empty report filenames are rejected before reading input', async () => {
+  const gif = await writeClip('pass-full-2hz', '.gif');
+  const other = join(OUT, 'never-written');
+  for (const [option, second] of [['--out', '--sarif'], ['--sarif', '--out']]) {
+    for (const input of ['no-such-input.gif', gif]) {
+      const r = runCli([input, option, '', second, other]);
+      assert.equal(r.code, 2, r.stderr);
+      assert.equal(r.stdout, '');
+      assert.match(r.stderr, new RegExp(`${option} needs a filename`));
+      assert.doesNotMatch(r.stderr, /ENOENT/);
+      assert.equal(existsSync(other), false, 'nothing is written');
+    }
+  }
+});

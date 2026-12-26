@@ -154,6 +154,23 @@ test('a URL that fails replaces the video being screened', async () => {
   await page.close();
 });
 
+test('canceling the picker for another file keeps the report', async () => {
+  const page = await openPage();
+  await page.setInputFiles('#file', await writeClip('fail-red-4hz', '.gif'));
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  const verdict = await page.textContent('#verdict');
+  // The picker opens and is left without a file.
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#again')]);
+  assert.equal(await page.isVisible('#report'), true);
+  assert.equal(await page.textContent('#verdict'), verdict);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download-json')]);
+  assert.match(download.suggestedFilename(), /fail-red-4hz/);
+  // A file that is chosen after all replaces it.
+  await chooser.setFiles(await writeClip('pass-full-2hz', '.gif'));
+  await page.waitForFunction((old) => !document.getElementById('report')!.hidden && document.getElementById('verdict')!.textContent !== old, verdict, { timeout: 60000 });
+  await page.close();
+});
+
 test('a screened or stopped video is let go', async () => {
   const page = await openPage();
   const file = await writeClip('pass-full-2hz', '.mp4');

@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import { decodeGif, loopGifFrames, FlashAnalyzer } from '../src/core/index.ts';
+import { hasTool } from '../src/node/ffmpeg.ts';
 import { OUT, runCli } from './helpers.ts';
 
 /** Writes a GIF of solid frames from a 4 colour palette. */
@@ -323,4 +324,84 @@ test('GIF report counts only displayed frames and their exact delays', () => {
     assert.equal(report.media.fps, 0.5);
     assert.deepEqual(report.timeline.t, loops === 1 ? [0, 0.1] : [0, 0.1, 4, 4.1]);
   }
+});
+
+test('transparent GIF flashing only on dark backgrounds fails with flash-on-dark-background', async () => {
+  const file = join(OUT, 'transparent-white-flash.gif');
+  writeFileSync(
+    file,
+    makeGif(16, 16, [
+      { color: 1, delay: 10, disposal: 2 },
+      { color: 0, delay: 10, transparent: true },
+    ]),
+  );
+  const r = runCli([file, '--display', '200x200', '--json']);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.verdict, 'fail');
+  assert.equal(rep.wcag231, 'fail');
+  const reason = rep.reasons.find((x: { code: string }) => x.code === 'flash-on-dark-background');
+  assert.ok(reason, 'expected flash-on-dark-background reason');
+  assert.equal(reason.level, 'fail');
+  assert.match(reason.message, /#000000/);
+  assert.match(reason.message, /--background ffffff/);
+  assert.ok(rep.media.notes.some((n: string) => n.includes('#000000')));
+
+  // Explicit --background ffffff runs once on white and passes.
+  const whiteOnly = runCli([file, '--display', '200x200', '--background', 'ffffff', '--json']);
+  assert.equal(whiteOnly.code, 0, whiteOnly.stdout + whiteOnly.stderr);
+  const whiteRep = JSON.parse(whiteOnly.stdout);
+  assert.equal(whiteRep.wcag231, 'pass');
+  assert.ok(!whiteRep.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+  assert.ok(!whiteRep.media.notes.some((n: string) => n.includes('#000000')));
+});
+
+test('still transparent sticker passes without flash-on-dark-background', () => {
+  const file = join(OUT, 'transparent-still.gif');
+  writeFileSync(file, makeGif(16, 16, [{ color: 0, delay: 10, transparent: true }], null));
+  const r = runCli([file, '--display', '200x200', '--json']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.wcag231, 'pass');
+  assert.ok(!rep.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+});
+
+test('transparent GIF failing on white and opaque flashing GIF do not report flash-on-dark-background', () => {
+  const darkOnWhite = join(OUT, 'transparent-black-flash.gif');
+  writeFileSync(
+    darkOnWhite,
+    makeGif(16, 16, [
+      { color: 0, delay: 10, disposal: 2 },
+      { color: 1, delay: 10, transparent: true },
+    ]),
+  );
+  const r1 = runCli([darkOnWhite, '--display', '200x200', '--json']);
+  assert.equal(r1.code, 1, r1.stdout + r1.stderr);
+  const rep1 = JSON.parse(r1.stdout);
+  assert.ok(!rep1.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+
+  const opaque = join(OUT, 'opaque-flash.gif');
+  writeFileSync(opaque, flashing(4, 10));
+  const r2 = runCli([opaque, '--display', '200x200', '--json']);
+  assert.equal(r2.code, 1, r2.stdout + r2.stderr);
+  const rep2 = JSON.parse(r2.stdout);
+  assert.ok(!rep2.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+});
+
+test('--fix reduces a transparent GIF that only flashes on dark backgrounds', { skip: !(hasTool('ffmpeg') && hasTool('ffprobe')) }, () => {
+  const file = join(OUT, 'transparent-white-flash-fix.gif');
+  const out = join(OUT, 'transparent-white-flash-fixed.gif');
+  writeFileSync(
+    file,
+    makeGif(16, 16, [
+      { color: 1, delay: 10, disposal: 2 },
+      { color: 0, delay: 10, transparent: true },
+    ]),
+  );
+  const r = runCli([file, '--display', '200x200', '--fix', '--fix-out', out, '--json']);
+  assert.equal(r.code, 1, 'the code is about the input'); // the written file is checked below
+  const res = JSON.parse(r.stdout);
+  assert.equal(res.before.wcag231, 'fail');
+  assert.ok(res.before.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+  assert.equal(res.after.wcag231, 'pass');
 });

@@ -24,9 +24,9 @@ flashing it found.
 
 ## Install
 
-Node 22.18 or newer. Video needs `ffmpeg` and `ffprobe` 4.4 or newer on your PATH (or `FFMPEG_PATH` and
-`FFPROBE_PATH`); GIFs and PNG frames do not. Web pages need `playwright-core` (an optional dependency) and its
-Chromium build.
+Node 22.18 or newer. Video and `--fix` on GIFs need `ffmpeg` and `ffprobe` 4.4 or newer on your PATH (or
+`FFMPEG_PATH` and `FFPROBE_PATH`). Screening GIFs and PNG frames needs neither tool. Web pages need
+`playwright-core` (an optional dependency) and its Chromium build.
 
 Stillfield is not on npm. Install it from a clone:
 
@@ -72,12 +72,13 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
-| `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line output; plain text. |
+| `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
-whole file (truncated or damaged) and found no failure in the part it read. With `--fix` the code is about the input,
-so it stays 1 when the input fails, even if the written file passes. Reports carry `complete: false` and a warning
-whenever part of the content was not screened.
+whole file (truncated or damaged) and found no failure in the part it read. With `--fix`, a failure in either file gives 1,
+even if the other file passes. An incomplete screen without a failure in that file gives 2 and takes priority.
+`--strict` counts warnings on the input only. Reports carry `complete: false` and a warning whenever part of
+the content was not screened.
 
 ### GitHub Action
 

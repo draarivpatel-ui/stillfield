@@ -58,6 +58,7 @@ export interface Reason {
     | 'red-near-area'
     | 'general-spatial-flash'
     | 'red-spatial-flash'
+    | 'flash-on-dark-background'
     | 'extended-flashing'
     | 'low-frame-rate'
     | 'too-short'

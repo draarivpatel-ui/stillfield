@@ -18,9 +18,9 @@ export function hasTool(name: 'ffmpeg' | 'ffprobe'): boolean {
 export function requireFfmpeg(): void {
   if (!hasTool('ffmpeg') || !hasTool('ffprobe')) {
     throw new ToolMissingError(
-      'ffmpeg and ffprobe are needed to read video (ffmpeg 4.4 or newer). Install ffmpeg (https://ffmpeg.org/download.html, or ' +
+      'ffmpeg and ffprobe are needed to read video and for --fix (ffmpeg 4.4 or newer). Install ffmpeg (https://ffmpeg.org/download.html, or ' +
         '`brew install ffmpeg`, `apt install ffmpeg`, `winget install ffmpeg`), or set FFMPEG_PATH and FFPROBE_PATH. ' +
-        'GIFs, PNG sequences and web pages work without it.',
+        'GIFs, PNG sequences and web pages can be screened without them.',
     );
   }
 }

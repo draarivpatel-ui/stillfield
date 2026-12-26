@@ -2,7 +2,7 @@
 
 /** Escapes a workflow command property value (file=, title=). */
 export function escapeProperty(s: string): string {
-  return s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/:/g, '%3A').replace(/,/g, '%2C');
+  return escapeData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
 /** Escapes a workflow command message. */

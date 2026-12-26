@@ -30,7 +30,6 @@ export function formatText(report: Report, opts: { color?: boolean } = {}): stri
   );
   if (partial) lines.push(`  ${c.warn}Not fully screened: part of the content was not read or was sampled too slowly (see the warnings).${c.off}`);
   const chan = (label: string, x: Report['general']) => {
-    if (x.maxFlashesPerSecond === 0 && x.maxAreaOverRate === 0) return `  ${label}none over an area above the limit`;
     const rate = `${x.maxFlashesPerSecond}${x.rateIsMinimum ? ' or more' : ''}`;
     const area = x.maxAreaOverRate
       ? `; largest area flashing more than 3 times a second: ${x.maxAreaOverRate.toLocaleString('en-US')} CSS px (${Math.round(x.maxAreaRatio * 100)}% of the limit)`

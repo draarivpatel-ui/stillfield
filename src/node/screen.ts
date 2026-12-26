@@ -23,6 +23,42 @@ export async function screen(input: string, opts: ScreenOptions = {}): Promise<R
 }
 
 async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ report: Report; variableTiming: boolean }> {
+  const white = await screenSingleWithTiming(input, opts);
+  if (
+    white.transparent &&
+    white.report.media.kind === 'gif' &&
+    opts.background === undefined &&
+    white.report.wcag231 === 'pass'
+  ) {
+    const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
+    if (dark.report.wcag231 === 'fail') {
+      const failReason = dark.report.reasons.find((x) => x.level === 'fail');
+      dark.report.reasons.push({
+        code: 'flash-on-dark-background',
+        level: 'fail',
+        message:
+          'This transparent GIF passes over white but fails over a dark background (#000000). ' +
+          'Pass --background ffffff if it is only ever shown on white.',
+        ...(failReason && {
+          start: failReason.start,
+          end: failReason.end,
+          peakFlashesPerSecond: failReason.peakFlashesPerSecond,
+          peakArea: failReason.peakArea,
+        }),
+      });
+      dark.report.media.notes.push(
+        'Over white the GIF passed. This report is about the second screen, over #000000.',
+      );
+      return { report: dark.report, variableTiming: dark.variableTiming };
+    }
+  }
+  return { report: white.report, variableTiming: white.variableTiming };
+}
+
+async function screenSingleWithTiming(
+  input: string,
+  opts: ScreenOptions,
+): Promise<{ report: Report; variableTiming: boolean; transparent: boolean }> {
   const src = await openSource(input, opts);
   const a = new FlashAnalyzer({
     width: src.width,
@@ -74,7 +110,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
     (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);
-  return { report: r, variableTiming };
+  return { report: r, variableTiming, transparent: !!src.transparent };
 }
 
 /**
@@ -164,8 +200,12 @@ export async function fix(
   }
   const { report: before, variableTiming } = await screenWithTiming(input, opts);
   if (!before.complete) throw new Error('the input could not be read in full (see the warnings), so no reduced flash version was written');
+  const fixOpts: ScreenOptions =
+    opts.background === undefined && before.reasons.some((r) => r.code === 'flash-on-dark-background')
+      ? { ...opts, background: [0, 0, 0] }
+      : opts;
   if (isGif) {
-    const g = decodeGif(new Uint8Array(readFileSync(input)), { background: opts.background });
+    const g = decodeGif(new Uint8Array(readFileSync(input)), { background: fixOpts.background });
     if (g.frames.length < 2) throw new Error('the GIF has a single frame; there is no flashing to reduce, so nothing was written');
   }
   const tries: FixResult['tries'] = [];
@@ -179,10 +219,10 @@ export async function fix(
   if (existsSync(tmp)) throw new Error(`temporary file ${tmp} already exists`);
   try {
     for (let i = 0; i < maxTries; i++) {
-      if (isGif) await fixGif(input, tmp, before, tau, opts);
-      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, opts.background);
+      if (isGif) await fixGif(input, tmp, before, tau, fixOpts);
+      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, fixOpts.background);
       // screen the written file, at the same display size and rules as the input
-      after = await screen(tmp, { ...opts, display: before.settings.display, loop: true });
+      after = await screen(tmp, { ...fixOpts, display: before.settings.display, loop: true });
       after.media.source = out;
       tries.push({ tau, wcag231: after.wcag231, verdict: after.verdict });
       // a written file that could not be screened in full is not retried: a stronger filter would not help
@@ -306,6 +346,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'red-near-area': { name: 'RedFlashNearArea', text: 'Fast red flashing over 80% to 100% of the area limit.' },
   'general-spatial-flash': { name: 'GeneralSpatialFlash', text: 'General flashes change place inside one field; WCAG does not say whether these count together.' },
   'red-spatial-flash': { name: 'RedSpatialFlash', text: 'Red flashes change place inside one field; WCAG does not say whether these count together.' },
+  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: 'A transparent GIF passes over white but fails over a dark background (#000000).' },
   'extended-flashing': { name: 'ExtendedFlashing', text: 'Two or more flashes a second sustained for 4 s within 5 s (not a WCAG rule).' },
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },

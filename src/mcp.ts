@@ -26,7 +26,7 @@ const TOOL = {
     type: 'object',
     properties: {
       path_or_url: { type: 'string', description: 'Absolute or relative file path, folder of .png frames, or http(s) URL' },
-      area: { type: 'string', enum: ['wcag', 'understanding', 'frame'], description: 'Area rule (default wcag: 25% of any 341 x 256 CSS px field)' },
+      area: { type: 'string', enum: AREAS, description: 'Area rule (default wcag: 25% of any 341 x 256 CSS px field)' },
       display: { type: 'string', description: 'Size shown at, CSS px, like 1280x720; or native, fullscreen, auto (default)' },
       duration: { type: 'number', exclusiveMinimum: 0, maximum: MAX_DURATION, description: `Seconds to record a web page (default 10, at most ${MAX_DURATION})` },
       fps: { type: 'number', exclusiveMinimum: 0, maximum: 120, description: 'Frame rate for web pages and PNG folders (default 30)' },
@@ -52,10 +52,8 @@ async function callTool(params: Json): Promise<Json> {
   if (params.name !== TOOL.name) throw Object.assign(new Error(`Unknown tool: ${String(params.name)}`), { code: -32602 });
   const args = (params.arguments ?? {}) as Json;
   const target = args.path_or_url;
-  if (typeof target !== 'string' || !target) {
-    return { isError: true, content: [{ type: 'text', text: 'path_or_url is required' }] };
-  }
   const bad = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+  if (typeof target !== 'string' || !target) return bad('path_or_url is required');
   if (args.display !== undefined && typeof args.display !== 'string') {
     return bad('display must be text');
   }
@@ -78,7 +76,7 @@ async function callTool(params: Json): Promise<Json> {
       isError: false,
     };
   } catch (e) {
-    return { isError: true, content: [{ type: 'text', text: `Could not screen ${target}: ${e instanceof Error ? e.message : String(e)}` }] };
+    return bad(`Could not screen ${target}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

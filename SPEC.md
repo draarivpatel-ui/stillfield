@@ -242,7 +242,10 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
-  last frame to first frame wrap. Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
+  last frame to first frame wrap. When a GIF has transparent pixels, no `--background` was given, and the screen
+  over white passes, Stillfield screens it a second time over `#000000` and fails with `flash-on-dark-background`
+  (naming `#000000` and `--background ffffff`) if that run fails; `--fix` then flattens onto `#000000` as well.
+  Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).

@@ -129,6 +129,14 @@ const INIT_SCRIPT = `(() => {
   Object.defineProperty(window, '__fcClosedMade', { value: () => made.filter((r) => r.mode === 'closed' && r.host && r.host.isConnected).length });
 })();`;
 
+interface CaptureClock {
+  base: WeakMap<object, { time: number; elapsed: number }>;
+  videos: WeakSet<object>;
+  seen: number;
+  smil: number;
+  frames: number;
+}
+
 interface Inventory {
   images: string[];
   videos: number;
@@ -315,8 +323,8 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         }
       }
       await page.evaluate(() => {
-        const w = window as unknown as { __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number } };
-        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0 };
+        const w = window as unknown as { __fc: CaptureClock };
+        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0, smil: 0 };
       });
       const first = await page.evaluate(inventory);
       let timeouts = 0;
@@ -326,20 +334,31 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         if (k > 0) await page.clock.runFor(dtMs);
         const step = page.evaluate(async (elapsed: number) => {
           const w = window as unknown as {
-            __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number };
+            __fc: CaptureClock;
             __fcRoots: () => (Document | ShadowRoot)[];
           };
           const fc = w.__fc;
           // A frame can appear and disappear between the two full inventories.
           fc.frames = Math.max(fc.frames, window.frames.length);
           const roots = w.__fcRoots();
+          let smil = 0;
+          for (const root of roots) smil += root.querySelectorAll('animate, animateMotion, animateTransform, set').length;
+          fc.smil = Math.max(fc.smil, smil);
           // animations in shadow trees are not in document.getAnimations(), so each root is asked
           const anims = new Set<Animation>();
           for (const r of roots) for (const a of r.getAnimations()) anims.add(a);
           for (const a of anims) {
-            if (!fc.base.has(a)) fc.base.set(a, Number(a.currentTime ?? 0) - elapsed);
-            a.pause();
-            a.currentTime = fc.base.get(a)! + elapsed;
+            // Only take over running timelines. A page can start a paused one on a later tick.
+            if (!fc.base.has(a)) {
+              if (a.playState !== 'running') continue;
+              fc.base.set(a, { time: Number(a.currentTime ?? 0), elapsed });
+              a.pause();
+            }
+            // Step by step, so that a new playback rate counts from the moment the page sets it.
+            const base = fc.base.get(a)!;
+            base.time += (elapsed - base.elapsed) * a.playbackRate;
+            base.elapsed = elapsed;
+            a.currentTime = base.time;
           }
           const seeks: Promise<void>[] = [];
           for (const r of roots) {
@@ -347,11 +366,16 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
               if (!fc.videos.has(v)) {
                 fc.videos.add(v);
                 fc.seen++;
-                v.muted = true;
               }
-              if (!fc.base.has(v)) fc.base.set(v, v.currentTime - elapsed / 1000);
-              v.pause();
-              const target = fc.base.get(v)! + elapsed / 1000;
+              if (!fc.base.has(v)) {
+                if (v.paused) continue;
+                fc.base.set(v, { time: v.currentTime, elapsed });
+                v.pause();
+              }
+              const base = fc.base.get(v)!;
+              base.time += (elapsed - base.elapsed) * v.playbackRate / 1000;
+              base.elapsed = elapsed;
+              const target = base.time;
               const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
               const tt = v.loop && dur !== Infinity ? target % dur : Math.min(target, dur);
               if (Math.abs(v.currentTime - tt) > 1e-3) {
@@ -371,13 +395,13 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
       // look again after the capture: content added while it ran counts as much as content there at the start
       const last = await page.evaluate(inventory);
       const peak = await page.evaluate(() => {
-        const { seen, frames } = (window as unknown as { __fc: { seen: number; frames: number } }).__fc;
-        return { videos: seen, frames };
+        const { seen, frames, smil } = (window as unknown as { __fc: CaptureClock }).__fc;
+        return { videos: seen, frames, smil };
       });
       const closedAll = await closedShadowRoots(context, page);
       const images = [...new Set([...first.images, ...last.images, ...loaded.keys()])];
       await checkImages(images, rootDir, context, loaded, page.url(), reasons);
-      const smil = Math.max(first.smil, last.smil);
+      const smil = Math.max(peak.smil, first.smil, last.smil);
       const framesCount = Math.max(peak.frames, first.frames, last.frames);
       const videos = Math.max(peak.videos, first.videos, last.videos);
       if (smil) {

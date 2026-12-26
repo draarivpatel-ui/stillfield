@@ -102,6 +102,15 @@ test('a local page that navigates elsewhere keeps the folder of the page given',
   assert.ok(!rep.reasons.some((x) => /animated image/.test(x.message)), msgs(rep));
 });
 
+test('a temporary SVG animation leaves a coverage warning', () => {
+  const r = short(page('temporary-svg', `<script>
+    setTimeout(() => document.body.innerHTML = '<svg><set attributeName="fill" to="red"/></svg>', 400);
+    setTimeout(() => document.querySelector('svg').remove(), 1100);
+  </script>`));
+  assert.equal(r.complete, false, msgs(r));
+  assert.match(msgs(r), /1 SVG animation element/);
+});
+
 test('an iframe added and removed during capture leaves a coverage warning', () => {
   const r = short(page('temporary-frame', `<script>
     const frame = document.createElement('iframe');

@@ -117,6 +117,8 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const fixOut = values['fix-out'];
+  if (values.out === '') throw new Error('--out needs a filename; use --out report.html');
+  if (values.sarif === '') throw new Error('--sarif needs a filename; use --sarif report.sarif or --sarif -');
   if (!inputs.length) {
     console.error(HELP);
     return 2;

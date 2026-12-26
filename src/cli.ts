@@ -36,7 +36,7 @@ Options
   --duration <s>         seconds to record a web page (default 10)
   --settle <s>           seconds to let a web page settle first (default 1)
   --no-loop              screen a GIF once instead of looping it
-  --background <hex>     colour behind transparent pixels (default ffffff)
+  --background <hex>     colour behind transparent pixels (default ffffff; a GIF that passes is checked over 000000 too)
   --red-floor <n>        linear R+G+B under which colours count as black for the red test (default 0.01)
   --strict               exit 1 on warnings too
   --no-color             plain text

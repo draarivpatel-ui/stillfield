@@ -51,6 +51,8 @@ export interface Source {
   reasons?: import('../core/types.ts').Reason[];
   /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
   hdr?: boolean;
+  /** True when any shown pixel in the source was transparent (GIF). */
+  transparent?: boolean;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
@@ -197,7 +199,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   if (gif.delayClamped) {
     notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
   }
-  if (gif.transparent) notes.push('The GIF has transparent pixels; they were screened over the background colour (white unless --background is set).');
+  if (gif.transparent) notes.push(transparentNote('The GIF has', opts.background));
   const reasons: Reason[] = [];
   if (gif.truncated) {
     reasons.push({
@@ -213,7 +215,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     for (const s of seq) yield { data: gif.frames[s.frame], t: s.t };
   })();
   const fps = gif.frames.length / Math.max(total, 1e-3);
-  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, endTime, notes, sampled: false, reasons, frames };
+  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, endTime, notes, sampled: false, reasons, transparent: gif.transparent, frames };
 }
 
 function naturalSort(a: string, b: string): number {

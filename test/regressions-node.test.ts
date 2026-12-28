@@ -531,8 +531,10 @@ const EBML_HEAD = 0x1a45dfa3;
 const SEGMENT = 0x18538067;
 const CLUSTER = 0x1f43b675;
 
-/** Cut a Matroska file at a cluster border: the last half of the clusters go, the head and every
- *  trailing element (cues, tags) stay, and the segment size is corrected to the new length. */
+/** Cut a Matroska file at a cluster border: the last half of the clusters are replaced by EBML
+ *  Void elements of exactly the same footprint, so no byte moves. The header, tags, cues and every
+ *  SeekHead position stay valid and discoverable, the segment size is untouched, and ffmpeg reads
+ *  the file without an error while the clusters themselves are gone. */
 function cutAtClusterBorder(src: string, out: string): void {
   const buf = readFileSync(src);
   let pos = 0;
@@ -544,7 +546,6 @@ function cutAtClusterBorder(src: string, out: string): void {
   const seg = readId(buf, pos);
   if (seg.id !== SEGMENT) throw new Error('no segment element');
   pos += seg.length;
-  const segSizePos = pos;
   const segSize = readVint(buf, pos);
   pos += segSize.length;
   const segDataStart = pos;
@@ -562,18 +563,20 @@ function cutAtClusterBorder(src: string, out: string): void {
   }
   const drop = Math.max(1, Math.floor(clusters.length / 2));
   if (clusters.length <= drop) throw new Error(`only ${clusters.length} clusters, cannot cut at a border`);
-  const firstDropped = clusters[clusters.length - drop];
-  const lastDropped = clusters[clusters.length - 1];
-  const outBuf = Buffer.concat([buf.subarray(0, firstDropped.start), buf.subarray(lastDropped.end)]);
-  if (!segSize.unknown) {
-    // Rewrite the segment size in place, same byte length (the head is an unchanged prefix).
-    let v = outBuf.length - segDataStart;
-    if (v >= Math.pow(2, 7 * segSize.length)) throw new Error('new segment size does not fit');
-    for (let i = segSize.length - 1; i >= 0; i--) {
-      outBuf[segSizePos + i] = v & 0xff;
+  const outBuf = Buffer.from(buf);
+  for (const c of clusters.slice(clusters.length - drop)) {
+    const span = c.end - c.start;
+    let sizeLen = 1;
+    while (span - 1 - sizeLen >= Math.pow(2, 7 * sizeLen)) sizeLen++;
+    const value = span - 1 - sizeLen;
+    if (value < 0) throw new Error('cluster too small to replace with a void');
+    outBuf[c.start] = 0xec; // Void element id
+    let v = value;
+    for (let i = sizeLen - 1; i >= 0; i--) {
+      outBuf[c.start + 1 + i] = v & 0xff;
       v = Math.floor(v / 256);
     }
-    outBuf[segSizePos] |= 0x80 >> (segSize.length - 1);
+    outBuf[c.start + 1] |= 0x80 >> (sizeLen - 1); // vint marker bit
   }
   writeFileSync(out, outBuf);
 }

@@ -138,15 +138,21 @@ export function probe(file: string): Probe {
   // any start offset. Read the first packet's PTS so the true duration can be recovered.
   let streamDurationRaw = Number(v.duration);
   if (isMatroskaFamily && !v.start_time && Number.isFinite(streamDurationRaw) && streamDurationRaw > 0) {
+    // Read the first packets rather than only the first one: with B-frames or an open GOP the packet
+    // that comes first in decode order is not always the one with the smallest presentation time.
     const first = spawnSync(bin('ffprobe'), [
-      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '0%+0.5',
+      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#64',
       '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', localPath(file),
     ], { encoding: 'utf8', maxBuffer: 1 << 20 });
     if (first.status === 0) {
-      const firstPts = Number((first.stdout ?? '').split('\n')[0]?.split(',')[0]);
-      if (Number.isFinite(firstPts) && firstPts !== 0) {
-        videoStartTime = firstPts;
-        streamDurationRaw = streamDurationRaw - firstPts;
+      let startPts = Infinity;
+      for (const line of (first.stdout ?? '').split('\n')) {
+        const pts = Number(line.split(',')[0]);
+        if (line && Number.isFinite(pts) && pts < startPts) startPts = pts;
+      }
+      if (Number.isFinite(startPts) && startPts !== 0) {
+        videoStartTime = startPts;
+        streamDurationRaw = streamDurationRaw - startPts;
       }
     }
   }

@@ -367,3 +367,71 @@ test('an MP4 fragment that claims four billion samples without a size for each i
   assert.deepEqual(mp4LastSampleTiming(file, 1), { samples: count, lastDuration: 0.1 });
   assert.ok(performance.now() - start < 1000);
 });
+
+// Issue 45: valid videos with an unusual start time are called incomplete. The last frame held
+// for a second or more must still read as complete in Matroska, WebM and MPEG-TS, at start times
+// of 0, 1.4 s, 10 s and negative, and a file that is really cut must still read as incomplete.
+const heldLastFrameCases = [
+  { container: 'matroska', ext: 'mkv', codec: ['-c:v', 'libx264'] },
+  { container: 'webm', ext: 'webm', codec: ['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '30'] },
+  { container: 'mpegts', ext: 'ts', codec: ['-c:v', 'libx264'] },
+] as const;
+
+const startTimeCases = [
+  { name: 'start 0', setpts: 'setpts=N+floor(N/2)*8', offset: 0 },
+  { name: 'start 1.4 s', setpts: 'setpts=1.4/TB+N+floor(N/2)*8', offset: 1.4 },
+  { name: 'start 10 s', setpts: 'setpts=10/TB+N+floor(N/2)*8', offset: 10 },
+  { name: 'start negative', setpts: 'setpts=-0.5/TB+N+floor(N/2)*8', offset: -0.5 },
+] as const;
+
+for (const { container, ext, codec } of heldLastFrameCases) {
+  for (const { name, setpts, offset } of startTimeCases) {
+    test(`a valid ${container} video with a held last frame at ${name} screens as complete`, () => {
+      const input = join(OUT, `held-${container}-${name.replace(/[ .]/g, '_')}.${ext}`);
+      ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', setpts,
+        ...passthroughArgs(), ...codec, '-bf', '0', '-pix_fmt', 'yuv420p',
+        '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", input);
+
+      const screenRun = runCli([input, '--json']);
+      assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
+      const screened = JSON.parse(screenRun.stdout);
+      assert.equal(screened.complete, true, `${container} ${name}: ${codes(screened)}`);
+
+      // The same file cut in half must still be caught as incomplete.
+      const buf = readFileSync(input);
+      const cut = join(OUT, `held-${container}-${name.replace(/[ .]/g, '_')}-cut.${ext}`);
+      writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
+      const cutRun = runCli([cut, '--json']);
+      assert.equal(cutRun.code, 2, `${container} ${name} cut: ${cutRun.stdout.slice(0, 300) + cutRun.stderr}`);
+      assert.equal(JSON.parse(cutRun.stdout).complete, false, `${container} ${name} cut must be incomplete`);
+    });
+  }
+}
+
+test('--fix preserves frame times for a Matroska video with a held last frame at an unusual start time', () => {
+  const input = join(OUT, 'fix-held-mkv-start14.mkv');
+  const output = join(OUT, 'fix-held-mkv-start14.reduced.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6',
+    '-vf', 'setpts=1.4/TB+N+floor(N/2)*8',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", input);
+
+  const screenRun = runCli([input, '--json']);
+  assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
+  assert.equal(JSON.parse(screenRun.stdout).complete, true);
+
+  const run = runCli([input, '--fix', '--fix-out', output, '--json']);
+  assert.equal(run.code, 0, run.stdout.slice(0, 400) + run.stderr);
+  const fixRep = JSON.parse(run.stdout);
+  assert.equal(fixRep.before.complete, true);
+  assert.equal(fixRep.after.complete, true);
+
+  const before = videoTimes(input);
+  const after = videoTimes(output);
+  assert.equal(before.frames.length, 6);
+  assert.equal(after.frames.length, before.frames.length);
+  for (let i = 0; i < before.frames.length; i++) {
+    assert.ok(Math.abs(after.frames[i] - before.frames[i]) < 0.001,
+      `frame ${i}: expected ${before.frames[i]}, got ${after.frames[i]}`);
+  }
+});

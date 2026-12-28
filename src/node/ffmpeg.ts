@@ -228,6 +228,32 @@ function inputMatrix(info: Probe, hdr: boolean): string {
 }
 
 /**
+ * Reads the last video packet's presentation time and duration from ffprobe, on the container clock.
+ * The read window starts a second before the last decoded frame's position, so a long held last
+ * frame is still found. Returns null when ffprobe fails or no packet has a duration.
+ */
+function lastPacketTiming(file: string, info: Probe, lastT: number): { pts: number; duration: number } | null {
+  if (info.videoDuration === null) return null;
+  const lastContainerT = (info.videoStartTime ?? 0) + lastT;
+  const windowStart = Math.max(0, lastContainerT - 1);
+  const r = spawnSync(bin('ffprobe'), [
+    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${windowStart}%`,
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(file),
+  ], { encoding: 'utf8', maxBuffer: 16 << 20 });
+  if (r.status !== 0) return null;
+  let lastPts = -Infinity;
+  let duration = 0;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    const [pts, hold] = line.split(',').map(Number);
+    if (line && Number.isFinite(pts) && pts > lastPts) {
+      lastPts = pts;
+      if (hold > 0) duration = hold;
+    }
+  }
+  return Number.isFinite(lastPts) && duration > 0 ? { pts: lastPts, duration } : null;
+}
+
+/**
  * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
  * Frames keep their own timing (variable frame rate is preserved).
  */
@@ -350,6 +376,28 @@ export async function* decodeVideo(
       const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
       if (status.lastEnd === null || containerEnd > status.lastEnd) {
         status.lastEnd = containerEnd;
+      }
+    }
+  }
+  // Older ffmpeg builds can report no duration, or a shortened one, for the last frame of a
+  // Matroska, WebM or MPEG-TS file, so a valid file whose last frame is held appears cut short.
+  // When decoding finished cleanly and the container states a length, read the last packet's own
+  // duration and use it, but only when that packet reaches the stated end: a truncated file stops
+  // short of it and is still reported as incomplete.
+  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index > 0 &&
+      info.movDuration === undefined && info.videoDuration !== null &&
+      (status.lastEnd === null || status.lastEnd + 1e-6 < info.videoDuration)) {
+    const version = ffmpegVersion();
+    if (version && version[0] < 7) {
+      const timing = lastPacketTiming(file, info, status.lastT);
+      if (timing) {
+        const end = (info.videoStartTime ?? 0) + info.videoDuration;
+        if (timing.pts + timing.duration >= end - 0.001) {
+          const containerEnd = Math.min(status.lastT + timing.duration, info.videoDuration);
+          if (status.lastEnd === null || containerEnd > status.lastEnd) {
+            status.lastEnd = containerEnd;
+          }
+        }
       }
     }
   }

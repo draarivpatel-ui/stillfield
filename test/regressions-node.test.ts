@@ -441,3 +441,92 @@ test('--fix preserves frame times for a Matroska video with a held last frame at
       `frame ${i}: expected ${before.frames[i]}, got ${after.frames[i]}`);
   }
 });
+
+// Issue 45, round two: the same row on older ffmpeg builds and with more codecs and muxers.
+// Matroska with H.264 B-frames, with FFV1, remuxed by mkvmerge (which writes no Lavf encoder tag)
+// and WebM with VP9, each at an unusual start time, must screen as complete, and a file really cut
+// at 50, 90 and 99 percent must still end as incomplete.
+const mkvmergeAvailable = spawnSync('mkvmerge', ['--version'], { stdio: 'ignore' }).status === 0;
+
+const roundTwoKinds = [
+  { name: 'matroska-h264-bframes', ext: 'mkv', bframes: true,
+    encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-frames:v', '90',
+      '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', out) },
+  { name: 'matroska-ffv1-held', ext: 'mkv', bframes: false,
+    encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90',
+      '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'ffv1', '-pix_fmt', 'yuv420p',
+      '-bsf:v', "setts=duration='if(eq(N\\,89)\\,DURATION*60\\,DURATION)'", out) },
+  { name: 'webm-vp9', ext: 'webm', bframes: false,
+    encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-frames:v', '90',
+      '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'libvpx-vp9', '-deadline', 'realtime',
+      '-cpu-used', '8', '-b:v', '0', '-crf', '30', '-pix_fmt', 'yuv420p', out) },
+];
+
+for (const kind of roundTwoKinds) {
+  test(`a valid ${kind.name} video at an unusual start time screens as complete and a cut copy does not`, () => {
+    const input = join(OUT, `round2-${kind.name}.${kind.ext}`);
+    kind.encode(input);
+    if (kind.bframes) {
+      const bf = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=has_b_frames', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+      assert.ok(Number((bf.stdout ?? '').trim()) > 0, `${kind.name}: expected B-frames, has_b_frames=${(bf.stdout ?? '').trim()}`);
+    }
+    const screenRun = runCli([input, '--json']);
+    assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
+    const screened = JSON.parse(screenRun.stdout);
+    assert.equal(screened.complete, true, `${kind.name}: ${codes(screened)}`);
+    const buf = readFileSync(input);
+    const cut = join(OUT, `round2-${kind.name}-cut.${kind.ext}`);
+    writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
+    const cutRun = runCli([cut, '--json']);
+    assert.equal(cutRun.code, 2, `${kind.name} cut: ${cutRun.stdout.slice(0, 300) + cutRun.stderr}`);
+    const cutReport = JSON.parse(cutRun.stdout);
+    assert.ok((Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false,
+      `${kind.name} cut must be incomplete, got: ${cutRun.stdout.slice(0, 200)}`);
+  });
+}
+
+test('a Matroska file remuxed by mkvmerge (no Lavf encoder tag) at an unusual start time screens as complete', { skip: !mkvmergeAvailable && 'mkvmerge is not installed' }, () => {
+  const src = join(OUT, 'round2-mkvmerge-src.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', 'setpts=1.4/TB+N+floor(N/2)*8',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", src);
+  const input = join(OUT, 'round2-mkvmerge.mkv');
+  const mux = spawnSync('mkvmerge', ['-o', input, src], { encoding: 'utf8' });
+  assert.equal(mux.status, 0, mux.stderr);
+  const tag = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags=encoder,ENCODER', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+  assert.doesNotMatch(tag.stdout ?? '', /Lavf/);
+  const screenRun = runCli([input, '--json']);
+  assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
+  const screened = JSON.parse(screenRun.stdout);
+  assert.equal(screened.complete, true, codes(screened));
+  const buf = readFileSync(input);
+  const cut = join(OUT, 'round2-mkvmerge-cut.mkv');
+  writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
+  const cutRun = runCli([cut, '--json']);
+  assert.equal(cutRun.code, 2, cutRun.stdout.slice(0, 300) + cutRun.stderr);
+  const cutReport = JSON.parse(cutRun.stdout);
+  assert.ok((Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false,
+    `mkvmerge cut must be incomplete, got: ${cutRun.stdout.slice(0, 200)}`);
+});
+
+test('a Matroska file with a held last frame really cut at 50, 90 and 99 percent still ends as incomplete', () => {
+  // 90 s long, so that even a 1 percent byte cut removes more than the half second the coverage check tolerates
+  const input = join(OUT, 'round2-long-held.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '2700', '-vf', 'setpts=1.4/TB+N',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,2699)\\,DURATION*60\\,DURATION)'", input);
+  const whole = runCli([input, '--json']);
+  assert.equal(whole.code, 0, whole.stdout.slice(0, 400) + whole.stderr);
+  const screened = JSON.parse(whole.stdout);
+  assert.equal(screened.complete, true, codes(screened));
+  const buf = readFileSync(input);
+  for (const pct of [50, 90, 99]) {
+    const cut = join(OUT, `round2-long-cut${pct}.mkv`);
+    writeFileSync(cut, buf.subarray(0, Math.floor((buf.length * pct) / 100)));
+    const r = runCli([cut, '--json']);
+    assert.equal(r.code, 2, `${pct}%: ${r.stdout.slice(0, 300) + r.stderr}`);
+    const rep = JSON.parse(r.stdout);
+    assert.ok((Array.isArray(rep) && rep.length === 0) || rep.complete === false,
+      `${pct}% must be incomplete, got: ${r.stdout.slice(0, 200)}`);
+  }
+});

@@ -100,7 +100,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags:format=duration,start_time,format_name:format_tags', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -126,22 +126,34 @@ export function probe(file: string): Probe {
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
   let videoStartTime = Number(v.start_time) || 0;
-  // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
-  const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
-  const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
-  const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
   const formatName = j.format?.format_name ?? '';
-  const ffmpegMatroska = formatName.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
   const isMatroskaFamily = formatName.includes('matroska') || formatName.includes('webm');
-  // Matroska and WebM do not report a stream start_time. ffprobe then reports the stream duration
-  // as the end time on the container clock (the last packet's PTS plus its duration), which includes
-  // any start offset. Read the first packet's PTS so the true duration can be recovered.
-  let streamDurationRaw = Number(v.duration);
-  if (isMatroskaFamily && !v.start_time && Number.isFinite(streamDurationRaw) && streamDurationRaw > 0) {
-    // Read the first packets rather than only the first one: with B-frames or an open GOP the packet
-    // that comes first in decode order is not always the one with the smallest presentation time.
+  // Who wrote a number decides what it means. ffmpeg's Matroska muxer states a track's END on the
+  // container clock in its DURATION tag (and the segment length); mkvmerge states a LENGTH (last end
+  // minus first timestamp) in both. A remux keeps the input's tags, so a copied Lavf ENCODER tag
+  // alone cannot tell them apart: mkvmerge's own statistics tags on the track can. Tag names can
+  // carry a language suffix (-eng), so match the base name case-insensitively.
+  const streamTags: Record<string, string> = v.tags ?? {};
+  const formatTags: Record<string, string> = j.format?.tags ?? {};
+  const tagValue = (tags: Record<string, string>, name: string): string | undefined => {
+    for (const [k, val] of Object.entries(tags)) {
+      const upper = k.toUpperCase();
+      if (upper === name || upper.startsWith(`${name}-`)) return val;
+    }
+    return undefined;
+  };
+  const mkvmergeTrack = Object.keys(streamTags).some((k) => /^_STATISTICS_/i.test(k));
+  const formatTagValues = Object.values(formatTags).map(String);
+  const lavfFormat = formatTagValues.some((val) => /^Lavf\d/.test(val));
+  const durTag = /^(\d+):(\d+):([\d.]+)$/.exec(tagValue(streamTags, 'DURATION') ?? '');
+  const tagDuration = durTag ? Number(durTag[1]) * 3600 + Number(durTag[2]) * 60 + Number(durTag[3]) : NaN;
+  if (isMatroskaFamily) {
+    // Never trust the reported start_time for Matroska and WebM: it can belong to the container or
+    // to another stream (audio from 0, video from 10 s). The first packets of the chosen stream say
+    // where the video really starts; with B-frames or an open GOP the first packet in decode order
+    // is not always the one with the smallest presentation time, so take the smallest of them.
     const first = spawnSync(bin('ffprobe'), [
-      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#64',
+      '-v', 'error', '-select_streams', String(v.index ?? 0), '-read_intervals', '%+#64',
       '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', localPath(file),
     ], { encoding: 'utf8', maxBuffer: 1 << 20 });
     if (first.status === 0) {
@@ -150,29 +162,45 @@ export function probe(file: string): Probe {
         const pts = Number(line.split(',')[0]);
         if (line && Number.isFinite(pts) && pts < startPts) startPts = pts;
       }
-      if (Number.isFinite(startPts) && startPts !== 0) {
-        videoStartTime = startPts;
-        streamDurationRaw = streamDurationRaw - startPts;
-      }
+      if (Number.isFinite(startPts)) videoStartTime = startPts;
     }
   }
+  // Correct a number that may be stated on the container clock (an end) instead of as a length.
+  // When the origin of a number is not certain, keep the longer length: a wrong "incomplete" is
+  // acceptable, a cut file that passes is not.
+  const trackLength = (end: number): number => {
+    if (!isMatroskaFamily || !Number.isFinite(end)) return end;
+    if (mkvmergeTrack) return end; // mkvmerge states a length
+    if (lavfFormat) return end - videoStartTime; // ffmpeg's muxer states the end on the container clock
+    return Math.max(end, end - videoStartTime);
+  };
   const movDuration = formatName.split(',').includes('mov') && Number(v.duration) > 0
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
-  const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
-  // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
-  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : streamDurationRaw;
+  const taggedDuration = trackLength(tagDuration);
+  const streamDuration = trackLength(Number(v.duration));
+  const containerDuration = !hasAudio && Number(j.format?.duration) > 0 ? Number(j.format.duration) : NaN;
+  // With no writer signal at all, the container length is the only number a cut cannot shrink (the
+  // header keeps it while packet-estimated stream lengths shrink), so it wins; keep the longer of
+  // it and its start-corrected value.
+  const uncertainLength = isMatroskaFamily && !mkvmergeTrack && !lavfFormat && Number.isFinite(containerDuration)
+    ? Math.max(containerDuration, containerDuration - videoStartTime)
+    : NaN;
   const videoDuration =
-    Number.isFinite(streamDuration) && streamDuration > 0
-      ? streamDuration
+    Number.isFinite(uncertainLength) && uncertainLength > 0
+      ? uncertainLength
       : Number.isFinite(taggedDuration) && taggedDuration > 0
         ? taggedDuration
-        : frames && fps
-          ? frames / fps
-          : !hasAudio && Number(j.format?.duration) > 0
-            ? Number(j.format.duration)
-            : null;
+        : Number.isFinite(streamDuration) && streamDuration > 0
+          ? streamDuration
+          : frames && fps
+            ? frames / fps
+            : Number.isFinite(containerDuration) && containerDuration > 0
+              ? isMatroskaFamily
+                ? Math.max(containerDuration, containerDuration - videoStartTime)
+                : containerDuration
+              : null;
   return {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,
@@ -262,7 +290,7 @@ function lastPacketTiming(file: string, info: Probe, lastT: number): { pts: numb
   const lastContainerT = (info.videoStartTime ?? 0) + lastT;
   const windowStart = Math.max(0, lastContainerT - 1);
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${windowStart}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${windowStart}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(file),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   if (r.status !== 0) return null;
@@ -272,7 +300,9 @@ function lastPacketTiming(file: string, info: Probe, lastT: number): { pts: numb
     const [pts, hold] = line.split(',').map(Number);
     if (line && Number.isFinite(pts) && pts > lastPts) {
       lastPts = pts;
-      if (hold > 0) duration = hold;
+      // A later packet without its own duration must not inherit an earlier packet's: that hold
+      // belongs to the earlier packet, and reusing it here would overstate where the video ends.
+      duration = hold > 0 ? hold : 0;
     }
   }
   return Number.isFinite(lastPts) && duration > 0 ? { pts: lastPts, duration } : null;
@@ -517,7 +547,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;

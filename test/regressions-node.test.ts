@@ -500,30 +500,188 @@ for (const kind of roundTwoKinds) {
   });
 }
 
-test('a Matroska file without the Lavf encoder tag screens as complete and a cut copy does not', { skip: !mkvmergeAvailable && 'mkvmerge is not installed' }, () => {
-  // mkvmerge writes its own writing application and --no-tags copies no tags, so no Lavf tag
-  // remains. It normalizes the start to 0, so this file covers the non-Lavf probe path.
-  const src = join(OUT, 'round2-notags-src.mkv');
-  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', 'setpts=1.4/TB+N+floor(N/2)*8',
-    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', src);
-  const input = join(OUT, 'round2-notags.mkv');
-  const mux = spawnSync('mkvmerge', ['--no-tags', '-o', input, src], { encoding: 'utf8' });
-  assert.equal(mux.status, 0, mux.stderr);
-  const tag = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags=encoder,ENCODER', '-of', 'csv=p=0', input], { encoding: 'utf8' });
-  assert.doesNotMatch(tag.stdout ?? '', /Lavf/);
-  const screenRun = runCli([input, '--json']);
-  assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
-  const screened = JSON.parse(screenRun.stdout);
-  assert.equal(screened.complete, true, codes(screened));
-  const buf = readFileSync(input);
-  const cut = join(OUT, 'round2-mkvmerge-cut.mkv');
-  writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
-  const cutRun = runCli([cut, '--json']);
-  assert.equal(cutRun.code, 2, cutRun.stdout.slice(0, 300) + cutRun.stderr);
-  const cutReport = JSON.parse(cutRun.stdout);
-  assert.ok((Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false,
-    `mkvmerge cut must be incomplete, got: ${cutRun.stdout.slice(0, 200)}`);
+// Issue 45, round three: who wrote a Matroska number decides what it means. mkvmerge states a
+// track LENGTH in its DURATION tag (last end minus first timestamp); ffmpeg's muxer states the END
+// on the container clock. A remux keeps the input's Lavf ENCODER tag, so that tag alone cannot tell
+// them apart. Four remux shapes (statistics tags written or not x old tags kept or removed), each
+// at a video start of 0, 1.4 and 10 s, each whole and cut at a cluster border. The cut drops whole
+// clusters from the end while the header, tags and segment info stay, so ffmpeg itself reports no
+// error and only our own length check can notice.
+
+interface Vint { value: number; length: number; unknown: boolean }
+function readVint(buf: Buffer, pos: number): Vint {
+  const first = buf[pos];
+  let length = 1;
+  while (length <= 8 && !(first & (0x80 >> (length - 1)))) length++;
+  if (length > 8 || pos + length > buf.length) throw new Error('bad EBML size');
+  let value = first & (0xff >> length);
+  for (let i = 1; i < length; i++) value = value * 256 + buf[pos + i];
+  return { value, length, unknown: value === Math.pow(2, 7 * length) - 1 };
+}
+function readId(buf: Buffer, pos: number): { id: number; length: number } {
+  const first = buf[pos];
+  let length = 1;
+  while (length <= 4 && !(first & (0x80 >> (length - 1)))) length++;
+  if (length > 4 || pos + length > buf.length) throw new Error('bad EBML id');
+  let id = 0;
+  for (let i = 0; i < length; i++) id = id * 256 + buf[pos + i];
+  return { id, length };
+}
+const EBML_HEAD = 0x1a45dfa3;
+const SEGMENT = 0x18538067;
+const CLUSTER = 0x1f43b675;
+
+/** Cut a Matroska file at a cluster border: the last half of the clusters go, the head and every
+ *  trailing element (cues, tags) stay, and the segment size is corrected to the new length. */
+function cutAtClusterBorder(src: string, out: string): void {
+  const buf = readFileSync(src);
+  let pos = 0;
+  const head = readId(buf, pos);
+  if (head.id !== EBML_HEAD) throw new Error('not an EBML file');
+  pos += head.length;
+  const headSize = readVint(buf, pos);
+  pos += headSize.length + headSize.value;
+  const seg = readId(buf, pos);
+  if (seg.id !== SEGMENT) throw new Error('no segment element');
+  pos += seg.length;
+  const segSizePos = pos;
+  const segSize = readVint(buf, pos);
+  pos += segSize.length;
+  const segDataStart = pos;
+  const end = segSize.unknown ? buf.length : Math.min(buf.length, segDataStart + segSize.value);
+  const clusters: { start: number; end: number }[] = [];
+  while (pos < end) {
+    const id = readId(buf, pos);
+    const idStart = pos;
+    pos += id.length;
+    const size = readVint(buf, pos);
+    pos += size.length;
+    if (size.unknown) break; // cannot walk past an unknown-size element
+    if (id.id === CLUSTER) clusters.push({ start: idStart, end: pos + size.value });
+    pos += size.value;
+  }
+  const drop = Math.max(1, Math.floor(clusters.length / 2));
+  if (clusters.length <= drop) throw new Error(`only ${clusters.length} clusters, cannot cut at a border`);
+  const firstDropped = clusters[clusters.length - drop];
+  const lastDropped = clusters[clusters.length - 1];
+  const outBuf = Buffer.concat([buf.subarray(0, firstDropped.start), buf.subarray(lastDropped.end)]);
+  if (!segSize.unknown) {
+    // Rewrite the segment size in place, same byte length (the head is an unchanged prefix).
+    let v = outBuf.length - segDataStart;
+    if (v >= Math.pow(2, 7 * segSize.length)) throw new Error('new segment size does not fit');
+    for (let i = segSize.length - 1; i >= 0; i--) {
+      outBuf[segSizePos + i] = v & 0xff;
+      v = Math.floor(v / 256);
+    }
+    outBuf[segSizePos] |= 0x80 >> (segSize.length - 1);
+  }
+  writeFileSync(out, outBuf);
+}
+
+const mkvmergeShapes = [
+  { name: 'stats-kept', args: (src: string, out: string) => ['-o', out, src] },
+  { name: 'stats-old-tags-removed', args: (src: string, out: string) => ['-o', out, '--no-track-tags', '--no-global-tags', src] },
+  { name: 'no-stats-kept', args: (src: string, out: string) => ['--disable-track-statistics-tags', '-o', out, src] },
+  { name: 'no-stats-old-tags-removed', args: (src: string, out: string) => ['--disable-track-statistics-tags', '-o', out, '--no-track-tags', '--no-global-tags', src] },
+];
+
+for (const shape of mkvmergeShapes) {
+  for (const start of [0, 1.4, 10]) {
+    test(`mkvmerge ${shape.name} at video start ${start} s: whole screens complete, cluster-cut copy incomplete`,
+      { skip: !mkvmergeAvailable && 'mkvmerge is not installed' }, () => {
+        const tag = String(start).replace('.', '_');
+        const src = join(OUT, `r3-matrix-${shape.name}-${tag}-src.mkv`);
+        ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '300',
+          '-vf', start ? `setpts=${start}/TB+N` : 'setpts=N',
+          ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-g', '15', '-pix_fmt', 'yuv420p',
+          '-cluster_size_limit', '2000', '-cluster_time_limit', '500', src);
+        const input = join(OUT, `r3-matrix-${shape.name}-${tag}.mkv`);
+        const mux = spawnSync('mkvmerge', shape.args(src, input), { encoding: 'utf8' });
+        assert.equal(mux.status, 0, mux.stderr);
+        // The remux must keep the unusual start, or this row tests nothing.
+        if (start > 0) {
+          const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#8',
+            '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+          const first = Math.min(...(p.stdout ?? '').trim().split('\n').map(Number).filter(Number.isFinite));
+          assert.ok(Math.abs(first - start) < 0.05, `remux moved the start: first packet ${first}, expected ${start}`);
+        }
+        const whole = runCli([input, '--json']);
+        assert.equal(whole.code, 0, whole.stdout.slice(0, 400) + whole.stderr);
+        const screened = JSON.parse(whole.stdout);
+        assert.equal(screened.complete, true, `${shape.name} start ${start}: ${codes(screened)}`);
+        // Cut at a cluster border: header, tags and segment info stay, whole clusters go.
+        const cut = join(OUT, `r3-matrix-${shape.name}-${tag}-cut.mkv`);
+        cutAtClusterBorder(input, cut);
+        // ffmpeg itself must report no error on the cut copy, so only our length check can notice.
+        const dec = spawnSync('ffmpeg', ['-v', 'error', '-i', cut, '-f', 'null', '-'], { encoding: 'utf8' });
+        assert.equal(dec.status, 0, `cut copy does not decode cleanly: ${dec.stderr}`);
+        assert.equal((dec.stderr ?? '').trim(), '', `cut copy reports errors: ${dec.stderr}`);
+        const r = runCli([cut, '--json']);
+        assert.equal(r.code, 2, `${shape.name} start ${start} cut: ${r.stdout.slice(0, 300) + r.stderr}`);
+        const rep = JSON.parse(r.stdout);
+        assert.ok((Array.isArray(rep) && rep.length === 0) || rep.complete === false,
+          `${shape.name} start ${start} cut must be incomplete, got: ${r.stdout.slice(0, 200)}`);
+      });
+  }
+}
+
+// The packet reads must follow the stream probe() chose, not a hard-coded v:0: a second video
+// stream or a cover picture can sit at index 0 while the shown video starts at 10 s.
+test('two video streams with -copyts: the shown stream starting at 10 s screens as complete', () => {
+  const decoy = join(OUT, 'r3-twovideo-decoy.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=32x32:r=30', '-frames:v', '30',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', decoy);
+  const main = join(OUT, 'r3-twovideo-main.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90', '-vf', 'setpts=10/TB+N',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', main);
+  const input = join(OUT, 'r3-twovideo.mkv');
+  ff('-copyts', '-i', decoy, '-copyts', '-i', main, '-map', '0:v', '-map', '1:v', '-c', 'copy',
+    '-disposition:v:0', '0', '-disposition:v:1', 'default', input);
+  // The shape must be what the test claims: stream 1 is the default one and still starts at 10 s.
+  const p = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=index:stream_disposition=default',
+    '-of', 'json', input], { encoding: 'utf8' });
+  const streams = JSON.parse(p.stdout ?? '{}').streams ?? [];
+  const def = streams.find((s: { disposition?: { default?: number } }) => s.disposition?.default === 1);
+  assert.ok(def && def.index === 1, `expected stream 1 to be default, got ${p.stdout}`);
+  const first = spawnSync('ffprobe', ['-v', 'error', '-select_streams', '1', '-read_intervals', '%+#8',
+    '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+  const pts = Math.min(...(first.stdout ?? '').trim().split('\n').map(Number).filter(Number.isFinite));
+  assert.ok(Math.abs(pts - 10) < 0.05, `stream 1 should start at 10 s, first packet ${pts}`);
+  const whole = runCli([input, '--json']);
+  assert.equal(whole.code, 0, whole.stdout.slice(0, 400) + whole.stderr);
+  const screened = JSON.parse(whole.stdout);
+  assert.equal(screened.complete, true, `two-video: ${codes(screened)}`);
 });
+
+const coverShape = ((): string | null => {
+  try {
+    const cover = join(OUT, 'r3-cover.jpg');
+    ff('-f', 'lavfi', '-i', 'color=c=red:s=32x32', '-frames:v', '1', cover);
+    const main = join(OUT, 'r3-cover-main.mkv');
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90', '-vf', 'setpts=10/TB+N',
+      ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', main);
+    const input = join(OUT, 'r3-cover.mkv');
+    ff('-copyts', '-i', cover, '-copyts', '-i', main, '-map', '0:v', '-map', '1:v', '-c', 'copy',
+      '-disposition:v:0', 'attached_pic', '-disposition:v:1', 'default', input);
+    const p = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=index:stream_disposition=default,attached_pic',
+      '-of', 'json', input], { encoding: 'utf8' });
+    const streams = JSON.parse(p.stdout ?? '{}').streams ?? [];
+    const pic = streams.find((s: { disposition?: { attached_pic?: number } }) => s.disposition?.attached_pic === 1);
+    const def = streams.find((s: { disposition?: { default?: number; attached_pic?: number } }) =>
+      s.disposition?.default === 1 && !s.disposition?.attached_pic);
+    return pic && def && def.index !== 0 ? input : null;
+  } catch {
+    return null;
+  }
+})();
+
+test('a cover picture at v:0 with -copyts: the shown video starting at 10 s screens as complete',
+  { skip: !coverShape && 'the cover-picture shape did not survive the Matroska mux' }, () => {
+    const whole = runCli([coverShape as string, '--json']);
+    assert.equal(whole.code, 0, whole.stdout.slice(0, 400) + whole.stderr);
+    const screened = JSON.parse(whole.stdout);
+    assert.equal(screened.complete, true, `cover picture: ${codes(screened)}`);
+  });
 
 test('a Matroska file with a held last frame really cut at 50, 90 and 99 percent still ends as incomplete', { skip: noSettsDuration }, () => {
   // 90 s long, so that even a 1 percent byte cut removes more than the half second the coverage check tolerates

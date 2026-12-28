@@ -368,6 +368,18 @@ test('an MP4 fragment that claims four billion samples without a size for each i
   assert.ok(performance.now() - start < 1000);
 });
 
+// Some older ffmpeg builds have no duration option in the setts bitstream filter (4.4 does not,
+// 5.1 does), so the held-last-frame files cannot be made there; those tests skip instead of
+// failing on the tool.
+const settsDuration = (() => {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=16x16:r=30', '-frames:v', '1',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,0)\\,DURATION*2\\,DURATION)'", '-f', 'matroska', join(OUT, 'setts-capability.mkv')],
+    { encoding: 'utf8' });
+  return r.status === 0;
+})();
+const noSettsDuration = !settsDuration && 'ffmpeg setts has no duration option';
+
 // Issue 45: valid videos with an unusual start time are called incomplete. The last frame held
 // for a second or more must still read as complete in Matroska, WebM and MPEG-TS, at start times
 // of 0, 1.4 s, 10 s and negative, and a file that is really cut must still read as incomplete.
@@ -386,7 +398,7 @@ const startTimeCases = [
 
 for (const { container, ext, codec } of heldLastFrameCases) {
   for (const { name, setpts, offset } of startTimeCases) {
-    test(`a valid ${container} video with a held last frame at ${name} screens as complete`, () => {
+    test(`a valid ${container} video with a held last frame at ${name} screens as complete`, { skip: noSettsDuration }, () => {
       const input = join(OUT, `held-${container}-${name.replace(/[ .]/g, '_')}.${ext}`);
       ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', setpts,
         ...passthroughArgs(), ...codec, '-bf', '0', '-pix_fmt', 'yuv420p',
@@ -414,7 +426,7 @@ for (const { container, ext, codec } of heldLastFrameCases) {
   }
 }
 
-test('--fix preserves frame times for a Matroska video with a held last frame at an unusual start time', () => {
+test('--fix preserves frame times for a Matroska video with a held last frame at an unusual start time', { skip: noSettsDuration }, () => {
   const input = join(OUT, 'fix-held-mkv-start14.mkv');
   const output = join(OUT, 'fix-held-mkv-start14.reduced.mkv');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6',
@@ -449,21 +461,24 @@ test('--fix preserves frame times for a Matroska video with a held last frame at
 const mkvmergeAvailable = spawnSync('mkvmerge', ['--version'], { stdio: 'ignore' }).status === 0;
 
 const roundTwoKinds = [
-  { name: 'matroska-h264-bframes', ext: 'mkv', bframes: true,
+  { name: 'matroska-h264-bframes', ext: 'mkv', bframes: true, needsSetts: false,
     encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-frames:v', '90',
       '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', out) },
-  { name: 'matroska-ffv1-held', ext: 'mkv', bframes: false,
+  { name: 'matroska-vfr-start14', ext: 'mkv', bframes: false, needsSetts: false,
+    encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6',
+      '-vf', 'setpts=1.4/TB+N+floor(N/2)*8', ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', out) },
+  { name: 'matroska-ffv1-held', ext: 'mkv', bframes: false, needsSetts: true,
     encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90',
       '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'ffv1', '-pix_fmt', 'yuv420p',
       '-bsf:v', "setts=duration='if(eq(N\\,89)\\,DURATION*60\\,DURATION)'", out) },
-  { name: 'webm-vp9', ext: 'webm', bframes: false,
+  { name: 'webm-vp9', ext: 'webm', bframes: false, needsSetts: false,
     encode: (out: string) => ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-frames:v', '90',
       '-vf', 'setpts=1.4/TB+N', ...passthroughArgs(), '-c:v', 'libvpx-vp9', '-deadline', 'realtime',
       '-cpu-used', '8', '-b:v', '0', '-crf', '30', '-pix_fmt', 'yuv420p', out) },
 ];
 
 for (const kind of roundTwoKinds) {
-  test(`a valid ${kind.name} video at an unusual start time screens as complete and a cut copy does not`, () => {
+  test(`a valid ${kind.name} video at an unusual start time screens as complete and a cut copy does not`, { skip: kind.needsSetts ? noSettsDuration : false }, () => {
     const input = join(OUT, `round2-${kind.name}.${kind.ext}`);
     kind.encode(input);
     if (kind.bframes) {
@@ -485,13 +500,14 @@ for (const kind of roundTwoKinds) {
   });
 }
 
-test('a Matroska file remuxed by mkvmerge (no Lavf encoder tag) at an unusual start time screens as complete', { skip: !mkvmergeAvailable && 'mkvmerge is not installed' }, () => {
-  const src = join(OUT, 'round2-mkvmerge-src.mkv');
+test('a Matroska file without the Lavf encoder tag screens as complete and a cut copy does not', { skip: !mkvmergeAvailable && 'mkvmerge is not installed' }, () => {
+  // mkvmerge writes its own writing application and --no-tags copies no tags, so no Lavf tag
+  // remains. It normalizes the start to 0, so this file covers the non-Lavf probe path.
+  const src = join(OUT, 'round2-notags-src.mkv');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', 'setpts=1.4/TB+N+floor(N/2)*8',
-    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
-    '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", src);
-  const input = join(OUT, 'round2-mkvmerge.mkv');
-  const mux = spawnSync('mkvmerge', ['-o', input, src], { encoding: 'utf8' });
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', src);
+  const input = join(OUT, 'round2-notags.mkv');
+  const mux = spawnSync('mkvmerge', ['--no-tags', '-o', input, src], { encoding: 'utf8' });
   assert.equal(mux.status, 0, mux.stderr);
   const tag = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags=encoder,ENCODER', '-of', 'csv=p=0', input], { encoding: 'utf8' });
   assert.doesNotMatch(tag.stdout ?? '', /Lavf/);
@@ -509,7 +525,7 @@ test('a Matroska file remuxed by mkvmerge (no Lavf encoder tag) at an unusual st
     `mkvmerge cut must be incomplete, got: ${cutRun.stdout.slice(0, 200)}`);
 });
 
-test('a Matroska file with a held last frame really cut at 50, 90 and 99 percent still ends as incomplete', () => {
+test('a Matroska file with a held last frame really cut at 50, 90 and 99 percent still ends as incomplete', { skip: noSettsDuration }, () => {
   // 90 s long, so that even a 1 percent byte cut removes more than the half second the coverage check tolerates
   const input = join(OUT, 'round2-long-held.mkv');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '2700', '-vf', 'setpts=1.4/TB+N',

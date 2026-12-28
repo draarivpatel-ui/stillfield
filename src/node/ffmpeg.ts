@@ -125,19 +125,38 @@ export function probe(file: string): Probe {
     .map((s: { codec_name?: string }) => s.codec_name ?? '');
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  const videoStartTime = Number(v.start_time) || 0;
+  let videoStartTime = Number(v.start_time) || 0;
   // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
   const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
   const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
-  const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
-  const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
+  const formatName = j.format?.format_name ?? '';
+  const ffmpegMatroska = formatName.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
+  const isMatroskaFamily = formatName.includes('matroska') || formatName.includes('webm');
+  // Matroska and WebM do not report a stream start_time. ffprobe then reports the stream duration
+  // as the end time on the container clock (the last packet's PTS plus its duration), which includes
+  // any start offset. Read the first packet's PTS so the true duration can be recovered.
+  let streamDurationRaw = Number(v.duration);
+  if (isMatroskaFamily && !v.start_time && Number.isFinite(streamDurationRaw) && streamDurationRaw > 0) {
+    const first = spawnSync(bin('ffprobe'), [
+      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '0%+0.5',
+      '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', localPath(file),
+    ], { encoding: 'utf8', maxBuffer: 1 << 20 });
+    if (first.status === 0) {
+      const firstPts = Number((first.stdout ?? '').split('\n')[0]?.split(',')[0]);
+      if (Number.isFinite(firstPts) && firstPts !== 0) {
+        videoStartTime = firstPts;
+        streamDurationRaw = streamDurationRaw - firstPts;
+      }
+    }
+  }
+  const movDuration = formatName.split(',').includes('mov') && Number(v.duration) > 0
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
   const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
-  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : streamDurationRaw;
   const videoDuration =
     Number.isFinite(streamDuration) && streamDuration > 0
       ? streamDuration

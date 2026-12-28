@@ -397,13 +397,19 @@ for (const { container, ext, codec } of heldLastFrameCases) {
       const screened = JSON.parse(screenRun.stdout);
       assert.equal(screened.complete, true, `${container} ${name}: ${codes(screened)}`);
 
-      // The same file cut in half must still be caught as incomplete.
+      // The same file cut in half must still be caught as incomplete. A cut Matroska or WebM
+      // file can fail probing entirely (its index is at the end), which the CLI reports as an
+      // empty JSON array with exit code 2; a cut file that does probe must report complete false.
       const buf = readFileSync(input);
       const cut = join(OUT, `held-${container}-${name.replace(/[ .]/g, '_')}-cut.${ext}`);
       writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
       const cutRun = runCli([cut, '--json']);
       assert.equal(cutRun.code, 2, `${container} ${name} cut: ${cutRun.stdout.slice(0, 300) + cutRun.stderr}`);
-      assert.equal(JSON.parse(cutRun.stdout).complete, false, `${container} ${name} cut must be incomplete`);
+      const cutReport = JSON.parse(cutRun.stdout);
+      assert.ok(
+        (Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false,
+        `${container} ${name} cut must be incomplete, got: ${cutRun.stdout.slice(0, 200)}`,
+      );
     });
   }
 }

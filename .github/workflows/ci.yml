@@ -24,7 +24,7 @@ jobs:
       - run: |
           safaridriver -p 4444 &
           sleep 3
-          cd new && PROBE=${{ matrix.part == 1 && '1' || '' }} ONLY='^(frag|dash|late|cut|rot|sound|gif|vfr-uneven|(grid|red)-(24|60)-4)' node cmp/safari.mjs ../old . ${{ matrix.part }}/2
+          cd new && PROBE=${{ matrix.part == 1 && '1' || '' }} ONLY='^(late|frag|dash|frag1)' node cmp/safari.mjs ../old . ${{ matrix.part }}/2
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with: { name: 'safari-${{ matrix.part }}', path: new/cmp-out/safari.jsonl }

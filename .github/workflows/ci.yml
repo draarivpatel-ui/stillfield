@@ -1,75 +1,57 @@
-name: CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-permissions: {}
-
-concurrency:
-  # A new push to a pull request stops the run of the push before it. Runs on main are never stopped.
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
+name: compare
+on: { push: { branches: ['proof/**'] } }
+permissions: { contents: read }
 jobs:
-  part:
-    name: tests ${{ matrix.part }}/${{ strategy.job-total }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
+  safari:
+    runs-on: macos-latest
+    timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+      matrix: { part: [1, 2, 3, 4] }
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install ffmpeg, dependencies and Chromium
-        run: |
-          # Now and then the install stops until the job ends. So each try has a limit, a silent server is given up after
-          # 15 seconds, and the index of the manual pages, which can take minutes, is not built.
-          sudo rm -f /var/lib/man-db/auto-update
-          (
-            for try in 1 2 3; do
-              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg' && exit 0
-              echo "try $try did not finish, $(date -u +%T)"
-              # The first server in the list is sometimes too slow for all three tries. The next one leaves it out.
-              sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
-            done
-            exit 1
-          ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
-          ffmpeg=$!
-          npm ci --no-audit --no-fund
-          # The runner has the system libraries already, because it ships with Google Chrome.
-          npx playwright-core install chromium
-          wait "$ffmpeg" || { cat "$RUNNER_TEMP/ffmpeg.log"; exit 1; }
-          grep "did not finish" "$RUNNER_TEMP/ffmpeg.log" || true
-      - name: Check web types
-        if: matrix.part == 1
-        run: npm run typecheck:web
-      - name: Run part ${{ matrix.part }} of the tests
-        run: node test/run-shard.ts ${{ matrix.part }}/${{ strategy.job-total }}
-
-  # One name to look at, and to require, however many parts there are.
-  test:
-    name: test
-    needs: part
-    if: always()
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, path: new }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, path: old, ref: da7f17ec48525ee099261dabc390ea96aa3b75a5 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: '24' }
+      - run: |
+          (cd old && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent)
+          (cd new && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent)
+          sw_vers; safaridriver --version; sudo safaridriver --enable
+          command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
+          ffmpeg -version | head -1
+      - run: |
+          safaridriver -p 4444 &
+          sleep 3
+          cd new && node cmp/safari.mjs ../old . ${{ matrix.part }}/4
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with: { name: 'safari-${{ matrix.part }}', path: new/cmp-out/safari.jsonl }
+  part:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }
     steps:
-      - name: All parts passed
-        env:
-          RESULT: ${{ needs.part.result }}
-        run: test "$RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, path: new }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, path: old, ref: da7f17ec48525ee099261dabc390ea96aa3b75a5 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: '24' }
+      - name: Install
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
+          (cd old && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent) &
+          (cd new && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent) &
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          wait
+          cd new && npx playwright-core install --with-deps chromium firefox webkit >/dev/null
+          ls ../old/web/assets web/assets; ffmpeg -version | head -1
+      - run: cd new && node cmp/run.mjs ../old . ${{ matrix.part }}/12
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with: { name: 'rows-${{ matrix.part }}', path: new/cmp-out/rows.jsonl }

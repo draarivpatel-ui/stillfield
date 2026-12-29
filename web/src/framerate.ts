@@ -25,6 +25,8 @@ export interface FrameTimes {
   /** The edit list shows only the frames from `from` up to, not including, `to`. */
   from: number;
   to: number;
+  /** When the last frame shown ends, if the file says so. */
+  end?: number;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -255,7 +257,7 @@ function readEdit(moov: Uint8Array, elst: Box): Edit | null {
 const clock = (b: Uint8Array, head: Box) => u32(b, head.start + (b[head.start] === 1 ? 20 : 12));
 
 /** Start of every frame in seconds on the clock of the movie, and which of them the edit list shows. */
-function frameTimes(pts: Float64Array, timescale: number, edit: Edit | null, movieClock: number): FrameTimes | null {
+function frameTimes({ pts, finalHold }: { pts: Float64Array; finalHold: number }, timescale: number, edit: Edit | null, movieClock: number): FrameTimes | null {
   if (edit && !movieClock) return null;
   const delay = edit ? edit.delay / movieClock : 0;
   const start = edit?.start ?? 0;
@@ -265,7 +267,9 @@ function frameTimes(pts: Float64Array, timescale: number, edit: Edit | null, mov
   while (from < pts.length && pts[from] < start) from++;
   let to = pts.length;
   while (to > from && pts[to - 1] >= end) to--;
-  return { at: pts.map((t) => (t - start) / timescale + delay), from, to };
+  const at = pts.map((t) => (t - start) / timescale + delay);
+  const last = pts.length ? (pts[pts.length - 1] + finalHold - start) / timescale + delay : 0;
+  return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last };
 }
 
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
@@ -312,7 +316,7 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     const mvhd = child(moov, top, 'mvhd');
     const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
-    return { fps, maxFps: Math.max(fps, timescale / fastest), frames: listed ? frameTimes(times.pts, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
+    return { fps, maxFps: Math.max(fps, timescale / fastest), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
   }
   return null;
 }
@@ -566,7 +570,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { sta
     const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
     // Every fragment was read whole and parsed; the list covers all samples the file declares.
-    const frames = frameTimes(pts, timescale, edit, movieClock);
+    const frames = frameTimes({ pts, finalHold }, timescale, edit, movieClock);
     // An edit list is written before the fragments exist, so it cannot know how long the video
     // becomes. When it ends before the last frame the fragments hold, frames at the end would be
     // left out without a word (allowing the one frame that rounding the end costs). Keep the old

@@ -228,11 +228,12 @@ test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list 
 // the time away waits for the picture first. `starts` are the times that the browser may give the first frame.
 const settled = (hold: number, starts = [0]) => `{
   const stamp = Object.getOwnPropertyDescriptor(VideoFrame.prototype, 'timestamp').get;
+  const at = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime').get;
   const Frame = window.VideoFrame;
   const add = HTMLVideoElement.prototype.addEventListener;
   const up = (v) => {
     const frame = new Frame(v);
-    const age = v.currentTime - stamp.call(frame) / 1e6;
+    const age = at.call(v) - stamp.call(frame) / 1e6;
     frame.close();
     return ${JSON.stringify(starts)}.some((start) => age - start > -0.001 && age - start < ${hold});
   };
@@ -302,8 +303,16 @@ test('nothing on screen before the first picture is no fault of the browser', as
   // It flashes only at the start, so that pictures lost there change the answer.
   const flash = 'if(lt(N\\,10)*mod(N\\,2)\\,235\\,16)';
   const start = ['-output_ts_offset', '1'];
-  // What Safari does, made in Chromium: no picture and no frame until the first one starts.
-  const safari = (from: number) => `${settled(0.126, [0, 1])}
+  // What Safari does, made in Chromium: no picture and no frame until the first one starts. Chromium moves a seek
+  // before that to the first picture, so the time that was asked for is kept beside it.
+  const safari = (from: number) => `${settled(0.126, [0, 0.1, 1])}
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    const asked = new WeakMap();
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      configurable: true,
+      get() { return asked.get(this) ?? time.get.call(this); },
+      set(t) { asked.set(this, t); time.set.call(this, t); },
+    });
     const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
     const draw = ctx.drawImage;
     ctx.drawImage = function (source, ...args) {
@@ -330,11 +339,18 @@ test('nothing on screen before the first picture is no fault of the browser', as
   assert.deepEqual(early.errors, []);
   assert.equal(early.verdict, 'Warning');
   assert.match(early.reasons, /no picture before 0\.5\d s/);
-  // So does a length that ends before the last frame of the file starts.
-  const shifted = await dropFile(calm, undefined, `Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get() { return 2; } });` + safari(1));
-  assert.deepEqual(shifted.errors, []);
-  assert.equal(shifted.verdict, 'Warning');
-  assert.match(shifted.reasons, /no picture before 1\.\d+ s/);
+  // So does a length without the time before the first picture, also when that time is shorter than one frame.
+  const soon = late('soon-calm.mp4', '100', [...plain(1000), '-output_ts_offset', '0.1']);
+  for (const [file, from] of [[calm, 1], [soon, 0.1]] as const) {
+    const length = (seconds: number) => `Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get() { return ${seconds}; } });`;
+    const shifted = await dropFile(file, undefined, length(2) + safari(from));
+    assert.deepEqual(shifted.errors, []);
+    assert.equal(shifted.verdict, 'Warning', `from ${from} s`);
+    assert.match(shifted.reasons, /no picture before \d\.\d+ s/);
+    const same = await dropFile(file, undefined, length(2 + from) + safari(from));
+    assert.deepEqual(same.errors, []);
+    assert.doesNotMatch(same.reasons, /no picture before/);
+  }
   // Safari can miss the first picture at the first seek to it, and shows it at the next one.
   const missed = await dropFile(fails, undefined, safari(1) + `{
     const Frame = window.VideoFrame;

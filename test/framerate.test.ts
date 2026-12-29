@@ -376,6 +376,9 @@ test('the time of every MP4 frame is read, in the order shown', () => {
   // B frames are stored out of order: shown at 40, 160, 80 and 120 ms.
   assert.deepEqual(round(mp4Rate(movie([40, 40, 40, 40], [40, 120, 0, 0]))!.frames?.at), [0.04, 0.08, 0.12, 0.16]);
   assert.equal(mp4Rate(movie([1, 1, 1], undefined, 120))!.frames?.at[1], 1 / 120);
+  // The end is that of the picture shown last, not of the one stored last.
+  assert.equal(Math.round(mp4Rate(movie([50, 80, 20, 40]))!.frames!.end! * 1e4) / 1e4, 0.19);
+  assert.equal(Math.round(mp4Rate(movie([40, 60, 40, 40], [40, 120, 0, 0]))!.frames!.end! * 1e4) / 1e4, 0.22);
   // A list that does not cover every picture in the file proves nothing about the others.
   assert.equal(mp4Rate(movie([40, 40, 40], undefined, 1000, 4))!.frames, null);
 });

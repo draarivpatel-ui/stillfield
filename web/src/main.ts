@@ -270,6 +270,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       await seekTo(duration);
       duration = v.duration;
     }
+    const measured = duration;
     // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
     if (cut === 'short' && frames && rate) {
       const { at, to } = frames;
@@ -367,7 +368,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // Safari shows nothing before the first picture, when that one starts later than the video. There is no picture
         // to read then. The file has to say so itself: when its times are not known, or when the browser counts them
         // from another start, the report says what was not shown. A browser that counts from the first picture gives a
-        // length that ends before the last frame of the file starts, or shows pictures before the file has any.
+        // length that is shorter by the time before it, or shows pictures before the file has any.
         let gap = false;
         let shownFrom = 0;
         const firstAt = rate?.frames ? rate.frames.at[rate.frames.from] : Infinity;
@@ -464,7 +465,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         }
         const message = missedFrames();
         const late: Reason[] = message ? [{ code: 'sample-rate', level: 'warn', message }] : [];
-        const sameClock = lengthKnown && rate?.frames && duration > rate.frames.at[rate.frames.to - 1];
+        const sameClock = rate?.frames?.end !== undefined && Math.abs(measured - rate.frames.end) < firstAt / 2;
         if (gap && !(sameClock && shownFrom >= firstAt)) {
           late.push({ code: 'incomplete', level: 'warn', start: 0, end: shownFrom, message: `This browser showed no picture before ${+shownFrom.toFixed(2)} s, and the file does not say that its first one starts there, so flashing before that can be missed. ${cli}` });
         }

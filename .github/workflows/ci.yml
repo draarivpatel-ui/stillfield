@@ -2,12 +2,12 @@ name: compare
 on: { push: { branches: ['proof/**'] } }
 permissions: { contents: read }
 jobs:
-  part:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+  safari:
+    runs-on: macos-latest
+    timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }
+      matrix: { part: [1, 2, 3, 4] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false, path: new }
@@ -15,17 +15,16 @@ jobs:
         with: { persist-credentials: false, path: old, ref: v0.4.5 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with: { node-version: '24' }
-      - name: Install
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
-          (cd old && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent) &
-          (cd new && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent) &
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
-          wait
-          cd new && npx playwright-core install --with-deps chromium firefox webkit >/dev/null
-          ls ../old/web/assets web/assets; ffmpeg -version | head -1
-      - run: cd new && node cmp/run.mjs ../old . ${{ matrix.part }}/12
+      - run: |
+          (cd old && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent)
+          (cd new && npm ci --no-audit --no-fund >/dev/null && npm run build:web --silent)
+          sw_vers; safaridriver --version; sudo safaridriver --enable
+          command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
+          ffmpeg -version | head -1
+      - run: |
+          safaridriver -p 4444 &
+          sleep 3
+          cd new && node cmp/safari.mjs ../old . ${{ matrix.part }}/4
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with: { name: 'rows-${{ matrix.part }}', path: new/cmp-out/rows.jsonl }
+        with: { name: 'safari-${{ matrix.part }}', path: new/cmp-out/safari.jsonl }

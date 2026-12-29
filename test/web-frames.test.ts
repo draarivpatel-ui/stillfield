@@ -305,17 +305,17 @@ test('nothing on screen before the first picture is no fault of the browser', as
   assert.deepEqual(seen.errors, []);
   assert.equal(seen.verdict, 'Fail', seen.reasons);
   assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
-  // The first picture can come up a little after the seek is done.
-  const slow = await dropFile(fails, undefined, safari(1) + `{
+  // Safari can miss the first picture at the first seek to it, and shows it at the next one.
+  const missed = await dropFile(fails, undefined, safari(1) + `{
     const Frame = window.VideoFrame;
     const draw = OffscreenCanvasRenderingContext2D.prototype.drawImage;
-    let first;
-    const up = (v) => !(v instanceof HTMLVideoElement) || v.currentTime < 1 || performance.now() - (first ??= performance.now()) > 150;
+    let first = null;
+    const up = (v) => !(v instanceof HTMLVideoElement) || v.currentTime < 1 || v.currentTime !== (first ??= v.currentTime);
     OffscreenCanvasRenderingContext2D.prototype.drawImage = function (source, ...args) { if (up(source)) draw.call(this, source, ...args); };
     window.VideoFrame = function (source, ...args) { if (!up(source)) throw new DOMException('no frame', 'InvalidStateError'); return new Frame(source, ...args); };
   }`);
-  assert.deepEqual(slow.errors, []);
-  assert.equal(slow.verdict, 'Fail', slow.reasons);
+  assert.deepEqual(missed.errors, []);
+  assert.equal(missed.verdict, 'Fail', missed.reasons);
   // A gap that goes on after the first picture should be there, or that never ends, is a fault.
   for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
 });

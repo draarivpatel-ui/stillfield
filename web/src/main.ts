@@ -404,8 +404,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (blank) {
               frame ??= shownFrame(v);
               nothing = frame === null && typeof VideoFrame !== 'undefined';
-              // Safari can call the seek to the first picture done before that one is up. Give it half a second.
-              for (let wait = 10; wait && nothing && !unseen && target >= firstAt; wait--) {
+              // After a stretch without a picture Safari can show nothing for the first one either, however long the page
+              // waits. The next seek brings it up, so seek again within the same frame.
+              for (let again = 5; again && nothing && !unseen && target >= firstAt; again--) {
+                await seekTo(target + (again % 2) / 1000);
                 await new Promise((r) => setTimeout(r, 50));
                 if (signal.aborted) return;
                 frame = shownFrame(v);

@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { detectFrameRate, mp4CutShort, type CutShort } from './framerate.ts';
+import { cutShort, detectFrameRate, type CutShort } from './framerate.ts';
 import { ownRateText } from './messages.ts';
 import { FrameReader } from './seek.ts';
 import type { Reason } from '../../src/core/index.ts';
@@ -164,12 +164,14 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
     ? 'This file is cut short: its own metadata points to media data past the end of the file, so the end could not be screened.'
+    : cut === 'short'
+    ? 'This file is cut short: it declares more data than it holds, so pictures at its end can be missing from this screen.'
     : 'This file may be cut short: its container declares data past the end of the file, but its frame tables could not be read to say which part is missing.';
 
 /** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */
 async function throwIfUnreadable(blob: Blob, err: unknown): Promise<never> {
-  const cut = await mp4CutShort(blob);
-  if (cut === 'cut' || cut === 'maybe') {
+  const cut = await cutShort(blob);
+  if (cut && cut !== 'whole') {
     throw new Error(`${cutMessage(cut)} Screen it with the command line, which reports what part could be read.`);
   }
   throw err;
@@ -257,15 +259,22 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const rate = await detectFrameRate(blob);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
-    const cut = await mp4CutShort(blob);
+    const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);
     signal.throwIfAborted();
-    const isCut = cut === 'cut' || cut === 'maybe';
-    // The list of a file that is cut short names frames that are not there: sample what can be read.
-    const frames = isCut ? null : rate?.frames;
+    const isCut = cut !== null && cut !== 'whole';
+    // The list of an MP4 that is cut short names frames that are not there: sample what can be read. In a WebM every
+    // frame stands beside its own time, so the list holds only frames that are there.
+    const frames = isCut && cut !== 'short' ? null : rate?.frames;
     if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);
       duration = v.duration;
+    }
+    // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
+    if (cut === 'short' && frames && rate) {
+      const { at, to } = frames;
+      // The rate in the header can be anything, so the last frame stays as long as the others do on average.
+      duration = Math.min(duration, at[to - 1] + (to > 1 ? (at[to - 1] - at[0]) / (to - 1) : 1 / rate.fps));
     }
     const lengthKnown = Number.isFinite(duration) && duration > 0;
     const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
@@ -355,6 +364,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         let sent = 0;
         // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
         let unseen = false;
+        // Safari shows nothing before the first picture, when that one starts later than the video. There is no picture
+        // to read then. When the file gives its times, that ends with its first picture.
+        let gap = false;
+        const firstAt = rate?.frames ? rate.frames.at[rate.frames.from] : Infinity;
         const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
         const paints = (source: HTMLVideoElement | VideoFrame) => {
           check.clearRect(0, 0, 16, 16);
@@ -375,6 +388,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let found = false;
           let right = false;
           let blank = false;
+          let nothing = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -398,8 +412,19 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             blank = source === v && !paints(v);
             if (blank) {
               frame ??= shownFrame(v);
+              nothing = frame === null && typeof VideoFrame !== 'undefined';
+              // After a stretch without a picture Safari can show nothing for the first one either, however long the page
+              // waits. The next seek brings it up, so seek again within the same frame.
+              for (let again = 5; again && nothing && !unseen && target >= firstAt; again--) {
+                await seekTo(target + (again % 2) / 1000);
+                await new Promise((r) => setTimeout(r, 50));
+                if (signal.aborted) return;
+                frame = shownFrame(v);
+                nothing = frame === null;
+              }
               // A frame that is see-through itself draws nothing either, and then nothing is lost.
-              if (fits()) {
+              if (paints(v)) blank = false;
+              else if (fits()) {
                 source = frame!;
                 blank = false;
               }
@@ -413,6 +438,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             frame?.close();
             right = !found || reader!.drawn(time);
           }
+          if (blank && nothing && !sent && target < firstAt) {
+            gap = true;
+            continue;
+          }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           unseen ||= blank;
@@ -420,7 +449,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
-        if (unseen) {
+        if (unseen || (gap && !sent)) {
           w.terminate();
           throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }

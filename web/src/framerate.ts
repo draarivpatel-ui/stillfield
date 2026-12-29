@@ -12,6 +12,8 @@ export interface FrameRate {
   /** When each frame is shown, or null when the file's list of frames is damaged or too long. */
   frames: FrameTimes | null;
   container: 'mp4' | 'webm';
+  /** A WebM that ends before one of its parts does. Its frames are those that are there as a whole. */
+  cut?: boolean;
   /** H.273 color metadata, when the container names it. */
   primaries?: string;
   transfer?: string;
@@ -691,8 +693,10 @@ const READ_STEP = 8 << 20;
 /**
  * The times of a WebM's own frames, and the fastest rate from them. DefaultDuration is only one number: in a file with
  * a variable frame rate it is the average, and short flashes between long frames are missed at that rate.
+ * `cut` says that a part declares more bytes than the file has. A recording whose writer never knew the sizes, and
+ * that stops between two parts, is not provably cut.
  */
-async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTimes | null }> {
+async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTimes | null; cut: boolean }> {
   let buf: Uint8Array = new Uint8Array(0);
   let at = 0; // where buf starts in the file
   let scale = 1e6; // nanoseconds in a tick
@@ -700,6 +704,7 @@ async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTi
   let track = { number: 0, isVideo: false, vp8: false, encoded: false };
   let video: typeof track | null = null;
   let complete = true;
+  let cut = false;
   const times: number[] = [];
   const shown: number[] = [];
   let p = 0;
@@ -711,8 +716,19 @@ async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTi
     const q = p - at;
     const id = vint(buf, q, true);
     const size = id && vint(buf, q + id.len, false);
-    if (!id || !size) break;
+    if (!id || !size) {
+      // The end of a cut file can fall inside the header of a part, and then that part is not there at all.
+      if (cut && blob.size - p < 12) p = blob.size;
+      break;
+    }
     const start = q + id.len + size.len;
+    if (!size.unknown && at + start + size.value > blob.size) {
+      cut = true;
+      if (!OPENED.has(id.value)) {
+        p = blob.size; // only a piece of it is there: a picture that cannot be shown, or its time cut in half
+        break;
+      }
+    }
     let v = 0;
     if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
     if (id.value === TIMESTAMP_SCALE) scale = v;
@@ -747,11 +763,11 @@ async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTi
   const frames = complete && shown.length && scale > 0
     ? { at: Float64Array.from(shown, (t) => (t * scale) / 1e9).sort(), from: 0, to: shown.length }
     : null;
-  if (!entries.length || !(scale > 0)) return { maxFps: 0, frames };
+  if (!entries.length || !(scale > 0)) return { maxFps: 0, frames, cut };
   const second = 1e9 / scale;
   const { typical, fastest } = pace(entries, second);
   // Times are usually rounded to 1 ms, so a constant rate can look that much faster than it is.
-  return { maxFps: second / (Math.min(typical, fastest) + second / 1000), frames };
+  return { maxFps: second / (Math.min(typical, fastest) + second / 1000), frames, cut };
 }
 
 export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
@@ -759,11 +775,11 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
       const rate = webmRate(await bytes(blob, 0, 4 << 20));
-      const { maxFps, frames } = await webmFrames(blob);
-      if (rate) return { ...rate, maxFps: Math.max(rate.fps, maxFps), frames };
+      const { maxFps, frames, cut } = await webmFrames(blob);
+      if (rate) return { ...rate, maxFps: Math.max(rate.fps, maxFps), frames, cut };
       // A recording made in a browser gives no rate, only the time of each frame.
       const length = frames ? frames.at[frames.to - 1] - frames.at[0] : 0;
-      return length > 0 ? { fps: (frames!.to - 1) / length, maxFps: Infinity, frames, container: 'webm' } : null;
+      return length > 0 ? { fps: (frames!.to - 1) / length, maxFps: Infinity, frames, container: 'webm', cut } : null;
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // Walk the top level boxes by reading only their headers. An ordinary MP4 returns its rate as
@@ -813,7 +829,7 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
 // ---------------------------------------------------------------- cut short check
 
 /** What a file's own metadata proves about its end, for the page's wording. */
-export type CutShort = 'cut' | 'maybe' | 'whole' | null;
+export type CutShort = 'cut' | 'short' | 'maybe' | 'whole' | null;
 
 /** Codecs of old QuickTime sound whose sample tables count uncompressed samples, unless the description says otherwise. */
 const OLD_QUICKTIME_SOUND = new Set(['MAC3', 'MAC6', 'ima4', 'agsm', 'QDMC', 'QDM2', 'Qclp']);
@@ -988,13 +1004,14 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
  * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
  * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
  * for nothing whatever it looks like; 'maybe' when no sample table could be read but a top level box declares
- * bytes past the end; null when the file is not MP4 or MOV (WebM and Matroska are never walked) or nothing
- * declares missing bytes. A recording stopped at a clean box border is not provably cut and is never called it.
+ * bytes past the end; null when the file is not a video container or nothing declares missing bytes. A recording
+ * stopped at a clean box border is not provably cut and is never called it. 'short' when any part of a WebM
+ * or Matroska file declares more bytes than the file has, whether pictures, sound or only an index is missing.
  */
-export async function mp4CutShort(blob: Blob): Promise<CutShort> {
+export async function cutShort(blob: Blob): Promise<CutShort> {
   try {
     const head = await bytes(blob, 0, 16);
-    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return null;
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return (await webmFrames(blob)).cut ? 'short' : null;
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     let p = 0;
     let overflow = false;

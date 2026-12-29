@@ -2,7 +2,7 @@
 // that reach the worker. Nothing is shown on a screen.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
@@ -67,6 +67,23 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
     r.times.forEach((at, i) => assert.ok(Math.abs(at - time(i)) < 5e-6, `frame ${i} at ${at}, not ${time(i)}`));
     assert.doesNotMatch(r.reasons, /not read|its frame rate|frame rate could not/);
     assert.match(r.notes, /seeking to each frame at its own time/);
+  });
+}
+
+for (const [name, output] of [['cut.webm', vp9], ['cut.mkv', plain(1000)]] as const) {
+  test(`every frame that a cut file still has is read, and its length ends there: ${name}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = writeNumberedClip(join(root, name), 75, 'N*40', 1000, [...output]);
+    const data = readFileSync(file);
+    writeFileSync(file, data.subarray(0, Math.floor(data.length * 0.6)));
+    const r = await read(file);
+    const n = r.numbers.length;
+    assert.ok(n > 10 && n < 75, `${n} frames`);
+    assert.deepEqual(r.numbers, Array.from({ length: n }, (_, i) => i));
+    assert.match(r.reasons, /cut short/);
+    assert.match(r.notes, /seeking to each frame at its own time/);
+    assert.match(r.notes, new RegExp(`${(n * 0.04).toFixed(2)} s  ·  ${n} frames`));
   });
 }
 
@@ -207,6 +224,27 @@ test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list 
   assert.doesNotMatch(result.reasons, /frame rate could not be read/);
 });
 
+// Chromium can call a seek done before its picture is up. The page sees that by the frame's own time, so a test that takes
+// the time away waits for the picture first. `starts` are the times that the browser may give the first frame.
+const settled = (hold: number, starts = [0]) => `{
+  const stamp = Object.getOwnPropertyDescriptor(VideoFrame.prototype, 'timestamp').get;
+  const Frame = window.VideoFrame;
+  const add = HTMLVideoElement.prototype.addEventListener;
+  const up = (v) => {
+    const frame = new Frame(v);
+    const age = v.currentTime - stamp.call(frame) / 1e6;
+    frame.close();
+    return ${JSON.stringify(starts)}.some((start) => age - start > -0.001 && age - start < ${hold});
+  };
+  HTMLVideoElement.prototype.addEventListener = function (type, ready, ...rest) {
+    if (type !== 'seeked') return add.call(this, type, ready, ...rest);
+    add.call(this, type, async () => {
+      for (let i = 0; i < 40 && !up(this); i++) await new Promise((r) => setTimeout(r, 10));
+      ready();
+    }, { once: true });
+  };
+}`;
+
 test('a video that paints nothing after seeking is read from its frames even without reliable times', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-paint-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -222,7 +260,7 @@ test('a video that paints nothing after seeking is read from its frames even wit
       if (!(source instanceof HTMLVideoElement) || source.currentTime < ${good} / 8) draw.call(this, source, ...args);
     };
   `;
-  const noTimes = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
+  const noTimes = settled(0.126) + `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   for (const good of [0, 1, 5]) {
     const recovered = await dropFile(file, undefined, noTimes + broken(good));
     assert.deepEqual(recovered.errors, []);
@@ -250,4 +288,51 @@ test('a video that paints nothing after seeking is read from its frames even wit
   const through = await dropFile(clear, undefined, noTimes);
   assert.deepEqual(through.errors, []);
   assert.equal(through.verdict, 'Pass');
+});
+
+test('nothing on screen before the first picture is no fault of the browser', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-gap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const late = (name: string, blink: string, extra: string[]) => {
+    const file = join(root, name);
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=black:s=160x120:r=8,geq=lum=${blink}:cb=128:cr=128`, '-t', '2', ...extra, file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return file;
+  };
+  const flash = 'if(mod(N\\,2)\\,235\\,16)';
+  const start = ['-output_ts_offset', '1'];
+  // Safari: no picture and no frame until the first one starts.
+  const safari = (from: number) => `${settled(0.126, [0, 1])}
+    const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (source, ...args) {
+      if (!(source instanceof HTMLVideoElement) || source.currentTime >= ${from}) draw.call(this, source, ...args);
+    };
+    const Frame = window.VideoFrame;
+    window.VideoFrame = function (source, ...args) {
+      if (source instanceof HTMLVideoElement && source.currentTime < ${from}) throw new DOMException('no frame', 'InvalidStateError');
+      const frame = new Frame(source, ...args);
+      Object.defineProperty(frame, 'timestamp', { value: 0 });
+      return frame;
+    };
+  `;
+  const fails = late('late-flash.mp4', flash, [...plain(1000), ...start]);
+  const calm = late('late-calm.mp4', '100', [...plain(1000), ...start]);
+  const seen = await dropFile(fails, undefined, safari(1));
+  assert.deepEqual(seen.errors, []);
+  assert.equal(seen.verdict, 'Fail', seen.reasons);
+  assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
+  // Safari can miss the first picture at the first seek to it, and shows it at the next one.
+  const missed = await dropFile(fails, undefined, safari(1) + `{
+    const Frame = window.VideoFrame;
+    const draw = OffscreenCanvasRenderingContext2D.prototype.drawImage;
+    let first = null;
+    const up = (v) => !(v instanceof HTMLVideoElement) || v.currentTime < 1 || v.currentTime !== (first ??= v.currentTime);
+    OffscreenCanvasRenderingContext2D.prototype.drawImage = function (source, ...args) { if (up(source)) draw.call(this, source, ...args); };
+    window.VideoFrame = function (source, ...args) { if (!up(source)) throw new DOMException('no frame', 'InvalidStateError'); return new Frame(source, ...args); };
+  }`);
+  assert.deepEqual(missed.errors, []);
+  assert.equal(missed.verdict, 'Fail', missed.reasons);
+  // A gap that goes on after the first picture should be there, or that never ends, is a fault.
+  for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
 });

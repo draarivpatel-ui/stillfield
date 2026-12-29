@@ -46,6 +46,24 @@ test('a video cut short never reports a pass', async () => {
   assert.match(result.reasons, /cut short/);
 });
 
+test('a WebM or MKV cut short never reports a pass, and what it still has is read frame by frame', async () => {
+  const source = await writeClip('pass-full-2hz', '.mp4');
+  for (const [ext, codec] of [['.mkv', ['-c', 'copy']], ['.webm', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '7']]] as const) {
+    const whole = join(OUT, `cut-whole${ext}`);
+    const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', source, ...codec, whole], { encoding: 'utf8' });
+    assert.equal(encoded.status, 0, encoded.stderr);
+    assert.equal((await dropFile(whole)).verdict, 'Pass', ext);
+    const data = await readFile(whole);
+    const cut = join(OUT, `cut-short${ext}`);
+    await writeFile(cut, data.subarray(0, Math.floor(data.length * 0.7)));
+    const result = await dropFile(cut);
+    assert.deepEqual(result.errors, [], ext);
+    assert.equal(result.verdict, 'Warning', ext);
+    assert.match(result.reasons, /cut short/, ext);
+    assert.doesNotMatch(result.reasons, /sampled at/, ext);
+  }
+});
+
 test('a cut video that still decodes its first part is screened, fails, and is marked incomplete', async () => {
   // Flashing from the first frame, then cut. The box headers are made consistent with the shorter file so the
   // browser loads the readable prefix; only the sample tables still point past the end.

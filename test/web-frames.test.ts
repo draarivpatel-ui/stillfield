@@ -2,7 +2,7 @@
 // that reach the worker. Nothing is shown on a screen.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
@@ -67,6 +67,23 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
     r.times.forEach((at, i) => assert.ok(Math.abs(at - time(i)) < 5e-6, `frame ${i} at ${at}, not ${time(i)}`));
     assert.doesNotMatch(r.reasons, /not read|its frame rate|frame rate could not/);
     assert.match(r.notes, /seeking to each frame at its own time/);
+  });
+}
+
+for (const [name, output] of [['cut.webm', vp9], ['cut.mkv', plain(1000)]] as const) {
+  test(`every frame that a cut file still has is read, and its length ends there: ${name}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = writeNumberedClip(join(root, name), 75, 'N*40', 1000, [...output]);
+    const data = readFileSync(file);
+    writeFileSync(file, data.subarray(0, Math.floor(data.length * 0.6)));
+    const r = await read(file);
+    const n = r.numbers.length;
+    assert.ok(n > 10 && n < 75, `${n} frames`);
+    assert.deepEqual(r.numbers, Array.from({ length: n }, (_, i) => i));
+    assert.match(r.reasons, /cut short/);
+    assert.match(r.notes, /seeking to each frame at its own time/);
+    assert.match(r.notes, new RegExp(`${(n * 0.04).toFixed(2)} s  ·  ${n} frames`));
   });
 }
 
@@ -282,9 +299,10 @@ test('nothing on screen before the first picture is no fault of the browser', as
     assert.equal(r.status, 0, r.stderr);
     return file;
   };
-  const flash = 'if(mod(N\\,2)\\,235\\,16)';
+  // It flashes only at the start, so that pictures lost there change the answer.
+  const flash = 'if(lt(N\\,10)*mod(N\\,2)\\,235\\,16)';
   const start = ['-output_ts_offset', '1'];
-  // Safari: no picture and no frame until the first one starts.
+  // What Safari does, made in Chromium: no picture and no frame until the first one starts.
   const safari = (from: number) => `${settled(0.126, [0, 1])}
     const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
     const draw = ctx.drawImage;
@@ -304,7 +322,14 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const seen = await dropFile(fails, undefined, safari(1));
   assert.deepEqual(seen.errors, []);
   assert.equal(seen.verdict, 'Fail', seen.reasons);
-  assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
+  const still = await dropFile(calm, undefined, safari(1));
+  assert.deepEqual(still.errors, []);
+  assert.doesNotMatch(still.reasons, /no picture before/);
+  // Pictures that come before the first one of the file say that its clock is not the one of the browser.
+  const early = await dropFile(calm, undefined, safari(0.5));
+  assert.deepEqual(early.errors, []);
+  assert.equal(early.verdict, 'Warning');
+  assert.match(early.reasons, /no picture before 0\.5\d s/);
   // Safari can miss the first picture at the first seek to it, and shows it at the next one.
   const missed = await dropFile(fails, undefined, safari(1) + `{
     const Frame = window.VideoFrame;

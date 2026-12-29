@@ -42,7 +42,22 @@ runs:
       shell: bash
       run: |
         if ! command -v ffmpeg >/dev/null; then
-          if command -v apt-get >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg;
+          if command -v apt-get >/dev/null; then
+            apt='apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20'
+            get="$apt update -qq && $apt install -y -qq ffmpeg"
+            # GitHub's machines mostly use a list of servers, the nearest one first. When that one hangs, leave it out.
+            list=/etc/apt/apt-mirrors.txt
+            order=$(awk -F '\t' '{ if (NF == 2 && $1 ~ /^http[^ ]*$/ && $2 ~ /^priority:[0-9]$/) print substr($2, 10); else print "other" }' "$list" 2>/dev/null | tr '\n' ' ') || true
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [[ $order =~ ^1\ 2\ ([3-9]\ )*$ ]] &&
+              apt-get indextargets --format '$(REPO_URI)' | grep -Fx "mirror+file:$list/" >/dev/null; then
+              sudo timeout -k 5 240 sh -c "$get" || {
+                echo "ffmpeg could not be installed from the first server. Trying another one."
+                sudo sed -i '/priority:1$/d' "$list"
+                sudo timeout -k 5 600 sh -c "dpkg --configure -a && $get"
+              }
+            else
+              sudo sh -c "$get"
+            fi
           elif command -v brew >/dev/null; then brew install ffmpeg;
           else echo "::warning::ffmpeg not found; videos cannot be screened (GIFs still can)"; fi
         fi

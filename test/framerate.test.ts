@@ -1,12 +1,12 @@
 // The web page reads a video's own frame rate from its container (it never plays dropped media).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openAsBlob } from 'node:fs';
+import { openAsBlob, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
 import { passthroughArgs } from '../src/node/ffmpeg.ts';
-import { detectFrameRate, mp4CutShort, mp4Rate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -47,10 +47,10 @@ test('fragmented MP4 now gives its rate from the fragments, unknown containers s
 test('a cut MP4 is found by its sample tables, and data behind a whole one is not a cut', async () => {
   const file = make('rate-cut-short.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
   const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
-  assert.equal(await mp4CutShort(new Blob([data])), 'whole');
+  assert.equal(await cutShort(new Blob([data])), 'whole');
   // The last 5 percent of the bytes gone: the sample tables still point at the missing chunks.
   const cut = data.subarray(0, Math.floor(data.length * 0.95));
-  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  assert.equal(await cutShort(new Blob([cut])), 'cut');
   // Data of the camera behind a whole video is no sign of a cut, whatever its first bytes look like,
   // even when they parse as a media box that declares bytes past the end of the file.
   for (const more of [
@@ -59,7 +59,7 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
     Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9]),
     Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('mdat')]),
   ]) {
-    assert.equal(await mp4CutShort(new Blob([data, more])), 'whole');
+    assert.equal(await cutShort(new Blob([data, more])), 'whole');
   }
 });
 
@@ -70,11 +70,11 @@ test('the cut check runs on fragmented MP4, and a clean box border is not called
   const rate = await detectFrameRate(new Blob([data]));
   assert.ok(rate && Math.abs(rate.fps - 30) < 0.01, `fps: ${rate?.fps}`);
   // A fragmented recording stopped at a clean box border is not provably cut.
-  assert.equal(await mp4CutShort(new Blob([data])), null);
+  assert.equal(await cutShort(new Blob([data])), null);
   // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
   // the answer is 'maybe', never a proven cut.
   const cut = data.subarray(0, data.length - 7);
-  assert.equal(await mp4CutShort(new Blob([cut])), 'maybe');
+  assert.equal(await cutShort(new Blob([cut])), 'maybe');
 });
 
 test('the cut check does not hang on the frame rate, and never walks a WebM', async () => {
@@ -113,14 +113,47 @@ test('the cut check does not hang on the frame rate, and never walks a WebM', as
   const whole = build(1000);
   patch(whole.file, whole.moovStart, whole.mdatPayload);
   assert.equal(await detectFrameRate(new Blob([whole.file])), null); // the rate reader refuses the edit list
-  assert.equal(await mp4CutShort(new Blob([whole.file])), 'whole');
+  assert.equal(await cutShort(new Blob([whole.file])), 'whole');
   const short = build(1000);
   patch(short.file, short.moovStart, short.mdatPayload);
   const cut = short.file.subarray(0, short.file.length - 50); // the last half of the one chunk is gone
-  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
-  // WebM and Matroska are never walked for this check.
-  const webm = make('rate-cut-check.webm', '24', ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime']);
-  assert.equal(await mp4CutShort(await openAsBlob(webm)), null);
+  assert.equal(await cutShort(new Blob([cut])), 'cut');
+});
+
+test('a WebM or Matroska file that declares more than it holds is cut short, wherever it ends', async () => {
+  const webm = readFileSync(make('rate-cut-check.webm', '24', ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime']));
+  const mkv = readFileSync(make('rate-cut-check.mkv', '24', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']));
+  for (const data of [webm, mkv]) {
+    const whole = (await detectFrameRate(new Blob([data])))!;
+    assert.equal(await cutShort(new Blob([data])), null);
+    assert.equal(whole.cut, false);
+    assert.equal(whole.frames!.to, 48);
+    assert.equal(await cutShort(new Blob([data, new Uint8Array(500)])), null); // more behind the end is no cut
+    // Every byte of the last second or so: the header of a block, its picture, the next one, the index behind them.
+    const all = Array.from(whole.frames!.at);
+    let last = 48;
+    for (let end = data.length - 1; end > data.length - 4000 && end > 1000; end -= end > data.length - 400 ? 1 : 7) {
+      const blob = new Blob([data.subarray(0, end)]);
+      assert.equal(await cutShort(blob), 'short', `cut at ${end}`);
+      const rate = (await detectFrameRate(blob))!;
+      assert.equal(rate.cut, true);
+      const left = Array.from(rate.frames!.at);
+      assert.deepEqual(left, all.slice(0, left.length), `cut at ${end}`); // no time is made up
+      assert.ok(left.length <= last);
+      last = left.length;
+    }
+    assert.ok(last < 48);
+    // A writer that never knew the size of the Segment. Only a part cut in the middle proves something then.
+    const open = Buffer.from(data);
+    const at = open.indexOf(Buffer.from('18538067', 'hex')) + 4;
+    assert.equal(open[at], 0x01);
+    open.fill(0xff, at + 1, at + 8);
+    assert.equal(await cutShort(new Blob([open])), null);
+    assert.equal(await cutShort(new Blob([open.subarray(0, open.length >> 1)])), 'short');
+    // Two files one after the other, and the second one is cut.
+    assert.equal(await cutShort(new Blob([data, data])), null);
+    assert.equal(await cutShort(new Blob([data, data.subarray(0, data.length >> 1)])), 'short');
+  }
 });
 
 test('a short burst of fast frames in a variable frame rate MP4 sets the fastest rate', async () => {
@@ -477,18 +510,18 @@ test('a data reference into another file makes the cut answer unknown, never a c
   const track = (dref: Buffer[] | undefined, at: number) => cutTrack({ kind: 'vide', dref, chunks: [at], sizes: Array(10).fill(100) });
   const past = 5000;
   // The dref entry says the samples live in another file, so the offsets prove nothing about this one.
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false)], past)], 100)])), null);
+  assert.equal(await cutShort(new Blob([cutFile(() => [track([cutUrl(false)], past)], 100)])), null);
   // A self-contained reference, or no dref at all, keeps the answer the offsets give.
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true)], past)], 100)])), 'cut');
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track(undefined, past)], 100)])), 'cut');
+  assert.equal(await cutShort(new Blob([cutFile(() => [track([cutUrl(true)], past)], 100)])), 'cut');
+  assert.equal(await cutShort(new Blob([cutFile(() => [track(undefined, past)], 100)])), 'cut');
   // QuickTime writes its own files with an alis entry that has the same flag.
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true, 'alis')], past)], 100)])), 'cut');
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(true, 'alis')], at)], 2000)])), 'whole');
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false, 'alis')], past)], 100)])), null);
+  assert.equal(await cutShort(new Blob([cutFile(() => [track([cutUrl(true, 'alis')], past)], 100)])), 'cut');
+  assert.equal(await cutShort(new Blob([cutFile((at) => [track([cutUrl(true, 'alis')], at)], 2000)])), 'whole');
+  assert.equal(await cutShort(new Blob([cutFile(() => [track([cutUrl(false, 'alis')], past)], 100)])), null);
   // Offsets inside the file prove nothing either when the reference points elsewhere.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(false)], at)], 2000)])), null);
+  assert.equal(await cutShort(new Blob([cutFile((at) => [track([cutUrl(false)], at)], 2000)])), null);
   // An external track cannot turn a healthy self-contained track into a cut.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     track([cutUrl(false)], past),
     cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100) }),
   ], 2000)])), null);
@@ -497,29 +530,29 @@ test('a data reference into another file makes the cut answer unknown, never a c
 test('stz2 tables are read like stsz, and an unreadable audio track forbids a whole answer', async () => {
   const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
   // Video whole, audio in stz2 with its bytes past the end: only the table form differs from stsz.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     video(at),
     cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 8 }),
   ], 2000)])), 'cut');
   // The same audio inside the file is whole, in stz2 as in stsz.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     video(at),
     cutTrack({ kind: 'soun', chunks: [at + 500], sizes: Array(10).fill(100), field: 8 }),
   ], 2000)])), 'whole');
   // 4-bit and 16-bit stz2 sizes read the same way.
   for (const field of [4, 16]) {
     const sizes = Array(10).fill(field === 4 ? 9 : 100);
-    assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, field })], 100)])), 'cut');
+    assert.equal(await cutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, field })], 100)])), 'cut');
   }
   // An audio track whose tables cannot be read (no chunk offsets) forbids 'whole' from the video alone.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     video(at),
     cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100), stco: false }),
   ], 2000)])), null);
   // A track of another kind without tables changes nothing.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [video(at), cutTrack({ kind: 'text', stbl: false })], 2000)])), 'whole');
+  assert.equal(await cutShort(new Blob([cutFile((at) => [video(at), cutTrack({ kind: 'text', stbl: false })], 2000)])), 'whole');
   // An stz2 field size that is not 4, 8 or 16 cannot be read.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     video(at),
     cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 32 }),
   ], 2000)])), null);
@@ -527,15 +560,15 @@ test('stz2 tables are read like stsz, and an unreadable audio track forbids a wh
 
 test('a zero-byte sample references no data, so its chunk offset is not a cut', async () => {
   // One sample of zero bytes in a chunk past the end: no byte is missing.
-  assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes: [0] })], 100)])), null);
+  assert.equal(await cutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes: [0] })], 100)])), null);
   // A zero-byte chunk beside a real one: only the real bytes count.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [cutTrack({ kind: 'vide', chunks: [5000, at], sizes: [0, 100] })], 2000)])), 'whole');
+  assert.equal(await cutShort(new Blob([cutFile((at) => [cutTrack({ kind: 'vide', chunks: [5000, at], sizes: [0, 100] })], 2000)])), 'whole');
 });
 
 test('old compressed QuickTime sound counts samples, not bytes, so it proves no cut', async () => {
   const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
   const sound = (desc: Buffer, at: number, uniform: number) => cutTrack({ kind: 'soun', desc, chunks: [at], sizes: Array(6000).fill(uniform), uniform });
-  const answer = (desc: Buffer, uniform = 1) => mp4CutShort(new Blob([cutFile((at) => [video(at), sound(desc, at + 1000, uniform)], 2000)]));
+  const answer = (desc: Buffer, uniform = 1) => cutShort(new Blob([cutFile((at) => [video(at), sound(desc, at + 1000, uniform)], 2000)]));
   // 6000 samples of MACE 6:1 take 1000 bytes, all in the file. The table states 6000 sizes of one byte.
   assert.equal(await answer(cutSound('MAC6', 1, 16)), null);
   assert.equal(await answer(cutSound('ima4', 2, 16, -1)), null);
@@ -556,16 +589,16 @@ test('a sample description, a data reference or a chunk that is missing leaves t
   ];
   for (const part of broken) {
     for (const media of [100, 6000]) {
-      assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, ...part })], media)])), null);
+      assert.equal(await cutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, ...part })], media)])), null);
     }
     // Beside a whole video, the sound that cannot be checked forbids 'whole'.
-    assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    assert.equal(await cutShort(new Blob([cutFile((at) => [
       cutTrack({ kind: 'vide', chunks: [at], sizes }),
       cutTrack({ kind: 'soun', chunks: [at], sizes, ...part }),
     ], 2000)])), null);
   }
   // A sound track without any sample is an ordinary empty track.
-  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+  assert.equal(await cutShort(new Blob([cutFile((at) => [
     cutTrack({ kind: 'vide', chunks: [at], sizes }),
     cutTrack({ kind: 'soun', chunks: [], sizes: [] }),
   ], 2000)])), 'whole');
@@ -1034,18 +1067,18 @@ test('fragmented MP4: a sidx that lists segments past the end of the file proves
   // and proves nothing; one byte more reaches past it, and the file itself declares bytes missing.
   const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
   const whole = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length]])] });
-  assert.equal(await mp4CutShort(new Blob([whole])), null);
+  assert.equal(await cutShort(new Blob([whole])), null);
   const short = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length + 1]])] });
-  assert.equal(await mp4CutShort(new Blob([short])), 'cut');
+  assert.equal(await cutShort(new Blob([short])), 'cut');
   // Version 1 (64-bit earliest time and first_offset) says the same.
   const short1 = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(1, 0, [[0, moof.length + 1]])] });
-  assert.equal(await mp4CutShort(new Blob([short1])), 'cut');
+  assert.equal(await cutShort(new Blob([short1])), 'cut');
   // A nested sidx reference (type 1) counts the same way, by size.
   const nested = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[1, moof.length + 1]])] });
-  assert.equal(await mp4CutShort(new Blob([nested])), 'cut');
+  assert.equal(await cutShort(new Blob([nested])), 'cut');
   // first_offset counts from the end of the sidx box too.
   const offset = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 100, [[0, moof.length]])] });
-  assert.equal(await mp4CutShort(new Blob([offset])), 'cut');
+  assert.equal(await cutShort(new Blob([offset])), 'cut');
 });
 
 test('fragmented MP4: an odd sidx box says nothing, even when a lenient read would reach past the end', async () => {
@@ -1053,17 +1086,17 @@ test('fragmented MP4: an odd sidx box says nothing, even when a lenient read wou
   const huge = moof.length + 1000;
   // The count names two references but the box holds one: not read at all.
   const truncated = cutBox('sidx', cutU32(0, 1, 1000, 0, 0, 2), cutU32((0 << 31) | huge, 1000, 0));
-  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [truncated] })])), null);
+  assert.equal(await cutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [truncated] })])), null);
   // A nonzero reserved field.
   const reserved = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, huge]], 1)] });
-  assert.equal(await mp4CutShort(new Blob([reserved])), null);
+  assert.equal(await cutShort(new Blob([reserved])), null);
   // A version above 1.
   const v2 = cutBox('sidx', Buffer.from([2, 0, 0, 0]), cutU32(1, 1000, 0, 0, 1), cutU32(huge, 1000, 0));
-  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [v2] })])), null);
+  assert.equal(await cutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [v2] })])), null);
   // Extra bytes after the references.
   const padded = Buffer.concat([fragSidx(0, 0, [[0, huge]]), Buffer.alloc(4)]);
   const paddedBox = cutBox('sidx', padded.subarray(8));
-  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [paddedBox] })])), null);
+  assert.equal(await cutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [paddedBox] })])), null);
 });
 
 test('fragmented MP4: a sidx without references says nothing, whatever its first_offset', async () => {
@@ -1073,11 +1106,11 @@ test('fragmented MP4: a sidx without references says nothing, whatever its first
   const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
   for (const sidx of [fragSidx(0, 1000, []), fragSidx(1, 1000, [])]) {
     const whole = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [sidx] });
-    assert.equal(await mp4CutShort(new Blob([whole])), null);
+    assert.equal(await cutShort(new Blob([whole])), null);
   }
   // A sidx that does list a segment past the end still proves a cut: the check stays as loud.
   const listed = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length + 1]])] });
-  assert.equal(await mp4CutShort(new Blob([listed])), 'cut');
+  assert.equal(await cutShort(new Blob([listed])), 'cut');
 });
 
 test('fragmented MP4: more than 100,000 moof boxes give no rate, keeping the old behaviour', async () => {
@@ -1138,11 +1171,11 @@ test('a real fragmented MP4 with a sidx is not called cut when whole, and is cal
     assert.ok(boxes.filter((b) => b.type === 'sidx').length >= 1, `${flags}: no sidx box`);
     assert.ok(boxes.filter((b) => b.type === 'moof').length >= 3, `${flags}: not several segments`);
     // Whole: every segment the sidx lists is inside the file.
-    assert.equal(await mp4CutShort(new Blob([data])), null, `${flags}: a whole file must not be called cut`);
+    assert.equal(await cutShort(new Blob([data])), null, `${flags}: a whole file must not be called cut`);
     // The last segment removed at a box border (its moof and mdat gone): the sidx still lists it.
     const lastMoof = boxes.map((b) => b.type).lastIndexOf('moof');
     const cut = data.subarray(0, boxes[lastMoof].start);
-    assert.equal(await mp4CutShort(new Blob([cut])), 'cut', `${flags}: a listed segment missing must be called cut`);
+    assert.equal(await cutShort(new Blob([cut])), 'cut', `${flags}: a listed segment missing must be called cut`);
   }
 });
 
@@ -1157,9 +1190,9 @@ test('a dash recording stopped exactly between two segments is not provably cut'
   const lastSidx = boxes.map((b) => b.type).lastIndexOf('sidx');
   assert.ok(lastSidx > 0, 'no sidx box');
   const stopped = data.subarray(0, boxes[lastSidx].start);
-  assert.equal(await mp4CutShort(new Blob([stopped])), null);
+  assert.equal(await cutShort(new Blob([stopped])), null);
   // But stopping after the last sidx, before the segment it lists, is provably cut.
   const lastMoof = boxes.map((b) => b.type).lastIndexOf('moof');
   const cut = data.subarray(0, boxes[lastMoof].start);
-  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  assert.equal(await cutShort(new Blob([cut])), 'cut');
 });

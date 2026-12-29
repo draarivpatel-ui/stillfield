@@ -207,6 +207,27 @@ test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list 
   assert.doesNotMatch(result.reasons, /frame rate could not be read/);
 });
 
+// Chromium can call a seek done before its picture is up. The page sees that by the frame's own time, so a test that takes
+// the time away waits for the picture first. `starts` are the times that the browser may give the first frame.
+const settled = (hold: number, starts = [0]) => `{
+  const stamp = Object.getOwnPropertyDescriptor(VideoFrame.prototype, 'timestamp').get;
+  const Frame = window.VideoFrame;
+  const add = HTMLVideoElement.prototype.addEventListener;
+  const up = (v) => {
+    const frame = new Frame(v);
+    const age = v.currentTime - stamp.call(frame) / 1e6;
+    frame.close();
+    return ${JSON.stringify(starts)}.some((start) => age - start > -0.001 && age - start < ${hold});
+  };
+  HTMLVideoElement.prototype.addEventListener = function (type, ready, ...rest) {
+    if (type !== 'seeked') return add.call(this, type, ready, ...rest);
+    add.call(this, type, async () => {
+      for (let i = 0; i < 40 && !up(this); i++) await new Promise((r) => setTimeout(r, 10));
+      ready();
+    }, { once: true });
+  };
+}`;
+
 test('a video that paints nothing after seeking is read from its frames even without reliable times', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-paint-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -222,7 +243,7 @@ test('a video that paints nothing after seeking is read from its frames even wit
       if (!(source instanceof HTMLVideoElement) || source.currentTime < ${good} / 8) draw.call(this, source, ...args);
     };
   `;
-  const noTimes = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
+  const noTimes = settled(0.126) + `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   for (const good of [0, 1, 5]) {
     const recovered = await dropFile(file, undefined, noTimes + broken(good));
     assert.deepEqual(recovered.errors, []);
@@ -264,7 +285,7 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const flash = 'if(mod(N\\,2)\\,235\\,16)';
   const start = ['-output_ts_offset', '1'];
   // Safari: no picture and no frame until the first one starts.
-  const safari = (from: number) => `
+  const safari = (from: number) => `${settled(0.126, [0, 1])}
     const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
     const draw = ctx.drawImage;
     ctx.drawImage = function (source, ...args) {
@@ -282,8 +303,19 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const calm = late('late-calm.mp4', '100', [...plain(1000), ...start]);
   const seen = await dropFile(fails, undefined, safari(1));
   assert.deepEqual(seen.errors, []);
-  assert.equal(seen.verdict, 'Fail');
+  assert.equal(seen.verdict, 'Fail', seen.reasons);
   assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
+  // The first picture can come up a little after the seek is done.
+  const slow = await dropFile(fails, undefined, safari(1) + `{
+    const Frame = window.VideoFrame;
+    const draw = OffscreenCanvasRenderingContext2D.prototype.drawImage;
+    let first;
+    const up = (v) => !(v instanceof HTMLVideoElement) || v.currentTime < 1 || performance.now() - (first ??= performance.now()) > 150;
+    OffscreenCanvasRenderingContext2D.prototype.drawImage = function (source, ...args) { if (up(source)) draw.call(this, source, ...args); };
+    window.VideoFrame = function (source, ...args) { if (!up(source)) throw new DOMException('no frame', 'InvalidStateError'); return new Frame(source, ...args); };
+  }`);
+  assert.deepEqual(slow.errors, []);
+  assert.equal(slow.verdict, 'Fail', slow.reasons);
   // A gap that goes on after the first picture should be there, or that never ends, is a fault.
   for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
 });

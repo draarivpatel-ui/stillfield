@@ -404,8 +404,16 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (blank) {
               frame ??= shownFrame(v);
               nothing = frame === null && typeof VideoFrame !== 'undefined';
+              // Safari can call the seek to the first picture done before that one is up. Give it half a second.
+              for (let wait = 10; wait && nothing && !unseen && target >= firstAt; wait--) {
+                await new Promise((r) => setTimeout(r, 50));
+                if (signal.aborted) return;
+                frame = shownFrame(v);
+                nothing = frame === null;
+              }
               // A frame that is see-through itself draws nothing either, and then nothing is lost.
-              if (fits()) {
+              if (paints(v)) blank = false;
+              else if (fits()) {
                 source = frame!;
                 blank = false;
               }

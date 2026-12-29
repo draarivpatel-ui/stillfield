@@ -330,6 +330,11 @@ test('nothing on screen before the first picture is no fault of the browser', as
   assert.deepEqual(early.errors, []);
   assert.equal(early.verdict, 'Warning');
   assert.match(early.reasons, /no picture before 0\.5\d s/);
+  // So does a length that ends before the last frame of the file starts.
+  const shifted = await dropFile(calm, undefined, `Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get() { return 2; } });` + safari(1));
+  assert.deepEqual(shifted.errors, []);
+  assert.equal(shifted.verdict, 'Warning');
+  assert.match(shifted.reasons, /no picture before 1\.\d+ s/);
   // Safari can miss the first picture at the first seek to it, and shows it at the next one.
   const missed = await dropFile(fails, undefined, safari(1) + `{
     const Frame = window.VideoFrame;

@@ -365,8 +365,9 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
         let unseen = false;
         // Safari shows nothing before the first picture, when that one starts later than the video. There is no picture
-        // to read then. The file has to say so itself: when its times are not known, or when pictures come before the
-        // first of them, the report says what was not shown.
+        // to read then. The file has to say so itself: when its times are not known, or when the browser counts them
+        // from another start, the report says what was not shown. A browser that counts from the first picture gives a
+        // length that ends before the last frame of the file starts, or shows pictures before the file has any.
         let gap = false;
         let shownFrom = 0;
         const firstAt = rate?.frames ? rate.frames.at[rate.frames.from] : Infinity;
@@ -418,7 +419,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
               // After a stretch without a picture Safari can show nothing for the first one either, however long the page
               // waits. The next seek brings it up, so seek again within the same frame.
               for (let again = 5; again && nothing && !unseen && target >= firstAt; again--) {
-                await seekTo(target + (again % 2) / 1000);
+                try {
+                  await seekTo(target + (again % 2) / 1000);
+                } catch {
+                  if (signal.aborted) return;
+                  break;
+                }
                 await new Promise((r) => setTimeout(r, 50));
                 if (signal.aborted) return;
                 frame = shownFrame(v);
@@ -458,7 +464,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         }
         const message = missedFrames();
         const late: Reason[] = message ? [{ code: 'sample-rate', level: 'warn', message }] : [];
-        if (gap && !(Number.isFinite(firstAt) && shownFrom >= firstAt)) {
+        const sameClock = lengthKnown && rate?.frames && duration > rate.frames.at[rate.frames.to - 1];
+        if (gap && !(sameClock && shownFrom >= firstAt)) {
           late.push({ code: 'incomplete', level: 'warn', start: 0, end: shownFrom, message: `This browser showed no picture before ${+shownFrom.toFixed(2)} s, and the file does not say that its first one starts there, so flashing before that can be missed. ${cli}` });
         }
         post(w, { type: 'end', endTime, sampled: message !== null, reasons: late });

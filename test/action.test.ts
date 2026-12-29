@@ -610,3 +610,14 @@ test('a shallow head checkout uses the merge base or names fetch-depth 0', async
   assert.equal(missing.code, 2, missing.stdout + missing.stderr);
   assert.match(missing.stdout, /fetch-depth: 0/);
 });
+
+test('the SARIF file can go into a folder that does not exist yet', async () => {
+  const dir = join(OUT, 'action-sarif-folder');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(await writeClip('pass-slow-fade', '.gif'), join(dir, 'slow.gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'slow.gif', INPUT_SARIF: 'reports/flashing/out.sarif' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.output, /sarif=reports\/flashing\/out\.sarif/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'reports', 'flashing', 'out.sarif'), 'utf8')).version, '2.1.0');
+});

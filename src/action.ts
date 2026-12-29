@@ -238,7 +238,10 @@ async function main(): Promise<number> {
       return false;
     }
   }
-  const sarifWritten = publish(() => writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2)));
+  const sarifWritten = publish(() => {
+    mkdirSync(dirname(sarifPath), { recursive: true });
+    writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
+  });
   const stepSummary = env('GITHUB_STEP_SUMMARY');
   if (stepSummary) publish(() => appendFileSync(stepSummary, summary));
   else console.log(summary);

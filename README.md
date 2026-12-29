@@ -134,6 +134,9 @@ Add it to a project from GitHub. This builds it as well, so it takes a minute or
 npm install github:draarivpatel-ui/stillfield
 ```
 
+npm 12 refuses packages from git (`EALLOWGIT`) until you allow them. Put the line `allow-git=root` into the `.npmrc` of
+your project first. It allows the git packages that your own `package.json` names, also for `npm ci`.
+
 ```ts
 import { FlashAnalyzer } from 'stillfield/core'; // no Node APIs: works in browsers and workers
 const a = new FlashAnalyzer({ width, height, format: 'rgba', displayWidth: 1024, displayHeight: 768 });

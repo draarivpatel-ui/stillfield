@@ -66,7 +66,7 @@
       </select>
       <label for="fps">Video sample rate</label>
       <select id="fps">
-        <option value="auto" selected>Auto: the video's own rate, up to 60 fps</option>
+        <option value="auto" selected>Auto: every frame when possible</option>
         <option value="24">24 fps</option>
         <option value="25">25 fps</option>
         <option value="30">30 fps</option>
@@ -172,8 +172,8 @@
             <div id="fix-chart" class="chart chart-short"></div>
           </div>
           <div class="stills">
-            <figure><canvas id="still-before" class="still" width="320" height="240"></canvas><figcaption>Before</figcaption></figure>
-            <figure><canvas id="still-after" class="still" width="320" height="240"></canvas><figcaption>After the filter</figcaption></figure>
+            <figure><canvas id="still-before" class="still" width="320" height="240" role="img" aria-label="Frame before the reduced flash filter"></canvas><figcaption>Before</figcaption></figure>
+            <figure><canvas id="still-after" class="still" width="320" height="240" role="img" aria-label="The same frame after the reduced flash filter"></canvas><figcaption>After the filter</figcaption></figure>
           </div>
         </div>
         <p class="quiet">The browser filters the frames it screened. To write a file and screen the written file, run</p>
@@ -206,7 +206,7 @@ stillfield intro.gif --json</pre></div>
     <div><h3>Write a reduced flash version</h3><pre class="code">stillfield clip.mp4 --fix</pre></div>
     <div><h3>GitHub Action</h3><pre class="code">- uses: actions/checkout@v4
   with: { fetch-depth: 2 }
-- uses: draarivpatel-ui/stillfield@v0.1.0</pre></div>
+- uses: draarivpatel-ui/stillfield@v0.6.0</pre></div>
     <div><h3>MCP server</h3><pre class="code">{ "mcpServers": { "stillfield":
   { "command": "stillfield-mcp" } } }</pre></div>
   </div>

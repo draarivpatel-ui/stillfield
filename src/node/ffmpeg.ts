@@ -83,6 +83,8 @@ export interface Probe {
   primaries: string;
   /** The colour matrix the file names ('' when it names none). */
   matrix: string;
+  /** Sample range the file names: tv (limited), pc (full), or '' when it names none. */
+  range: string;
   /** The video has transparency. */
   alpha: boolean;
   hasAudio: boolean;
@@ -122,7 +124,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,color_range,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
@@ -186,6 +188,7 @@ export function probe(file: string): Probe {
     transfer: v.color_transfer || '',
     primaries: v.color_primaries || '',
     matrix: /^(?:unknown|unspecified|reserved)?$/.test(v.color_space ?? '') ? '' : v.color_space,
+    range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
     startTime: Number(j.format?.start_time) || 0,
@@ -258,6 +261,107 @@ function inputMatrix(info: Probe, hdr: boolean): string {
   if (info.matrix) return '';
   if (hdr || info.primaries === 'bt2020') return ':in_color_matrix=bt2020';
   return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
+}
+
+export interface OutputColor {
+  /** ffmpeg names for the output stream and for swscale's RGB to YUV conversion. */
+  matrix: string;
+  /** Name swscale understands for the same matrix (BT.470BG and BT.2020NC are aliases there). */
+  scaleMatrix: string;
+  primaries: string;
+  transfer: string;
+  range: 'tv' | 'pc';
+  /** Plain report text: what was written, and what had to be chosen. */
+  note: string;
+}
+
+const BT601_MATRIX = new Set(['smpte170m', 'bt470bg']);
+const YUV_MATRICES = new Set(['bt709', 'smpte170m', 'bt470bg', 'bt2020nc']);
+
+function namedColor(value: string): string {
+  return /^(?:unknown|unspecified|reserved)?$/.test(value) ? '' : value;
+}
+
+function defaultPrimaries(matrix: string): string {
+  if (matrix === 'bt470bg') return 'bt470bg';
+  if (matrix === 'smpte170m') return 'smpte170m';
+  return 'bt709';
+}
+
+function defaultTransfer(matrix: string): string {
+  return BT601_MATRIX.has(matrix) ? 'smpte170m' : 'bt709';
+}
+
+function colorName(value: string): string {
+  return ({
+    bt709: 'BT.709',
+    smpte170m: 'BT.601 (SMPTE 170M)',
+    bt470bg: 'BT.601 (BT.470BG)',
+    bt2020nc: 'BT.2020 non-constant luminance',
+    bt2020: 'BT.2020',
+    smpte432: 'Display P3',
+    'iec61966-2-1': 'sRGB',
+    gamma28: 'gamma 2.8',
+  } as Record<string, string>)[value] ?? value;
+}
+
+const H264_PRIMARIES: Record<string, number> = {
+  bt709: 1, bt470m: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, film: 8, bt2020: 9,
+  smpte428: 10, smpte431: 11, smpte432: 12, ebu3213: 22, 'jedec-p22': 22,
+};
+const H264_TRANSFER: Record<string, number> = {
+  bt709: 1, bt470m: 4, gamma22: 4, bt470bg: 5, gamma28: 5, smpte170m: 6, smpte240m: 7, linear: 8,
+  log100: 9, log: 9, log316: 10, log_sqrt: 10, 'iec61966-2-4': 11, bt1361e: 12, 'iec61966-2-1': 13, 'bt2020-10': 14,
+  'bt2020-12': 15, smpte2084: 16, smpte428: 17, 'arib-std-b67': 18,
+};
+const H264_MATRIX: Record<string, number> = {
+  bt709: 1, fcc: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, ycgco: 8, bt2020nc: 9,
+  bt2020c: 10, smpte2085: 11, 'chroma-derived-nc': 12, 'chroma-derived-c': 13, ictcp: 14,
+};
+
+function h264ColorArgs(color: OutputColor): string | null {
+  const primaries = H264_PRIMARIES[color.primaries];
+  const transfer = H264_TRANSFER[color.transfer];
+  const matrix = H264_MATRIX[color.matrix];
+  if (primaries === undefined || transfer === undefined || matrix === undefined) return null;
+  return `h264_metadata=colour_primaries=${primaries}:transfer_characteristics=${transfer}:matrix_coefficients=${matrix}:video_full_range_flag=${color.range === 'pc' ? 1 : 0}`;
+}
+
+/**
+ * Colour labels for a reduced flash video. The filter works on RGB pictures, so the encoder converts them back to
+ * YUV with the same matrix it writes into the file. HDR and wide gamut input has already been converted to sRGB for
+ * the screen; its output is honestly labelled as sRGB, not as the source's wider or brighter colour space.
+ */
+export function fixedOutputColor(info: Probe): OutputColor {
+  const range: 'tv' | 'pc' = info.range === 'pc' || /^yuvj/.test(info.pixFmt) ? 'pc' : 'tv';
+  const hd = Math.min(info.width, info.height) >= 720;
+  const sourceMatrix = namedColor(info.matrix);
+  const sourcePrimaries = namedColor(info.primaries);
+  const sourceTransfer = namedColor(info.transfer);
+  const hdr = /^(?:smpte2084|arib-std-b67)$/.test(sourceTransfer);
+  const wide = /^(?:bt2020|smpte432)$/.test(sourcePrimaries);
+  const sizeChoice = sourcePrimaries === 'bt709' || hd ? 'bt709' : 'smpte170m';
+  const matrix = hdr || wide ? 'bt709' : YUV_MATRICES.has(sourceMatrix) ? sourceMatrix : sizeChoice;
+  const primaries = hdr || wide ? 'bt709' : sourcePrimaries || defaultPrimaries(matrix);
+  const transfer = hdr || wide ? 'iec61966-2-1' : sourceTransfer || defaultTransfer(matrix);
+  const written = `Colour written as ${colorName(matrix)} matrix, ${colorName(primaries)} primaries, ${colorName(transfer)} transfer, ${range === 'pc' ? 'full' : 'limited'} range.`;
+  let note: string;
+  if (hdr) {
+    note = `${written} The ${sourceTransfer === 'smpte2084' ? 'PQ' : 'HLG'} source was converted to sRGB before filtering, so the output is SDR and does not keep the HDR transfer.`;
+  } else if (wide) {
+    note = `${written} The ${colorName(sourcePrimaries)} source was converted to sRGB before filtering, so the output does not keep the wider primaries.`;
+  } else if (!sourceMatrix || sourceMatrix === 'gbr') {
+    const kind = sourceMatrix === 'gbr' ? 'RGB video has no YUV matrix' : 'the source named no colour matrix';
+    note = `${written} Since ${kind}, ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} as players do.`;
+  } else if (!YUV_MATRICES.has(sourceMatrix)) {
+    note = `${written} The source matrix ${sourceMatrix} cannot be written by this encoder path, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
+  } else if (!sourcePrimaries || !sourceTransfer || !info.range) {
+    note = `${written} Missing colour labels were filled in for the source's matrix and size.`;
+  } else {
+    note = `${written} The labels match the source.`;
+  }
+  const scaleMatrix = matrix === 'bt470bg' ? 'smpte170m' : matrix === 'bt2020nc' ? 'bt2020' : matrix;
+  return { matrix, scaleMatrix, primaries, transfer, range, note };
 }
 
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
@@ -492,7 +596,7 @@ export function encodeVideo(
   width: number,
   height: number,
   fps: number,
-  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number } = {},
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number; color?: OutputColor } = {},
 ): Encoder {
   requireFfmpeg();
   const gif = out.toLowerCase().endsWith('.gif');
@@ -506,9 +610,14 @@ export function encodeVideo(
   return startEncoder(args, out);
 }
 
+function filterPrimaries(primaries: string): string {
+  // ffmpeg's setparams filter names EBU Tech. 3213-E primaries after the equivalent JEDEC P22 phosphors.
+  return primaries === 'ebu3213' ? 'jedec-p22' : primaries;
+}
+
 function videoOutputArgs(
   out: string,
-  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean },
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean; color?: OutputColor },
 ): string[] {
   const args: string[] = [];
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
@@ -529,7 +638,22 @@ function videoOutputArgs(
     // MPEG-4 Part 2 needs a denominator below 65536. With no B-frames, the last sample can carry its own duration.
     args.push(...passthroughArgs(), '-enc_time_base', x264 ? `1/${TICKS_PER_SECOND}` : '1/60000', '-bf', '0');
   }
-  return [...args, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', localPath(out)];
+  if (opts.color) {
+    args.push(
+      '-colorspace', opts.color.matrix,
+      '-color_primaries', opts.color.primaries,
+      '-color_trc', opts.color.transfer,
+      '-color_range', opts.color.range,
+    );
+    if (x264) {
+      const bitstream = h264ColorArgs(opts.color);
+      if (bitstream) args.push('-bsf:v', bitstream);
+    }
+  }
+  const filters = opts.color
+    ? `pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=${opts.color.scaleMatrix}:out_range=${opts.color.range},setparams=color_primaries=${filterPrimaries(opts.color.primaries)}:color_trc=${opts.color.transfer}:colorspace=${opts.color.matrix}:range=${opts.color.range},format=yuv420p`
+    : 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  return [...args, '-pix_fmt', 'yuv420p', '-vf', filters, '-movflags', '+faststart', localPath(out)];
 }
 
 // Older ffmpeg encoders don't propagate the final block duration. Give the input track a nominal
@@ -570,6 +694,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
     audioCodecs: info.audioCodecs,
     audioOffset: -(info.startTime ?? 0),
     timed: true,
+    color: fixedOutputColor(info),
   })], out);
   let last = -1;
   let pending: { frame: Uint8Array; time: number } | undefined;

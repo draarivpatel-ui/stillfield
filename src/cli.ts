@@ -12,7 +12,7 @@ import { ToolMissingError } from './node/ffmpeg.ts';
 import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { parseCrop } from './node/crop.ts';
-import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
+import { cropInputError, isMediaAddress, isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
 Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
@@ -139,8 +139,10 @@ async function main(argv: string[]): Promise<number> {
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`--area must be wcag, understanding or frame`);
   const crop = values.crop === undefined ? undefined : parseCrop(values.crop);
   if (crop && values.fix) throw new Error('--crop cannot be used with --fix; crop a copy first, then repair that file');
+  const cropMediaAddress = inputs.find((input) => isMediaAddress(input));
+  if (crop && cropMediaAddress) throw new Error(cropInputError(cropMediaAddress));
   if (crop && inputs.some((input) => isUrl(input) || /\.html?$/i.test(input))) {
-    throw new Error('--crop works on video, GIF and PNG files, not pages');
+    throw new Error(cropInputError(inputs.find((input) => isUrl(input) || /\.html?$/i.test(input))!));
   }
   if (fixOut !== undefined && !values.fix) throw new Error('--fix-out only names the file; add --fix to write it');
   if (values.fix && fixOut && inputs.length > 1) {

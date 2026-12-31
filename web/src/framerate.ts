@@ -13,6 +13,8 @@ export interface FrameRate {
   maxFps: number;
   /** When each frame is shown, or null when the file's list of frames is damaged or too long. */
   frames: FrameTimes | null;
+  /** True when the frame list was not expanded because it holds more than 1,000,000 samples. */
+  tooManySamples?: boolean;
   container: 'mp4' | 'webm';
   samples?: Samples;
   /** A WebM that ends before one of its parts does. Its frames are those that are there as a whole. */
@@ -260,8 +262,9 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     }
     if (!sampleCount) return null; // fragmented MP4: the sample table lives in the fragments
     const ctts = child(moov, stbl!, 'ctts');
-    const times = presentationTimes(moov, ctts, entries, collect);
-    const shown = ctts ? times && presentationDurations(times) : entries.filter((e) => e.delta);
+    const tooManySamples = sampleCount > 1_000_000;
+    const times = tooManySamples ? null : presentationTimes(moov, ctts, entries, collect);
+    const shown = ctts && !tooManySamples ? times && presentationDurations(times) : entries.filter((e) => e.delta);
     if (!shown) return null;
     // Several samples with no positive duration at all cannot be separated; one still has an exact start.
     if (!shown.length && sampleCount !== 1) return null;
@@ -272,7 +275,7 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!) };
   }
   return null;
 }

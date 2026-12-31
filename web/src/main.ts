@@ -453,6 +453,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
           }
           if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
+          if (rate?.tooManySamples) return `The file lists more than 1,000,000 video samples, more than the browser reads one by one, so it was sampled at ${fpsText} fps by seeking; flashing between the samples can be missed. ${cli}`;
           // Without the browser's word for every frame, go by the frame rate.
           if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
           const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;

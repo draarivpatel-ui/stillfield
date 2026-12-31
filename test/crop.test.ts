@@ -98,10 +98,10 @@ test('crop geometry uses pixels of the shown picture when pixels are not square'
   assert.equal(rep.wcag231, 'fail', rep.reasons.map((x: { message: string }) => x.message).join(' | '));
 });
 
-test('a crop that starts at an odd column keeps the colours of 10 bit video', () => {
+test('a crop that starts at an odd column keeps the colours of 10 and 12 bit video', () => {
   // Pure red against a grey of the same light: only the colour flashes. ffmpeg's crop reads the colour planes of
   // 10 and 12 bit video from half a sample when x is odd, and the red was gone.
-  for (const format of ['yuv420p10le', 'yuv422p10le', 'yuv420p']) {
+  for (const format of ['yuv420p10le', 'yuv422p10le', 'yuv420p12le', 'yuv420p']) {
     const file = join(OUT, `crop-red-${format}.mkv`);
     ff(['-f', 'lavfi', '-i', `color=red:s=256x144:r=${FPS}:d=2,drawbox=c=0x7F7F7F:t=fill:enable='${FLASH}',scale=out_color_matrix=bt709:out_range=tv,format=${format}`,
       '-c:v', 'ffv1', '-colorspace', 'bt709', file]);
@@ -178,4 +178,8 @@ test('pages, bad rectangles and --fix are refused in plain words', () => {
     assert.equal(r.code, 2);
     assert.match(r.stderr, /--crop works on video, GIF and PNG files, not pages/);
   }
+  const media = runCli(['https://example.com/clip.mp4', '--crop', '9:16']);
+  assert.equal(media.code, 2);
+  assert.match(media.stderr, /not media addresses/);
+  assert.doesNotMatch(media.stderr, /not pages/);
 });

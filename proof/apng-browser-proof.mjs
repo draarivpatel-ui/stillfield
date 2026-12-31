@@ -120,6 +120,42 @@ async function measureTiming(kind, delayNum, plays, seconds, delayDen = 1000) {
   }
 }
 
+function insertAfterIhdr(apng, type, data) {
+  const body = Buffer.concat([Buffer.from(type), data]);
+  const part = Buffer.alloc(12 + data.length);
+  part.writeUInt32BE(data.length, 0);
+  body.copy(part, 4);
+  part.writeUInt32BE(crc32(body), 8 + data.length);
+  return Buffer.concat([apng.subarray(0, 33), part, apng.subarray(33)]);
+}
+
+function greyApng() {
+  return makeApngRgba(16, 16, [{ width: 16, height: 16, data: solid(16, 16, [128, 128, 128, 255]), delayNum: 100 }]);
+}
+
+function withGamma(value) {
+  const data = Buffer.alloc(4);
+  data.writeUInt32BE(value, 0);
+  return insertAfterIhdr(greyApng(), 'gAMA', data);
+}
+
+function withCicp(bytes) {
+  return insertAfterIhdr(greyApng(), 'cICP', Buffer.from(bytes));
+}
+
+async function browserPixel(kind, bytes) {
+  const page = await kind.newPage({ viewport: { width: 16, height: 16 } });
+  try {
+    const src = `data:image/png;base64,${bytes.toString('base64')}`;
+    await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=16 height=16></body>`);
+    await page.waitForFunction(() => document.getElementById('im').complete);
+    const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
+    return readPx(png, 8, 8);
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 function frameSpec(color, extra = {}) {
   return { width: 8, height: 8, delayNum: 1000, data: solid(8, 8, color), ...extra };
 }
@@ -268,7 +304,16 @@ const result = { writers: await writerProof(), browsers: {} };
 for (const [name, launcher] of Object.entries(browsers)) {
   const b = await launcher.launch({ headless: true });
   try {
-    result.browsers[name] = { version: b.version(), timing: {}, plays: {}, pixels: await pixelProof(b) };
+    result.browsers[name] = { version: b.version(), timing: {}, plays: {}, pixels: {} };
+    result.browsers[name].colourManagement = {
+      rawGrey: [128, 128, 128, 255],
+      gamma050000: await browserPixel(b, withGamma(50000)),
+      gamma100000: await browserPixel(b, withGamma(100000)),
+      cicpBt2100Pq: await browserPixel(b, withCicp([9, 16, 0, 1])),
+      cicpDisplayP3: await browserPixel(b, withCicp([12, 13, 0, 1])),
+    };
+    console.error(`${name} colour management: ${JSON.stringify(result.browsers[name].colourManagement)}`);
+    result.browsers[name].pixels = await pixelProof(b);
     for (const delay of [0, 1, 5, 10, 20, 100]) {
       result.browsers[name].timing[`delay${delay}`] = await measureTiming(b, delay, 0, 4);
       console.error(`${name} delay ${delay}: ${result.browsers[name].timing[`delay${delay}`].fps} fps`);

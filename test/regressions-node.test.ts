@@ -312,6 +312,84 @@ for (const tc of unusualStartCases) {
   });
 }
 
+test('an MP4 whose final picture has zero length is incomplete when ffmpeg passes times through', () => {
+  const raw = join(OUT, 'last-zero-flash.gray');
+  const input = join(OUT, 'last-zero-flash.mp4');
+  const width = 64;
+  const height = 64;
+  const frames = 75;
+  const changesAt = [10, 20, 30, 40, 50, 60, 74];
+  const pixels = Buffer.alloc(width * height * frames);
+  for (let i = 0; i < frames; i++) {
+    const changes = changesAt.filter((x) => x <= i).length;
+    pixels.fill(changes % 2 ? 230 : 15, i * width * height, (i + 1) * width * height);
+  }
+  writeFileSync(raw, pixels);
+  // Uneven presentation times make ffmpeg's passthrough decode drop a final packet whose length is zero.
+  // The bitstream filter first gives that packet a distinct nonzero length; patching it to zero with the
+  // durations made to agree gives the exact sample-table shape ffmpeg 7.1 writes when it does not know it.
+  ff('-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${width}x${height}`, '-r', '30', '-i', raw,
+    '-vf', 'setpts=PTS+if(gte(N\\,37)\\,0.05/TB\\,0)', ...passthroughArgs(),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '90000',
+    '-bsf:v', "setts=duration='if(eq(N\\,74)\\,DURATION*2\\,DURATION)'", input);
+  patchMp4FinalHold(input, 0);
+
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.equal(probe.stdout.trim(), '75');
+  const r = runCli([input, '--display', '64x64', '--area', 'frame', '--json']);
+  assert.equal(r.code, 2, r.stdout.slice(0, 400) + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.media.frames, 74, 'ffmpeg passthrough reads every picture but the zero length final one');
+  assert.equal(rep.complete, false, codes(rep));
+  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /zero/.test(x.message) && /75/.test(x.message) && /74/.test(x.message)), JSON.stringify(rep.reasons));
+});
+
+const scanTopBoxes = (buf: Buffer): { type: string; start: number; end: number }[] => {
+  const out: { type: string; start: number; end: number }[] = [];
+  let pos = 0;
+  while (pos + 8 <= buf.length) {
+    let size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    let head = 8;
+    if (size === 1) {
+      if (pos + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(pos + 8));
+      head = 16;
+    } else if (size === 0) size = buf.length - pos;
+    if (size < head || pos + size > buf.length) break;
+    out.push({ type, start: pos, end: pos + size });
+    pos += size;
+  }
+  return out;
+};
+
+test('a fragmented MP4 cut after a moof and before its mdat header is incomplete', () => {
+  const input = join(OUT, 'frag-moof-cut-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '1', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_every_frame+empty_moov+default_base_moof', input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
+  const buf = readFileSync(input);
+  const boxes = scanTopBoxes(buf);
+  const moof = boxes.filter((x) => x.type === 'moof').at(-1);
+  assert.ok(moof, 'the fragmented file should have a moof box');
+  const next = boxes.find((x) => x.start === moof.end);
+  assert.equal(next?.type, 'mdat', 'the last moof should be followed by its mdat');
+
+  for (const tail of [0, 7]) {
+    const cut = join(OUT, `frag-moof-cut-${tail}.mp4`);
+    writeFileSync(cut, buf.subarray(0, moof.end + tail));
+    assert.equal(mp4Structure(cut).complete, false, `tail ${tail}: the moof names media data that is not there`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `tail ${tail}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    const rep = JSON.parse(r.stdout);
+    assert.equal(rep.complete, false, `tail ${tail}: ${codes(rep)}`);
+    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /end of this video file is missing/.test(x.message)), `tail ${tail}: ${JSON.stringify(rep.reasons)}`);
+  }
+});
+
 test('truncated delayed and fragmented MP4s at 50, 90 and 99 percent still end as incomplete', () => {
   const longBase = join(OUT, 'trunc-unusual-base.mp4');
   ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-t', '6', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', longBase);

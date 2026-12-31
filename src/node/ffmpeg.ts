@@ -1,6 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
-import { mp4LastSampleTiming, mp4Structure } from './mp4-timing.ts';
+import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
@@ -228,6 +228,8 @@ export interface DecodeStatus {
   fragmentedMp4?: boolean;
   /** The fragmented MP4 file ends inside a top level box. */
   truncatedMp4?: boolean;
+  /** ffmpeg passed through the times of an MP4 but left out its final zero length picture. */
+  zeroLengthFinalMp4?: { declared: number; read: number };
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -529,15 +531,20 @@ export async function* decodeVideo(
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample
   // in the container was read, use the last sample's declared duration from stts/trun instead.
   // A reached length limit returns from the loop above; an unused limit must not disable this recovery.
-  if (code === 0 && status.errors.length === 0 && index > 0 &&
-      info.movDuration !== undefined &&
-      (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
-    const timing = mp4LastSampleTiming(file, info.videoTrackId);
-    if (timing && timing.samples === index && timing.lastDuration > 0) {
-      const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
+  // The same table also names the zero length final packet ffmpeg 7.1 can write. ffmpeg's passthrough
+  // output drops that packet when the earlier times are uneven, without an error and without a cut file.
+  if (code === 0 && status.errors.length === 0 && index > 0 && info.movDuration !== undefined) {
+    const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+    if (coverage && coverage.samples === index && coverage.lastDuration > 0 &&
+        (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
+      const containerEnd = Math.min(status.lastT + coverage.lastDuration, info.movDuration);
       if (status.lastEnd === null || containerEnd > status.lastEnd) {
         status.lastEnd = containerEnd;
       }
+    }
+    if (coverage && !coverage.fragmented && coverage.visibleSamples !== null &&
+        coverage.decodeLastDuration === 0 && coverage.visibleSamples - index === 1) {
+      status.zeroLengthFinalMp4 = { declared: coverage.visibleSamples, read: index };
     }
   }
   if (code === 0 && status.errors.length === 0 && index > 0 &&

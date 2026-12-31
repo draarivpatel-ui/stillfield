@@ -140,11 +140,21 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
     });
   }
-  if (st?.truncatedMp4 && st.errors.length === 0) {
+  if (st?.truncatedMp4) {
     out.push({
       code: 'incomplete',
       level: 'warn',
       message: 'The end of this video file is missing, so pictures after the last one read can be missing too.',
+    });
+  }
+  if (st?.zeroLengthFinalMp4) {
+    const miss = st.zeroLengthFinalMp4;
+    out.push({
+      code: 'incomplete',
+      level: 'warn',
+      message:
+        `The file lists ${miss.declared} pictures in the part it shows, but ffmpeg read ${miss.read}. ` +
+        'The final picture has a stated length of zero, and ffmpeg does not pass it through with the other frame times. It was not screened.',
     });
   }
   if (st && st.errors.length) {

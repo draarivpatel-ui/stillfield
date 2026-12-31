@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
 
 HDR video labelled Display P3 is now converted from Display P3. It was read as BT.2020, so a flashing pink could count as saturated red. Dark reds were read too bright in the same way: a red that is almost black can now be under the black floor, as the same red in an SDR file is.
 Reduced flash videos now keep the colour labels of SDR sources when the encoder path can keep them. When it does not keep a source matrix, even an SDR one, or converts an HDR or wide gamut source to sRGB, the note says so. Missing labels are written explicitly, with BT.709 chosen for HD and BT.601 for SD as players do.

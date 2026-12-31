@@ -225,8 +225,6 @@ export interface DecodeStatus {
   fragmentedMp4?: boolean;
   /** The fragmented MP4's top level box structure ends inside the file. */
   truncatedMp4?: boolean;
-  /** Every top level box of the fragmented MP4 ends inside the file. */
-  mp4StructureComplete?: boolean;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -419,8 +417,7 @@ export async function* decodeVideo(
     const structure = mp4Structure(file);
     if (structure.fragmented) {
       if (status.lastEnd === null) status.fragmentedMp4 = true;
-      if (structure.complete) status.mp4StructureComplete = true;
-      else status.truncatedMp4 = true;
+      if (!structure.complete) status.truncatedMp4 = true;
     }
   }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with

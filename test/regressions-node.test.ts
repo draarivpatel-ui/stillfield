@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
 import { screenMany } from '../src/node/screen-many.ts';
-import { coverageReasons, screen } from '../src/node/screen.ts';
+import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
@@ -334,7 +334,6 @@ test('a fragmented MP4 cut mid fragment still gets the length check (its frame c
   assert.ok(rep.reasons.some((x: { message: string }) => /Decoding stopped early/.test(x.message)), JSON.stringify(rep.reasons));
 });
 
-
 test('a fragmented MP4 that ends inside a box is incomplete even when the shown video track is whole', () => {
   const input = join(OUT, 'frag-two-track-structure.mp4');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30',
@@ -365,18 +364,6 @@ test('a fragmented MP4 that ends inside a box is incomplete even when the shown 
   const rep = JSON.parse(r.stdout);
   assert.equal(rep.complete, false, codes(rep));
   assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box/.test(x.message)), JSON.stringify(rep.reasons));
-});
-
-test('a complete fragmented MP4 box structure lets the frame count answer an unknown final hold', () => {
-  const source = (status: object) => ({
-    fps: 30,
-    expected: { duration: 5, frames: 90, capped: false },
-    status: { frames: 90, lastT: 2.9667, lastEnd: null, exitCode: 0, errors: [], fragmentedMp4: true, ...status },
-  });
-  const complete = coverageReasons(source({ mp4StructureComplete: true }) as never, 90, 2.9667);
-  assert.ok(!complete.some((x) => x.code === 'incomplete'), JSON.stringify(complete));
-  const unproven = coverageReasons(source({}) as never, 90, 2.9667);
-  assert.ok(unproven.some((x) => x.code === 'incomplete'), 'without box structure the frame count is no proof');
 });
 
 test('--fix-out that names the input by another spelling or link is refused, input untouched', async () => {

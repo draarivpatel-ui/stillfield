@@ -189,9 +189,9 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
       const trunBuf = readPayload(fd, trunBox);
       const trun = trunBuf ? parseTrunMedia(trunBuf, defaultSize) : null;
       if (!trun || base === undefined || dataEnd === undefined) return null;
-      const start = trun.dataOffset !== undefined ? base + trun.dataOffset : dataEnd;
+      const start: number | undefined = trun.dataOffset !== undefined ? base + trun.dataOffset : dataEnd;
       if (!Number.isSafeInteger(start) || start < 0) return null;
-      const runEnd = start + trun.dataSize;
+      const runEnd: number = start + trun.dataSize;
       if (!Number.isSafeInteger(runEnd)) return null;
       if (trun.dataSize > 0) {
         namesMedia = true;

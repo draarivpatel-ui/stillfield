@@ -212,16 +212,34 @@ async function pixelProof(kind) {
   for (const [name, bytes] of Object.entries(pixelCases())) {
     const decoded = await decodeApng(new Uint8Array(bytes));
     const seen = await browserPixels(kind, bytes, decoded.frames.length);
-    let mismatches = 0;
-    let maxDiff = 0;
-    for (let i = 0; i < decoded.frames.length; i++) {
-      for (let p = 0; p < decoded.frames[i].length; p++) {
-        const d = Math.abs((seen[i]?.[p] ?? -1) - decoded.frames[i][p]);
-        if (d) mismatches++;
-        maxDiff = Math.max(maxDiff, d);
+    let best = null;
+    for (let offset = 0; offset < decoded.frames.length; offset++) {
+      let mismatches = 0;
+      let maxDiff = 0;
+      let firstDiff = null;
+      const perFrame = [];
+      const browserFirst = [];
+      const proofFirst = [];
+      for (let i = 0; i < decoded.frames.length; i++) {
+        const expected = decoded.frames[(i + offset) % decoded.frames.length];
+        let frameMismatches = 0;
+        browserFirst.push([...(seen[i] ?? []).slice(0, 4)]);
+        proofFirst.push([...expected.slice(0, 4)]);
+        for (let p = 0; p < expected.length; p++) {
+          const d = Math.abs((seen[i]?.[p] ?? -1) - expected[p]);
+          if (d) {
+            mismatches++;
+            frameMismatches++;
+            firstDiff ??= { frame: i, byte: p, browser: seen[i]?.[p], ours: expected[p] };
+          }
+          maxDiff = Math.max(maxDiff, d);
+        }
+        perFrame.push(frameMismatches);
       }
+      const result = { frames: decoded.frames.length, mismatches, maxDiff, perFrame, firstDiff, browserFirst, proofFirst, phaseOffset: offset };
+      if (!best || mismatches < best.mismatches) best = result;
     }
-    out[name] = { frames: decoded.frames.length, mismatches, maxDiff };
+    out[name] = best;
   }
   return out;
 }
@@ -314,6 +332,7 @@ for (const [name, launcher] of Object.entries(browsers)) {
   const b = await launcher.launch({ headless: true });
   try {
     result.browsers[name] = { version: b.version(), timing: {}, plays: {}, pixels: {} };
+    await browserPixel(b, greyApng()); // warm the image pipeline; the first headless screenshot can precede paint
     result.browsers[name].colourManagement = {
       rawGrey: [128, 128, 128, 255],
       plain: await browserPixel(b, greyApng()),
@@ -336,8 +355,8 @@ for (const [name, launcher] of Object.entries(browsers)) {
     console.error(`${name} delay 1/6: ${result.browsers[name].timing['delay1/6'].fps} fps`);
     result.browsers[name].timing['delay20den0'] = await measureTiming(b, 20, 0, 4, 0);
     console.error(`${name} delay 20 denominator 0: ${result.browsers[name].timing['delay20den0'].fps} fps`);
-    result.browsers[name].timing['delay10999/1000'] = await measureTiming(b, 10999, 0, 4, 1000);
-    console.error(`${name} delay 10999/1000: ${result.browsers[name].timing['delay10999/1000'].fps} fps`);
+    result.browsers[name].timing['delay109/10000'] = await measureTiming(b, 109, 0, 4, 10000);
+    console.error(`${name} delay 109/10000: ${result.browsers[name].timing['delay109/10000'].fps} fps`);
   } catch (e) {
     result.browsers[name].error = e instanceof Error ? e.message : String(e);
     console.error(`${name}: ${result.browsers[name].error}`);

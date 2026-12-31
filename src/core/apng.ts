@@ -363,18 +363,6 @@ function rasterise(
   return out;
 }
 
-function concat(parts: Uint8Array[]): Uint8Array {
-  let length = 0;
-  for (const part of parts) length += part.length;
-  const out = new Uint8Array(length);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
-}
-
 interface InflateResult {
   data: Uint8Array;
   length: number;
@@ -383,11 +371,14 @@ interface InflateResult {
 }
 
 /** Inflates zlib data while never keeping more than maxBytes of output. Extra output means the datastream is invalid. */
-async function inflateLimited(data: Uint8Array, maxBytes: number): Promise<InflateResult> {
+async function inflateLimited(parts: Uint8Array[], maxBytes: number): Promise<InflateResult> {
   if (typeof DecompressionStream === 'undefined') throw new Error('this JavaScript runtime has no DecompressionStream for PNG data');
   const stream = new DecompressionStream('deflate');
   const writer = stream.writable.getWriter();
-  const writing = writer.write(data as unknown as BufferSource).then(() => writer.close()).catch(() => undefined);
+  const writing = (async () => {
+    for (const part of parts) await writer.write(part as unknown as BufferSource);
+    await writer.close();
+  })().catch(() => undefined);
   const reader = stream.readable.getReader();
   const out = new Uint8Array(maxBytes);
   let length = 0;
@@ -620,11 +611,10 @@ export class ApngDecoder {
   }
 
   private async decodeFrame(frame: EncodedFrame): Promise<Uint8Array | null> {
-    const compressed = concat(frame.parts);
     const max = inflatedSize(frame.ctl.width, frame.ctl.height, this.ihdr.bitDepth, this.ihdr.colorType, this.ihdr.interlace);
     let inflated: InflateResult;
     try {
-      inflated = await inflateLimited(compressed, max);
+      inflated = await inflateLimited(frame.parts, max);
     } catch {
       return null;
     }

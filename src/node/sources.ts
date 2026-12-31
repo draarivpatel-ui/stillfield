@@ -395,7 +395,7 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
-function readPng(file: string, bytes?: Uint8Array): PNG {
+function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
   const buf = bytes ?? readFileSync(file);
   if (isApng(buf)) {
@@ -410,7 +410,7 @@ export function pngFiles(path: string): string[] {
   return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
 }
 
-function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec, firstBytes?: Uint8Array): Source {
+function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec, firstBytes?: Buffer): Source {
   const files = statSync(path).isDirectory()
     ? pngFiles(path).sort(naturalSort)
     : [path];

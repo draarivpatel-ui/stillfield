@@ -82,9 +82,15 @@ const formats = [
   ['basi6a08', 6, 8], ['basi6a16', 6, 16],
 ];
 
+const transparencyFormats = [
+  ['tbbn0g04', 0, 4], ['tbwn0g16', 0, 16],
+  ['tbrn2c08', 2, 8], ['tbgn2c16', 2, 16],
+  ['tm3n3p02', 3, 2],
+];
+
 function downloadSuite() {
   const files = new Map();
-  for (const [name] of formats) {
+  for (const [name] of [...formats, ...transparencyFormats]) {
     const file = join(WORK, `${name}.png`);
     if (!existsSync(file)) {
       execFileSync('curl', ['-fsSL', '--max-time', '20', `http://www.schaik.com/pngsuite/${name}.png`, '-o', file]);
@@ -139,6 +145,15 @@ for (const [name, colorType, bitDepth] of formats) {
   const h = ihdrOf(png);
   if (h.interlace !== 1 || h.colorType !== colorType || h.bitDepth !== bitDepth) throw new Error(`${name} is not the expected interlaced format`);
   addFixture(`pngsuite-${name}`, png, 'PngSuite basi file');
+}
+
+// PngSuite transparency files are external judges for tRNS in greyscale, RGB and indexed PNGs.
+for (const [name, colorType, bitDepth] of transparencyFormats) {
+  const png = suite.get(name);
+  const h = ihdrOf(png);
+  if (h.colorType !== colorType || h.bitDepth !== bitDepth) throw new Error(`${name} is not the expected transparency format`);
+  if (!parseChunks(png).some((c) => c.type === 'tRNS')) throw new Error(`${name} has no tRNS chunk`);
+  addFixture(`pngsuite-${name}`, png, 'PngSuite transparency file');
 }
 
 // ImageMagick crops cover every size from 1 x 1 through 9 x 9. Formats rotate through the full legal list.

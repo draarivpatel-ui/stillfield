@@ -247,26 +247,34 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     if (!timescale || !stts) return null;
     const n = u32(moov, stts.start + 4);
     const entries: { count: number; delta: number }[] = [];
-    let frames = 0;
+    let sampleCount = 0;
     for (let i = 0; i < n && stts.start + 8 + i * 8 + 8 <= stts.end; i++) {
       const count = u32(moov, stts.start + 8 + i * 8);
       const delta = u32(moov, stts.start + 12 + i * 8);
-      if (count) entries.push({ count, delta });
-      if (delta) frames += count;
+      if (count) {
+        entries.push({ count, delta });
+        sampleCount += count;
+      }
     }
-    if (!frames) return null; // fragmented MP4: the sample table lives in the fragments
+    if (!sampleCount) return null; // fragmented MP4: the sample table lives in the fragments
+    // Only the final sample may have an indeterminate zero duration. Anything after one has no knowable start.
+    let sampleIndex = 0;
+    for (const { count, delta } of entries) {
+      if (!delta && (count !== 1 || sampleIndex !== sampleCount - 1)) return null;
+      sampleIndex += count;
+    }
     const ctts = child(moov, stbl!, 'ctts');
     const times = presentationTimes(moov, ctts, entries, collect);
     const shown = ctts ? times && presentationDurations(times) : entries.filter((e) => e.delta);
-    if (!shown?.length) return null;
+    if (!shown) return null;
     // The durations must cover every picture in the file, or some frames have no known time.
     const stsz = child(moov, stbl!, 'stsz') ?? child(moov, stbl!, 'stz2');
     const listed = times && stsz && u32(moov, stsz.start + 8) === times.pts.length;
     const mvhd = child(moov, top, 'mvhd');
-    const { typical, fastest } = pace(shown, timescale);
-    const fps = timescale / typical;
+    const timing = shown.length ? pace(shown, timescale) : null;
+    const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: Math.max(fps, timescale / fastest), ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
   }
   return null;
 }
@@ -474,7 +482,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
         for (let i = 0; i < n && stts.start + 8 + i * 8 + 8 <= stts.end; i++) {
           const count = u32(moov, stts.start + 8 + i * 8);
           const delta = u32(moov, stts.start + 12 + i * 8);
-          if (!count || !delta) continue;
+          if (!count) continue;
           // A damaged count must not freeze the page: refuse before expanding the run.
           if (samples.length + count > MAX_SAMPLES) return null;
           for (let j = 0; j < count; j++) {
@@ -485,6 +493,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
               cttsPos += 8;
             }
             samples.push({ dts, duration: delta, cto: cttsOffset, known: timeKnown });
+            if (!delta) timeKnown = false;
             dts += delta;
             cttsLeft--;
           }

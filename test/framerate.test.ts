@@ -323,6 +323,29 @@ test('unusual display offsets do not hide the rate', () => {
   assert.equal(read(Array(61).fill(0), [20, 0, ...Array(59).fill(20)])?.maxFps, 50);
 });
 
+test('MP4 zero final sample durations keep the frame starts that are known', () => {
+  // One frame has no frame rate, but its start is still exact. fps 0 and maxFps Infinity say that
+  // the file gives times without a rate.
+  const one = mp4Rate(movie([0]))!;
+  assert.ok(one, 'one zero-duration frame should still give its start');
+  assert.equal(one.fps, 0);
+  assert.equal(one.maxFps, Infinity);
+  assert.deepEqual(round(one.frames?.at), [0]);
+  assert.equal(one.frames?.end, 0);
+
+  // A positive first frame gives the rate; the zero final hold does not discard its successor.
+  const two = mp4Rate(movie([40, 0]))!;
+  assert.ok(two, 'a zero final duration should not discard known frame starts');
+  assert.equal(two.fps, 25);
+  assert.equal(two.maxFps, 25);
+  assert.deepEqual(round(two.frames?.at), [0, 0.04]);
+  assert.equal(two.frames?.end, 0.04);
+
+  // A zero duration before another sample makes that later start unknowable.
+  assert.equal(mp4Rate(movie([0, 40])), null);
+  assert.equal(mp4Rate(movie([40, 0, 0])), null);
+});
+
 test('a double speed movie edit cannot use the unedited sampling rate', async () => {
   for (const ext of ['mp4', 'mov']) {
     const file = make('rate-edit.' + ext, '40', ['-c:v', 'libx264', '-bf', '0', '-use_editlist', '1']);
@@ -745,6 +768,13 @@ test('fragmented MP4: zero final sample durations keep the frame starts that are
     ),
   );
   assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [unknown] })])), null);
+
+  // The same rule applies to initial samples in moov. A final zero there keeps its own start, and the
+  // next fragment's tfdt makes the rest exact; a zero before another untimed sample is refused.
+  const initial = await detectFrameRate(new Blob([fragFile({ trexDur: 0, initialDurations: [40, 0], moofs: [zeroMoof(80)] })]));
+  assert.ok(initial, 'a zero final initial sample should not discard known frame starts');
+  assert.deepEqual(round(initial!.frames?.at), [0, 0.04, 0.08]);
+  assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 0, initialDurations: [0, 40], moofs: [zeroMoof(80)] })])), null);
 });
 
 test('fragmented MP4: trun per-sample durations override the defaults', async () => {

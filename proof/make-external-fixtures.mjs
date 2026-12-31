@@ -240,6 +240,7 @@ for (let filter = 0; filter <= 4; filter++) {
   }
   if (!png) throw new Error(`no external writer produced PNG row filter ${filter}: ${errors.join('; ')}`);
   addFixture(`${writer}-filter${filter}-13x11`, png, `${writer} PNG row filter ${filter}`);
+}
 
 async function renderWith(launcher, batch) {
   const browser = await launcher.launch({ headless: true });

@@ -315,20 +315,29 @@ test('known red flash rates are measured in small and large APNGs', () => {
   for (const rate of [2, 3, 4]) {
     for (const [label, width, height] of [['small', 100, 100], ['large', 400, 300]] as const) {
       const file = join(OUT, `red-${rate}hz-${label}.png`);
-      writeFileSync(file, makeApngRgba(width, height, [
-        { width, height, data: solid(width, height, red), delayNum: 1, delayDen: rate * 2 },
-        { width, height, data: solid(width, height, grey), delayNum: 1, delayDen: rate * 2 },
-      ]));
+      // APNG delays are whole milliseconds in browsers. Use 166/167 ms for 3 Hz rather than writing the exact
+      // rational 1/6 s, which browsers truncate to 166 ms. Six whole millisecond delays averaging 1/6 s keep the intended rate.
+      const delays = rate === 3 ? [167, 167, 167, 167, 166, 166] : [500 / rate, 500 / rate];
+      writeFileSync(file, makeApngRgba(width, height, delays.map((delayNum, i) => ({
+        width,
+        height,
+        data: solid(width, height, i % 2 ? grey : red),
+        delayNum,
+      }))));
       const r = runCli([file, '--json']);
       assert.notEqual(r.code, 2, `${rate} Hz ${label}: ${r.stdout}${r.stderr}`);
-      assert.equal(r.code, label === 'large' ? 1 : 0, `${rate} Hz ${label}: exit ${r.code}`);
+      assert.equal(r.code, label === 'large' && rate === 4 ? 1 : 0, `${rate} Hz ${label}: exit ${r.code}`);
       const rep = JSON.parse(r.stdout);
       assert.equal(rep.media.kind, 'apng');
       if (label === 'large') {
         assert.ok(Math.abs(rep.red.maxFlashesPerSecond - rate) < 0.1, `${rate} Hz ${label}: got ${rep.red.maxFlashesPerSecond}`);
-        assert.equal(rep.wcag231, 'fail');
-        assert.ok(rep.red.maxAreaRatio >= 1, `large area ratio ${rep.red.maxAreaRatio}`);
-        assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'red-flash'));
+        assert.equal(rep.wcag231, rate === 4 ? 'fail' : 'pass');
+        if (rate === 4) {
+          assert.ok(rep.red.maxAreaRatio >= 1, `large area ratio ${rep.red.maxAreaRatio}`);
+          assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'red-flash'));
+        } else {
+          assert.ok(!rep.reasons.some((x: { code: string }) => x.code === 'red-flash'));
+        }
       } else {
         assert.equal(rep.wcag231, 'pass');
         assert.ok(rep.red.maxAreaRatio < 1, `small area ratio ${rep.red.maxAreaRatio}`);

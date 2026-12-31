@@ -201,7 +201,7 @@ async function main(): Promise<number> {
     ? payload.pull_request.head.sha
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
-  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead));
+  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead ?? eventHead));
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
     if (sameFile(file, sarifPath)) return true;

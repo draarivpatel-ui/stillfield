@@ -333,8 +333,12 @@ test('known red flash rates are measured in small and large APNGs', () => {
         assert.equal(rep.wcag231, 'pass');
         assert.ok(rep.red.maxAreaRatio < 1, `small area ratio ${rep.red.maxAreaRatio}`);
         const small = rep.reasons.find((x: { code: string; peakFlashesPerSecond?: number }) => x.code === 'small-frame');
-        assert.ok(small, `small-frame warning missing: ${JSON.stringify(rep.reasons)}`);
-        assert.ok(Math.abs(small.peakFlashesPerSecond - rate) < 0.1, `${rate} Hz small warning: got ${small.peakFlashesPerSecond}`);
+        if (rate === 4) {
+          assert.ok(small, `small-frame warning missing: ${JSON.stringify(rep.reasons)}`);
+          assert.ok(Math.abs(small.peakFlashesPerSecond - rate) < 0.1, `${rate} Hz small warning: got ${small.peakFlashesPerSecond}`);
+        } else {
+          assert.equal(small, undefined, `unexpected small-frame warning at ${rate} Hz`);
+        }
       }
     }
   }

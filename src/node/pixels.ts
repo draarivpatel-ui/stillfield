@@ -69,8 +69,10 @@ export interface Shown {
 export function srgbConverter(transfer: string, primaries: string): ((data: Uint16Array, channels: 3 | 4) => Shown) | null {
   const hlg = transfer === 'arib-std-b67';
   const pq = transfer === 'smpte2084';
-  const m = hlg || pq || primaries === 'bt2020' ? TO_SRGB.bt2020 : primaries === 'smpte432' ? TO_SRGB.p3 : null;
-  if (!m) return null;
+  const p3 = primaries === 'smpte432';
+  if (!hlg && !pq && !p3 && primaries !== 'bt2020') return null;
+  const m = p3 ? TO_SRGB.p3 : TO_SRGB.bt2020; // HDR that names no primaries is BT.2020 (BT.2100)
+  const [wr, wg, wb] = p3 ? [0.229, 0.6917, 0.0793] : [0.2627, 0.678, 0.0593];
   const linear = new Float32Array(4096);
   for (let i = 0; i < 4096; i++) {
     const v = i / 4095;
@@ -84,7 +86,7 @@ export function srgbConverter(transfer: string, primaries: string): ((data: Uint
       let r = linear[data[p] >> 4];
       let g = linear[data[p + 1] >> 4];
       let b = linear[data[p + 2] >> 4];
-      let y = steps ? 0.2627 * r + 0.678 * g + 0.0593 * b : 0;
+      let y = steps ? wr * r + wg * g + wb * b : 0;
       if (hlg) {
         const k = (HLG_PEAK_NITS / HDR_WHITE_NITS) * Math.pow(y, HLG_GAMMA - 1);
         r *= k;

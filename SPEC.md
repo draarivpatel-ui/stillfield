@@ -334,7 +334,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   checking, asks for the other frames as they come, and a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
   counts only the frames it never asked for. There, and for a trimmed file, it otherwise goes by the frame rate, as it does when it samples at an even rate of up to
   60 fps because the times are missing, damaged or too many, or because the browser does not say how it places a file that
-  starts late or is trimmed: it warns when the
+  starts late or is trimmed. When an MP4 or MOV holds more than 1,000,000 samples, the frame list is never expanded
+  and the page warns that it was sampled, even when the typical rate is within the sampling rate; the sample table is
+  too long to prove that every frame was covered. It warns when the
   fastest rate is higher than the typical one, than 60 fps, or than a rate chosen by hand, or when the file gives times but no rate. The typical rate is the median in MP4 and MOV and
   DefaultDuration in WebM and Matroska. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
   within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so

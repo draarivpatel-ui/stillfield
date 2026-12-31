@@ -909,6 +909,28 @@ test('a black start does not hide that the decoder reads the colours in another 
   assert.equal(r.verdict, 'Fail', r.reasons);
 });
 
+test('an MP4 with over a million samples warns that it was sampled', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-many-samples-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'many.mp4'), 30, 'N*40', 1000, h264(1000));
+  const bytes = readFileSync(file);
+  const stts = bytes.indexOf(Buffer.from('stts'));
+  assert.ok(stts > 0, 'no stts box');
+  assert.ok(bytes.includes(Buffer.from('ctts')), 'no ctts box');
+  const entries = bytes.readUInt32BE(stts + 8);
+  let samples = 0;
+  for (let i = 0; i < entries; i++) samples += bytes.readUInt32BE(stts + 12 + i * 8);
+  assert.equal(samples, 30);
+  bytes.writeUInt32BE(1_000_001, stts + 12);
+  writeFileSync(file, bytes);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.equal(rate?.frames, null);
+  assert.equal(rate?.tooManySamples, true);
+  const r = await read(file);
+  assert.match(r.reasons, /1,000,000 video samples/);
+  assert.match(r.reasons, /sampled at .* fps by seeking/);
+});
+
 test('a video whose colours change in the middle, or are HDR, is left to the video element', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-joined-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

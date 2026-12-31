@@ -201,7 +201,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 - Fast motion of high contrast detail (fast scrolling text, a pan across stripes) changes each cell's luminance and
   can be counted as flashing. Analysers that use region mean luminance count less of it.
 - Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
-  as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. Viewing distance, display
+  as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. The web page does not make
+  that check and says so in its report. Viewing distance, display
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.

@@ -102,7 +102,7 @@ test('a failing MP4 dropped on the page fails, and nothing is played', async () 
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);
   assert.equal(r.verdict, 'Fail');
-  assert.match(r.reasons, /The result does not change\./);
+  assert.match(r.reasons, /This does not change the result\./);
   assert.ok(r.rows >= 1);
   assert.equal(r.played, false);
 });

@@ -60,7 +60,7 @@ test('text output, quiet output and exit codes', async () => {
   const t = runCli([file, '--no-color']);
   assert.equal(t.code, 1);
   assert.match(t.stdout, /FAIL/);
-  assert.match(t.stdout, /The result does not change\./);
+  assert.match(t.stdout, /This does not change the result\./);
   assert.match(t.stdout, /not medical advice/);
   assert.doesNotMatch(t.stdout, /—|–/);
   const q = runCli([file, '-q']);

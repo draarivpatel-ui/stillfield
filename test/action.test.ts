@@ -31,7 +31,7 @@ test('explicit paths: fails the job on a failing clip and writes SARIF, summary 
   const r = runAction(dir, { INPUT_PATHS: `${fail}\n${pass}`, INPUT_SARIF: join(dir, 'out.sarif') });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /::error file=.*fail-full-4hz\.mp4,title=stillfield general-flash::/);
-  assert.match(r.stdout, /The result does not change\./);
+  assert.match(r.stdout, /This does not change the result\./);
   assert.match(r.summary, /\| FAIL \|/);
   assert.match(r.summary, /\| PASS \|/);
   assert.match(r.summary, /not a certification/);

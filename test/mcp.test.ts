@@ -29,7 +29,7 @@ test('screen_media over MCP stdio with the SDK client', async () => {
     assert.equal(s1.fieldMean, 'field');
     assert.equal(s1.timeline, undefined);
     assert.match((r1.content as { text: string }[])[0].text, /FAIL/);
-    assert.match((r1.content as { text: string }[])[0].text, /The result does not change\./);
+    assert.match((r1.content as { text: string }[])[0].text, /This does not change the result\./);
     const r2 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: pass, area: 'frame' } });
     assert.equal((r2.structuredContent as { verdict: string }).verdict, 'pass');
     const spatial = await writeSpatialClip('.mp4');

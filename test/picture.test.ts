@@ -45,9 +45,9 @@ const pq = (nits: number) => {
   const y = Math.pow(nits / 10000, 0.1593017578125);
   return Math.pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
 };
-/** BT.2020 light in cd/m2 to HLG on a 1000 cd/m2 display (BT.2100). */
-const hlg = (c: Triple): Triple => {
-  const scene = Math.pow((0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2]) / 1000, 1 / 1.2);
+/** Light in cd/m2 to HLG on a 1000 cd/m2 display (BT.2100). The weights are those of BT.2020 unless given. */
+const hlg = (c: Triple, [wr, wg, wb]: Triple = [0.2627, 0.678, 0.0593]): Triple => {
+  const scene = Math.pow((wr * c[0] + wg * c[1] + wb * c[2]) / 1000, 1 / 1.2);
   return c.map((v) => {
     const e = v / 1000 / Math.pow(scene, 0.2);
     return e <= 1 / 12 ? Math.sqrt(3 * e) : 0.17883277 * Math.log(12 * e - 0.28466892) + 0.55991073;
@@ -72,6 +72,7 @@ test('HDR signals become the sRGB colour they stand for', () => {
   near(at('smpte2084', 'bt2020', [0, 0, 0]), [0, 0, 0]);
   near(at('iec61966-2-1', 'smpte432', [0.9175, 0.2003, 0.1386]), [255, 0, 0]); // sRGB red written in Display P3
   near(at('smpte2084', 'smpte432', P3_PINK.map(pq) as Triple), [225, 59, 125]);
+  near(at('arib-std-b67', 'smpte432', hlg(P3_PINK, [0.229, 0.6917, 0.0793])), [225, 59, 125]);
   assert.equal(srgbConverter('bt709', 'bt709'), null);
   assert.equal(srgbConverter('', ''), null);
 });

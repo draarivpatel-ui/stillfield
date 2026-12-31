@@ -254,7 +254,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   - PQ and HLG video, and video with BT.2020 or Display P3 primaries, is decoded to 16 bits and converted to sRGB:
     the BT.2100 transfer function (HLG on a 1,000 cd/m2 display), 203 cd/m2 as relative luminance 1.0, the sRGB
     primaries, then clipped. HDR video that is not labelled Display P3 is read as BT.2020. Read as if it were sRGB, the red
-    (255, 0, 0) of an HDR video has a saturation ratio of 0.66 and would not count as saturated.
+    (255, 0, 0) of a BT.2020 HDR video has a saturation ratio of 0.66 and would not count as saturated.
   - Other video is treated as sRGB. When the file names no colour matrix, BT.709 is used when the smaller side has at least 720 pixels and BT.601
     below, as Chrome does.
   - Transparent pixels are composited over `--background` (default white). The alpha layer of VP8 and VP9 needs an

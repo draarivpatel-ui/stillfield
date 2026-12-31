@@ -37,7 +37,7 @@ after(async () => {
   server?.close();
 });
 
-export async function dropFile(file: string, fps?: string, init?: string, timeout = 90000): Promise<{ verdict: string; rows: number; errors: string[]; played: boolean; reasons: string }> {
+export async function dropFile(file: string, fps?: string, init?: string, timeout = 90000): Promise<{ verdict: string; rows: number; errors: string[]; played: boolean; reasons: string; mediaLine: string }> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   if (init) await page.addInitScript(init);
   const errors: string[] = [];
@@ -62,6 +62,7 @@ export async function dropFile(file: string, fps?: string, init?: string, timeou
   const err = await page.locator('#error:not([hidden])').count();
   if (err) errors.push((await page.textContent('#error-text')) ?? 'error');
   const reasons = (await page.textContent('#reasons')) ?? '';
+  const mediaLine = (await page.textContent('#media-line')) ?? '';
   await page.close();
-  return { verdict, rows, errors, played, reasons };
+  return { verdict, rows, errors, played, reasons, mediaLine };
 }

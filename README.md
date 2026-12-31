@@ -132,7 +132,8 @@ videos.
 
 Use it at [aariv.xyz/stillfield](https://aariv.xyz/stillfield/), or run `npm run build:web` and serve `web/` from any
 static host. Drop a video, GIF or animated PNG, or paste a media URL. The browser decodes it locally and screens it in a Web
-Worker. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
+Worker. Animated PNG decoding needs the browser's DecompressionStream; a browser without it is told to use the command
+line. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
 the command line.
 
 ### Library

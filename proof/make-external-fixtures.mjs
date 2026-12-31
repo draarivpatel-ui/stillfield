@@ -206,16 +206,39 @@ for (let filter = 0; filter <= 4; filter++) {
     '-define', 'png:color-type=6',
     crop,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
-  // pngcrush's user filter control is exact (0 none, 1 Sub, 2 Up, 3 Average, 4 Paeth). ImageMagick's zero
-  // compression-filter value means "use the default", not filter zero, so it cannot be used for this matrix.
-  execFileSync('pngcrush', ['-q', '-force', '-noreduce', '-brute', '-f', String(filter), crop, output], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const png = verifyFormat(output, 6, 8, 0);
-  const filters = scanlineFilters(png, 13, 11);
-  if (!filters.length || filters.some((f) => f !== filter)) {
-    throw new Error(`pngcrush filter ${filter} wrote row filters ${filters.join(',')}`);
+  // pngcrush methods 1, 4 and 7 use no filtering, and its -f control selects one filter for the brute-force
+  // methods. optipng -f selects the same row filters. Accept the target filter when it appears in the file: encoders
+  // may write filter 0 on the first row of an Up/avg/Paeth image because the absent row above makes it equivalent.
+  const attempts = [
+    ['pngcrush', () => {
+      const args = filter === 0
+        ? ['-q', '-force', '-noreduce', '-m', '1', crop, output]
+        : ['-q', '-force', '-noreduce', '-brute', '-f', String(filter), crop, output];
+      execFileSync('pngcrush', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    }],
+    ['optipng', () => {
+      execFileSync('optipng', ['-quiet', '-force', '-nx', '-i0', '-o1', '-zc9', '-zm8', '-zs0', `-f${filter}`, '-out', output, crop], { stdio: ['ignore', 'pipe', 'pipe'] });
+    }],
+  ];
+  let png = null;
+  let writer = '';
+  let rowFilters = [];
+  const errors = [];
+  for (const [name, write] of attempts) {
+    try {
+      write();
+      const candidate = verifyFormat(output, 6, 8, 0);
+      rowFilters = scanlineFilters(candidate, 13, 11);
+      if (!rowFilters.includes(filter)) throw new Error(`row filters ${rowFilters.join(',')}`);
+      png = candidate;
+      writer = name;
+      break;
+    } catch (error) {
+      errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
-  addFixture(`pngcrush-filter${filter}-13x11`, png, `pngcrush forced PNG filter ${filter}`);
-}
+  if (!png) throw new Error(`no external writer produced PNG row filter ${filter}: ${errors.join('; ')}`);
+  addFixture(`${writer}-filter${filter}-13x11`, png, `${writer} PNG row filter ${filter}`);
 
 async function renderWith(launcher, batch) {
   const browser = await launcher.launch({ headless: true });

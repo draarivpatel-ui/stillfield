@@ -297,15 +297,16 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   a finite animation is never played more times than its own count. Transparent APNGs get the same second screen
   over `#000000` as transparent GIFs.
   Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
-  number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is incomplete instead. A frame count that does not match the file,
-  a missing IEND or a broken frame stays incomplete instead: frames up to the declared count are screened, extra frames
-  are left unplayed as browsers do, a compressed frame that is corrupt, short or long is counted as damaged and shown as
-  transparent, and the warning never permits a plain pass. Node screening uses the
-  same fixed 256 MiB decoded frame memory budget as GIF (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for
-  larger animations. The web page materialises at most that much decoded APNG picture memory; past it the file is
-  incomplete with a plain message. The canvas is capped at 2^24 pixels in both places. A browser without
-  DecompressionStream cannot check an animated PNG on the page and is told to use the command line. Compressed input
-  bytes, frame metadata, analyzer times and timelines still grow with input length, as they do for GIF.
+  number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is
+  incomplete instead. A frame count that does not match the file, a missing IEND or a broken frame stays incomplete
+  instead: frames up to the declared count are screened, extra frames are left unplayed as browsers do, a compressed
+  frame that is corrupt, short or long is counted as damaged and its rectangle is shown as transparent, and the
+  warning never permits a plain pass. Node screening uses the same fixed 256 MiB decoded frame memory budget as GIF
+  (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for larger animations. The web page materialises at most
+  that much decoded APNG picture memory; past it the file is incomplete with a plain message. The canvas is capped
+  at 2^24 pixels in both places. A browser without DecompressionStream cannot check an animated PNG on the page and
+  is told to use the command line. Compressed input bytes, frame metadata, analyzer times and timelines still grow
+  with input length, as they do for GIF.
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
   over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
   exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly

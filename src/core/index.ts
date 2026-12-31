@@ -29,6 +29,8 @@ export {
 } from './color.ts';
 export { damagedGifMessage, decodeGif, loopGifFrames } from './gif.ts';
 export type { GifFrames } from './gif.ts';
+export { damagedApngMessage, decodeApng, loopApngFrames } from './apng.ts';
+export type { ApngFrames } from './apng.ts';
 export { ReducedFlashFilter } from './fix.ts';
 export type { FixOptions } from './fix.ts';
 export { generateClip, CLIPS } from './synth.ts';

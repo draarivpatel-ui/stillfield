@@ -175,7 +175,7 @@ function rate(channel: Report['general']): string {
 }
 
 async function main(): Promise<number> {
-  const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
+  const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif apng').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
   const area = (env('INPUT_AREA', 'wcag') || 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`area must be wcag, understanding or frame (got "${area}")`);

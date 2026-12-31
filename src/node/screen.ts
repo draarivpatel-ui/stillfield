@@ -31,7 +31,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   const white = await screenSingleWithTiming(input, opts);
   if (
     white.transparent &&
-    white.report.media.kind === 'gif' &&
+    (white.report.media.kind === 'gif' || white.report.media.kind === 'apng') &&
     opts.background === undefined &&
     white.report.wcag231 === 'pass'
   ) {
@@ -44,7 +44,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
         code: 'flash-on-dark-background',
         level: 'fail',
         message:
-          'This transparent GIF passes over white but fails over a dark background (#000000). ' +
+          `This transparent ${white.report.media.kind === 'apng' ? 'APNG' : 'GIF'} passes over white but fails over a dark background (#000000). ` +
           'If it is only ever shown on white, screen it on the command line with --background ffffff.',
         ...(failReason && {
           start: failReason.start,
@@ -54,7 +54,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
         }),
       });
       dark.report.media.notes.push(
-        'Over white the GIF passed. This report is about the second screen, over #000000.',
+        `Over white the ${white.report.media.kind === 'apng' ? 'APNG' : 'GIF'} passed. This report is about the second screen, over #000000.`,
       );
       return { report: dark.report, variableTiming: dark.variableTiming };
     }
@@ -371,7 +371,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'red-near-area': { name: 'RedFlashNearArea', text: 'Fast red flashing over 80% to 100% of the area limit.' },
   'general-spatial-flash': { name: 'GeneralSpatialFlash', text: 'General flashes change place inside one field; WCAG does not say whether these count together.' },
   'red-spatial-flash': { name: 'RedSpatialFlash', text: 'Red flashes change place inside one field; WCAG does not say whether these count together.' },
-  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: 'A transparent GIF passes over white but fails over a dark background (#000000).' },
+  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: 'A transparent animated image passes over white but fails over a dark background (#000000).' },
   'extended-flashing': { name: 'ExtendedFlashing', text: 'Two or more flashes a second sustained for 4 s within 5 s (not a WCAG rule).' },
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },

@@ -39,7 +39,7 @@ export interface AnalyzerOptions {
 
 export interface MediaInfo {
   source: string;
-  kind: 'video' | 'gif' | 'images' | 'url' | 'frames';
+  kind: 'video' | 'gif' | 'apng' | 'images' | 'url' | 'frames';
   width: number;
   height: number;
   fps: number;

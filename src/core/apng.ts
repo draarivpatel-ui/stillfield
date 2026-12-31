@@ -1,0 +1,789 @@
+// Animated PNG decoding with disposal and blending. The PNG and APNG structure is read here, so that damaged
+// data is noticed. Works in Node and the browser through DecompressionStream; no Node APIs are used.
+
+export interface ApngFrames {
+  width: number;
+  height: number;
+  /** Composited RGBA frames (straight alpha already flattened onto `background`). */
+  frames: Uint8Array[];
+  /** Display duration of each frame in seconds, after browser style clamping. */
+  delays: number[];
+  /** Number of times the animation plays: 0 means loop forever, n means n times in all. */
+  numPlays: number;
+  /** True when at least one delay of at most 0.01 s was raised to 0.1 s. */
+  delayClamped: boolean;
+  /** True when any shown pixel was transparent or partly transparent (and so took the background colour). */
+  transparent: boolean;
+  /** True when the chunk structure stops before IEND or the declared frames are not all present. */
+  truncated: boolean;
+  /** Frames whose picture data could not be read in full; the previous picture is left in place for them. */
+  damagedFrames: number;
+}
+
+/** What one decoding pass learns from the pictures themselves. */
+export interface ApngDecodeState {
+  transparent: boolean;
+  damagedFrames: number;
+}
+
+/** Pixels of the whole canvas above which a few bytes can ask for half a gigabyte of RGBA. Browsers refuse these too. */
+const MAX_CANVAS_PIXELS = 1 << 27;
+
+/**
+ * Decoded RGBA bytes of every picture in an APNG below which screening keeps the pictures instead of replaying the
+ * compressed data. The same fixed memory budget as GIF uses.
+ */
+export const APNG_FRAME_CACHE_BYTES = 256 * 1024 * 1024;
+
+/** Scratch and frame-sized buffers used while decoding one APNG pass. */
+export interface ApngDecodeWorkspace {
+  canvas: Uint8Array;
+  reused: Uint8Array | null;
+  saved: Uint8Array | null;
+}
+
+interface FrameControl {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  delayNum: number;
+  delayDen: number;
+  disposeOp: number;
+  blendOp: number;
+}
+
+interface EncodedFrame {
+  ctl: FrameControl;
+  parts: Uint8Array[];
+  dataKind: 'idat' | 'fdat' | null;
+}
+
+interface PngChunk {
+  type: string;
+  data: Uint8Array;
+  crcOk: boolean;
+}
+
+interface Ihdr {
+  width: number;
+  height: number;
+  bitDepth: number;
+  colorType: number;
+  interlace: number;
+}
+
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const u16 = (b: Uint8Array, p: number) => (b[p] << 8) | b[p + 1];
+const u32 = (b: Uint8Array, p: number) => ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0;
+
+const CRC_TABLE = new Uint32Array(256);
+for (let n = 0; n < 256; n++) {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  CRC_TABLE[n] = c >>> 0;
+}
+
+function crc32(b: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function ascii(b: Uint8Array, p: number): string {
+  return String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]);
+}
+
+/** Reads the whole PNG chunks. `truncated` means a declared chunk or its CRC reaches past the end of the bytes. */
+function readChunks(bytes: Uint8Array): { chunks: PngChunk[]; truncated: boolean; badCrc: boolean } {
+  const chunks: PngChunk[] = [];
+  let p = 8;
+  let truncated = false;
+  let badCrc = false;
+  while (p < bytes.length) {
+    if (p + 8 > bytes.length) {
+      truncated = true;
+      break;
+    }
+    const len = u32(bytes, p);
+    const type = ascii(bytes, p + 4);
+    if (len > 0x7fffffff || p + 12 + len > bytes.length) {
+      truncated = true;
+      break;
+    }
+    const data = bytes.subarray(p + 8, p + 8 + len);
+    const crcAt = p + 8 + len;
+    const expected = u32(bytes, crcAt);
+    let crcOk = true;
+    // The type bytes are part of the CRC. They are always there, so compare in two steps without allocating.
+    const head = bytes.subarray(p + 4, p + 8);
+    let c = 0xffffffff;
+    for (let i = 0; i < head.length; i++) c = CRC_TABLE[(c ^ head[i]) & 255] ^ (c >>> 8);
+    for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 255] ^ (c >>> 8);
+    crcOk = ((c ^ 0xffffffff) >>> 0) === expected;
+    badCrc ||= !crcOk;
+    chunks.push({ type, data, crcOk });
+    p += 12 + len;
+    if (type === 'IEND') break;
+  }
+  return { chunks, truncated, badCrc };
+}
+
+function parseControl(data: Uint8Array): FrameControl {
+  if (data.length !== 26) throw new Error('an APNG frame control chunk has the wrong length');
+  return {
+    width: u32(data, 4),
+    height: u32(data, 8),
+    x: u32(data, 12),
+    y: u32(data, 16),
+    delayNum: u16(data, 20),
+    delayDen: u16(data, 22),
+    disposeOp: data[24],
+    blendOp: data[25],
+  };
+}
+
+function validateIhdr(data: Uint8Array): Ihdr {
+  if (data.length !== 13) throw new Error('the PNG header has the wrong length');
+  const out = {
+    width: u32(data, 0),
+    height: u32(data, 4),
+    bitDepth: data[8],
+    colorType: data[9],
+    interlace: data[12],
+  };
+  if (!out.width || !out.height) throw new Error('the PNG has a zero width or height');
+  if (data[10] !== 0 || data[11] !== 0 || ![0, 1].includes(out.interlace)) throw new Error('the PNG uses an unknown compression, filter or interlace method');
+  const allowed: Record<number, number[]> = {
+    0: [1, 2, 4, 8, 16],
+    2: [8, 16],
+    3: [1, 2, 4, 8],
+    4: [8, 16],
+    6: [8, 16],
+  };
+  if (!allowed[out.colorType]?.includes(out.bitDepth)) throw new Error(`the PNG colour type ${out.colorType} cannot have bit depth ${out.bitDepth}`);
+  if (out.width * out.height > MAX_CANVAS_PIXELS) {
+    throw new Error(`the PNG canvas is ${out.width} x ${out.height}; that is too much memory for one picture`);
+  }
+  return out;
+}
+
+function samplesPerPixel(colorType: number): number {
+  return colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
+}
+
+function scanlineBytes(width: number, bitsPerPixel: number): number {
+  return Math.ceil((width * bitsPerPixel) / 8);
+}
+
+const ADAM7 = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 2, 4],
+  [0, 2, 1, 2],
+  [1, 0, 1, 2],
+  [0, 1, 1, 1],
+] as const;
+
+function passSize(width: number, height: number, pass: readonly [number, number, number, number] | number[]): [number, number] {
+  const [x0, y0, xs, ys] = pass;
+  const w = width > x0 ? Math.ceil((width - x0) / xs) : 0;
+  const h = height > y0 ? Math.ceil((height - y0) / ys) : 0;
+  return [w, h];
+}
+
+function inflatedSize(width: number, height: number, bitDepth: number, colorType: number, interlace: number): number {
+  const bits = width === 0 || height === 0 ? 0 : samplesPerPixel(colorType) * bitDepth;
+  const passes = interlace ? ADAM7 : [[0, 0, 1, 1]] as const;
+  let total = 0;
+  for (const pass of passes) {
+    const [pw, ph] = passSize(width, height, pass);
+    if (pw && ph) total += ph * (1 + scanlineBytes(pw, samplesPerPixel(colorType) * bitDepth));
+  }
+  return total + (bits === 0 ? 0 : 0);
+}
+
+function paeth(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/** Reverses one PNG filter row in place. False means an unknown filter type. */
+function unfilter(filter: number, row: Uint8Array, prev: Uint8Array | null, bpp: number): boolean {
+  if (filter === 0) return true;
+  if (filter > 4) return false;
+  for (let i = 0; i < row.length; i++) {
+    const left = i >= bpp ? row[i - bpp] : 0;
+    const up = prev ? prev[i] : 0;
+    const upLeft = prev && i >= bpp ? prev[i - bpp] : 0;
+    let add = 0;
+    if (filter === 1) add = left;
+    else if (filter === 2) add = up;
+    else if (filter === 3) add = Math.floor((left + up) / 2);
+    else add = paeth(left, up, upLeft);
+    row[i] = (row[i] + add) & 255;
+  }
+  return true;
+}
+
+function packedSample(row: Uint8Array, index: number, bitDepth: number): number {
+  const bit = index * bitDepth;
+  const byte = row[bit >> 3];
+  const shift = 8 - bitDepth - (bit & 7);
+  return (byte >> shift) & ((1 << bitDepth) - 1);
+}
+
+function sample(row: Uint8Array, index: number, bitDepth: number): number {
+  if (bitDepth < 8) return packedSample(row, index, bitDepth);
+  if (bitDepth === 8) return row[index];
+  return (row[index * 2] << 8) | row[index * 2 + 1];
+}
+
+function scaleSample(v: number, bitDepth: number): number {
+  if (bitDepth === 16) return v >> 8;
+  if (bitDepth === 8) return v;
+  return Math.round((v * 255) / ((1 << bitDepth) - 1));
+}
+
+interface PngColourState {
+  palette: Uint8Array | null;
+  paletteAlpha: Uint8Array | null;
+  transparentGray: number | null;
+  transparentRgb: [number, number, number] | null;
+}
+
+/** Converts one unfiltered row of one pass to RGBA at its final positions. */
+function convertRow(
+  row: Uint8Array,
+  out: Uint8Array,
+  width: number,
+  y: number,
+  x0: number,
+  xStep: number,
+  count: number,
+  bitDepth: number,
+  colorType: number,
+  colour: PngColourState,
+): void {
+  for (let i = 0; i < count; i++) {
+    const x = x0 + i * xStep;
+    const p = (y * width + x) * 4;
+    if (colorType === 0) {
+      const g0 = sample(row, i, bitDepth);
+      const g = scaleSample(g0, bitDepth);
+      out[p] = out[p + 1] = out[p + 2] = g;
+      out[p + 3] = colour.transparentGray === g0 ? 0 : 255;
+    } else if (colorType === 2) {
+      const r0 = sample(row, i * 3, bitDepth);
+      const g0 = sample(row, i * 3 + 1, bitDepth);
+      const b0 = sample(row, i * 3 + 2, bitDepth);
+      out[p] = scaleSample(r0, bitDepth);
+      out[p + 1] = scaleSample(g0, bitDepth);
+      out[p + 2] = scaleSample(b0, bitDepth);
+      const t = colour.transparentRgb;
+      out[p + 3] = t && t[0] === r0 && t[1] === g0 && t[2] === b0 ? 0 : 255;
+    } else if (colorType === 3) {
+      const index = sample(row, i, bitDepth);
+      const c = index * 3;
+      if (!colour.palette || c + 2 >= colour.palette.length) {
+        out[p] = out[p + 1] = out[p + 2] = 0;
+        out[p + 3] = 255;
+      } else {
+        out[p] = colour.palette[c];
+        out[p + 1] = colour.palette[c + 1];
+        out[p + 2] = colour.palette[c + 2];
+        out[p + 3] = colour.paletteAlpha && index < colour.paletteAlpha.length ? colour.paletteAlpha[index] : 255;
+      }
+    } else if (colorType === 4) {
+      const g = sample(row, i * 2, bitDepth);
+      const a = sample(row, i * 2 + 1, bitDepth);
+      out[p] = out[p + 1] = out[p + 2] = scaleSample(g, bitDepth);
+      out[p + 3] = scaleSample(a, bitDepth);
+    } else {
+      const r = sample(row, i * 4, bitDepth);
+      const g = sample(row, i * 4 + 1, bitDepth);
+      const b = sample(row, i * 4 + 2, bitDepth);
+      const a = sample(row, i * 4 + 3, bitDepth);
+      out[p] = scaleSample(r, bitDepth);
+      out[p + 1] = scaleSample(g, bitDepth);
+      out[p + 2] = scaleSample(b, bitDepth);
+      out[p + 3] = scaleSample(a, bitDepth);
+    }
+  }
+}
+
+/** Turns the inflated PNG datastream of one frame into straight alpha RGBA, or null when it ends early or is invalid. */
+function rasterise(
+  inflated: Uint8Array,
+  width: number,
+  height: number,
+  ihdr: Ihdr,
+  colour: PngColourState,
+): Uint8Array | null {
+  const out = new Uint8Array(width * height * 4);
+  const bitsPerPixel = samplesPerPixel(ihdr.colorType) * ihdr.bitDepth;
+  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
+  const passes = ihdr.interlace ? ADAM7 : [[0, 0, 1, 1]] as const;
+  let at = 0;
+  for (const pass of passes) {
+    const [pw, ph] = passSize(width, height, pass);
+    if (!pw || !ph) continue;
+    const rowBytes = scanlineBytes(pw, bitsPerPixel);
+    let prev: Uint8Array | null = null;
+    for (let py = 0; py < ph; py++) {
+      if (at + 1 + rowBytes > inflated.length) return null;
+      const filter = inflated[at++];
+      const row = inflated.slice(at, at + rowBytes);
+      at += rowBytes;
+      if (!unfilter(filter, row, prev, bpp)) return null;
+      convertRow(row, out, width, pass[1] + py * pass[3], pass[0], pass[2], pw, ihdr.bitDepth, ihdr.colorType, colour);
+      prev = row;
+    }
+  }
+  return out;
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  let length = 0;
+  for (const part of parts) length += part.length;
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+interface InflateResult {
+  data: Uint8Array;
+  length: number;
+  ended: boolean;
+  extra: boolean;
+}
+
+/** Inflates zlib data while never keeping more than maxBytes of output. Extra output means the datastream is invalid. */
+async function inflateLimited(data: Uint8Array, maxBytes: number): Promise<InflateResult> {
+  if (typeof DecompressionStream === 'undefined') throw new Error('this JavaScript runtime has no DecompressionStream for PNG data');
+  const stream = new DecompressionStream('deflate');
+  const writer = stream.writable.getWriter();
+  const writing = writer.write(data as unknown as BufferSource).then(() => writer.close()).catch(() => undefined);
+  const reader = stream.readable.getReader();
+  const out = new Uint8Array(maxBytes);
+  let length = 0;
+  let ended = false;
+  let extra = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        ended = true;
+        break;
+      }
+      const room = maxBytes - length;
+      const take = Math.min(room, value.length);
+      if (take) out.set(value.subarray(0, take), length);
+      length += take;
+      if (take < value.length) {
+        extra = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } finally {
+    await writing;
+  }
+  return { data: out, length, ended, extra };
+}
+
+/**
+ * Reads an APNG's structure once and decodes its pictures one at a time. `frames()` can be started again for another
+ * loop; each pass starts from an empty picture, just as the first decoded pass did. The decoder does not retain the
+ * composited RGBA pictures. It still holds the compressed bytes and frame metadata while they are replayed.
+ */
+export class ApngDecoder {
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly declaredFrameCount: number;
+  /** Bytes of all composited RGBA pictures together, before any cache decision. */
+  readonly decodedPictureBytes: number;
+  /** Display duration of each frame in seconds, after browser style clamping. */
+  readonly delays: number[];
+  /** Number of times the animation plays: 0 means loop forever, n means n times in all. */
+  readonly numPlays: number;
+  /** True when at least one delay of at most 0.01 s was raised to 0.1 s. */
+  readonly delayClamped: boolean;
+  /** True when the chunk structure stops before IEND or the declared frames are not all present. */
+  readonly truncated: boolean;
+  private readonly ihdr: Ihdr;
+  private readonly framesInFile: EncodedFrame[];
+  private readonly colour: PngColourState;
+  private readonly background: [number, number, number];
+  private readonly needsRestore: boolean;
+
+  constructor(
+    bytes: Uint8Array,
+    opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
+  ) {
+    this.background = opts.background ?? [255, 255, 255];
+    if (bytes.length < 8 || PNG_SIG.some((v, i) => bytes[i] !== v)) throw new Error('the file is not a PNG');
+    const parsed = readChunks(bytes);
+    if (!parsed.chunks.length || parsed.chunks[0].type !== 'IHDR') throw new Error('the PNG is cut short before its header');
+    if (parsed.badCrc) throw new Error('the PNG is damaged: a chunk CRC does not match its data');
+    this.ihdr = validateIhdr(parsed.chunks[0].data);
+    this.width = this.ihdr.width;
+    this.height = this.ihdr.height;
+
+    let palette: Uint8Array | null = null;
+    let trns: Uint8Array | null = null;
+    let animation: { frames: number; plays: number } | null = null;
+    let sawIdat = false;
+    let sawAnimationControl = false;
+    let current: EncodedFrame | null = null;
+    const frames: EncodedFrame[] = [];
+    let expectedSequence = 0;
+    let sawIend = false;
+    const finish = () => {
+      if (current) {
+        frames.push(current);
+        current = null;
+      }
+    };
+    for (const chunk of parsed.chunks.slice(1)) {
+      if (chunk.type === 'acTL') {
+        if (sawIdat || sawAnimationControl || animation || chunk.data.length !== 8) throw new Error('the APNG animation control chunk is missing or damaged');
+        animation = { frames: u32(chunk.data, 0), plays: u32(chunk.data, 4) };
+      } else if (chunk.type === 'fcTL') {
+        if (!animation) throw new Error('an APNG frame control chunk appears before the animation control chunk');
+        const sequence = u32(chunk.data, 0);
+        if (sequence !== expectedSequence) throw new Error('the APNG sequence numbers are damaged or out of order');
+        expectedSequence++;
+        finish();
+        const ctl = parseControl(chunk.data);
+        if (!ctl.width || !ctl.height || ctl.x + ctl.width > this.width || ctl.y + ctl.height > this.height) {
+          throw new Error('an APNG frame is empty or reaches outside the PNG canvas');
+        }
+        if (ctl.disposeOp > 2 || ctl.blendOp > 1) throw new Error('an APNG frame uses an unknown dispose or blend operation');
+        current = { ctl, parts: [], dataKind: null };
+        sawAnimationControl = true;
+      } else if (chunk.type === 'IDAT') {
+        sawIdat = true;
+        if (current && (!current.dataKind || current.dataKind === 'idat')) {
+          current.dataKind = 'idat';
+          current.parts.push(chunk.data);
+        }
+      } else if (chunk.type === 'fdAT') {
+        if (chunk.data.length < 4) throw new Error('an APNG frame data chunk is too short');
+        const sequence = u32(chunk.data, 0);
+        if (sequence !== expectedSequence) throw new Error('the APNG sequence numbers are damaged or out of order');
+        expectedSequence++;
+        if (!current) throw new Error('APNG frame data appears before its frame control chunk');
+        if (current.dataKind === 'idat') throw new Error('an APNG frame mixes IDAT and fdAT data');
+        current.dataKind = 'fdat';
+        current.parts.push(chunk.data.subarray(4));
+      } else if (chunk.type === 'PLTE') {
+        palette = chunk.data;
+      } else if (chunk.type === 'tRNS') {
+        trns = chunk.data;
+      } else if (chunk.type === 'IEND') {
+        sawIend = true;
+        finish();
+        break;
+      }
+    }
+    finish();
+    if (!animation) throw new Error('the PNG is not animated');
+    if (!animation.frames) throw new Error('the APNG declares no animation frames');
+    if (!frames.length) throw new Error(parsed.truncated ? 'the APNG is cut short before its first complete frame' : 'the APNG has no animation frame data');
+    for (const frame of frames) {
+      if (!frame.parts.length) throw new Error('an APNG frame has no picture data');
+    }
+    this.framesInFile = frames.slice(0, animation.frames);
+    this.frameCount = this.framesInFile.length;
+    this.declaredFrameCount = animation.frames;
+    this.numPlays = animation.plays;
+    this.truncated = parsed.truncated || !sawIend || this.frameCount !== animation.frames;
+    this.decodedPictureBytes = this.width * this.height * 4 * this.frameCount;
+    this.delays = [];
+    let delayClamped = false;
+    const clamp = opts.clampDelays ?? true;
+    for (const { ctl } of this.framesInFile) {
+      const den = ctl.delayDen || 100;
+      // Chromium, Firefox and WebKit first read whole milliseconds, then treat 0 through 10 ms as 100 ms.
+      let delay = Math.floor((ctl.delayNum * 1000) / den) / 1000;
+      if (delay <= 0.01 && (clamp || ctl.delayNum === 0)) {
+        if (clamp) delayClamped = true;
+        delay = 0.1;
+      }
+      this.delays.push(delay);
+    }
+    this.delayClamped = delayClamped;
+    this.needsRestore = this.framesInFile.some(({ ctl }) => ctl.disposeOp === 2);
+    const transparentGray = this.ihdr.colorType === 0 && trns && trns.length >= 2 ? u16(trns, 0) : null;
+    const transparentRgb = this.ihdr.colorType === 2 && trns && trns.length >= 6 ? [u16(trns, 0), u16(trns, 2), u16(trns, 4)] as [number, number, number] : null;
+    this.colour = {
+      palette,
+      paletteAlpha: this.ihdr.colorType === 3 ? trns : null,
+      transparentGray,
+      transparentRgb,
+    };
+    if (this.ihdr.colorType === 3 && !palette) throw new Error('the indexed PNG has no palette');
+  }
+
+  /** Allocates the buffers for one pass. A workspace may be reused only by passes that do not overlap. */
+  makeWorkspace(reuse: boolean): ApngDecodeWorkspace {
+    const bytes = this.width * this.height * 4;
+    return {
+      canvas: new Uint8Array(bytes),
+      reused: reuse ? new Uint8Array(bytes) : null,
+      saved: this.needsRestore ? new Uint8Array(bytes) : null,
+    };
+  }
+
+  private async decodeFrame(frame: EncodedFrame): Promise<Uint8Array | null> {
+    const compressed = concat(frame.parts);
+    const max = inflatedSize(frame.ctl.width, frame.ctl.height, this.ihdr.bitDepth, this.ihdr.colorType, this.ihdr.interlace);
+    let inflated: InflateResult;
+    try {
+      inflated = await inflateLimited(compressed, max);
+    } catch {
+      return null;
+    }
+    if (!inflated.ended || inflated.extra || inflated.length < max) return null;
+    return rasterise(inflated.data, frame.ctl.width, frame.ctl.height, this.ihdr, this.colour);
+  }
+
+  /** Straight alpha source-over compositing, rounded to the nearest 8 bit values. */
+  private blendOver(dst: Uint8Array, src: Uint8Array, frame: FrameControl): void {
+    for (let y = 0; y < frame.height; y++) {
+      const dy = frame.y + y;
+      for (let x = 0; x < frame.width; x++) {
+        const dx = frame.x + x;
+        const sp = (y * frame.width + x) * 4;
+        const dp = (dy * this.width + dx) * 4;
+        const sa = src[sp + 3];
+        if (sa === 0) continue;
+        if (sa === 255 || dst[dp + 3] === 0) {
+          dst[dp] = src[sp];
+          dst[dp + 1] = src[sp + 1];
+          dst[dp + 2] = src[sp + 2];
+          dst[dp + 3] = sa;
+          continue;
+        }
+        const da = dst[dp + 3];
+        const outA = sa + (da * (255 - sa)) / 255;
+        for (let c = 0; c < 3; c++) {
+          dst[dp + c] = Math.round((src[sp + c] * sa + dst[dp + c] * da * (255 - sa) / 255) / outA);
+        }
+        dst[dp + 3] = Math.round(outA);
+      }
+    }
+  }
+
+  /**
+   * Decodes one full pass through the pictures. The returned frames are flattened onto the background. They are
+   * independent copies unless `reuse` is true; then the same buffer is rewritten for the next picture and the caller
+   * must not keep it. `state` is restarted for this pass and filled in as the pictures are decoded.
+   */
+  async *frames(
+    state: ApngDecodeState = { transparent: false, damagedFrames: 0 },
+    opts: { reuse?: boolean; workspace?: ApngDecodeWorkspace } = {},
+  ): AsyncGenerator<Uint8Array, void, undefined> {
+    state.transparent = false;
+    state.damagedFrames = 0;
+    const [bg0, bg1, bg2] = this.background;
+    const width = this.width;
+    const height = this.height;
+    const canvas = opts.workspace?.canvas ?? new Uint8Array(width * height * 4);
+    canvas.fill(0);
+    const reused = opts.reuse ? (opts.workspace?.reused ?? new Uint8Array(width * height * 4)) : null;
+    const saved = this.needsRestore ? (opts.workspace?.saved ?? new Uint8Array(width * height * 4)) : null;
+    for (const frame of this.framesInFile) {
+      if (frame.ctl.disposeOp === 2) saved!.set(canvas);
+      const picture = await this.decodeFrame(frame);
+      if (!picture) {
+        state.damagedFrames++;
+      } else if (frame.ctl.blendOp === 1) {
+        this.blendOver(canvas, picture, frame.ctl);
+      } else {
+        for (let y = 0; y < frame.ctl.height; y++) {
+          const src = y * frame.ctl.width * 4;
+          const dst = ((frame.ctl.y + y) * width + frame.ctl.x) * 4;
+          canvas.set(picture.subarray(src, src + frame.ctl.width * 4), dst);
+        }
+      }
+      const out = reused ?? new Uint8Array(width * height * 4);
+      for (let p = 0; p < canvas.length; p += 4) {
+        const a = canvas[p + 3];
+        if (a !== 255) state.transparent = true;
+        out[p] = Math.round((canvas[p] * a + bg0 * (255 - a)) / 255);
+        out[p + 1] = Math.round((canvas[p + 1] * a + bg1 * (255 - a)) / 255);
+        out[p + 2] = Math.round((canvas[p + 2] * a + bg2 * (255 - a)) / 255);
+        out[p + 3] = 255;
+      }
+      yield out;
+      if (frame.ctl.disposeOp === 1) {
+        for (let y = frame.ctl.y; y < frame.ctl.y + frame.ctl.height; y++) {
+          for (let x = frame.ctl.x; x < frame.ctl.x + frame.ctl.width; x++) {
+            const p = (y * width + x) * 4;
+            canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
+          }
+        }
+      } else if (frame.ctl.disposeOp === 2) {
+        canvas.set(saved!);
+      }
+    }
+  }
+}
+
+/** How an APNG is played: cached decoded pictures, or repeated decoding from the compressed input. */
+export type ApngPlaybackMode = 'cache' | 'replay';
+
+/**
+ * Plays an APNG either from decoded pictures kept in memory or by decoding each pass again. Production chooses the
+ * mode once, from `APNG_FRAME_CACHE_BYTES`; tests can pass a mode explicitly to compare the two paths on one file.
+ */
+export class ApngPlayback {
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly decodedPictureBytes: number;
+  readonly delays: number[];
+  readonly numPlays: number;
+  readonly delayClamped: boolean;
+  readonly truncated: boolean;
+  readonly usesCache: boolean;
+  /** What the one materializing decode learned, present only in cache mode. */
+  readonly cacheState: ApngDecodeState | null;
+  private readonly decoder: ApngDecoder | null;
+  private readonly cachedFrames: Uint8Array[] | null = null;
+  private replayWorkspace: ApngDecodeWorkspace | null = null;
+  private replayWorkspaceBusy = false;
+
+  private constructor(decoder: ApngDecoder, mode?: ApngPlaybackMode) {
+    this.width = decoder.width;
+    this.height = decoder.height;
+    this.frameCount = decoder.frameCount;
+    this.decodedPictureBytes = decoder.decodedPictureBytes;
+    this.delays = decoder.delays;
+    this.numPlays = decoder.numPlays;
+    this.delayClamped = decoder.delayClamped;
+    this.truncated = decoder.truncated;
+    this.usesCache = (mode ?? (decoder.decodedPictureBytes <= APNG_FRAME_CACHE_BYTES ? 'cache' : 'replay')) === 'cache';
+    this.decoder = this.usesCache ? null : decoder;
+    this.cacheState = null;
+  }
+
+  /** Creates a playback. Cache mode first materialises one pass, which is asynchronous because PNG inflation is. */
+  static async create(decoder: ApngDecoder, mode?: ApngPlaybackMode): Promise<ApngPlayback> {
+    const playback = new ApngPlayback(decoder, mode);
+    if (!playback.usesCache) return playback;
+    const state: ApngDecodeState = { transparent: false, damagedFrames: 0 };
+    const frames: Uint8Array[] = [];
+    for await (const frame of decoder.frames(state)) frames.push(frame);
+    Object.defineProperty(playback, 'cachedFrames', { value: frames });
+    Object.defineProperty(playback, 'cacheState', { value: state });
+    return playback;
+  }
+
+  /**
+   * Yields one pass. Cache mode yields the stored pictures; replay mode decodes the compressed input again.
+   * The state is restarted for every pass in both modes.
+   */
+  async *frames(
+    state: ApngDecodeState = { transparent: false, damagedFrames: 0 },
+    opts: { reuse?: boolean } = {},
+  ): AsyncGenerator<Uint8Array, void, undefined> {
+    if (this.cachedFrames) {
+      state.transparent = this.cacheState!.transparent;
+      state.damagedFrames = this.cacheState!.damagedFrames;
+      yield* this.cachedFrames;
+    } else if (!opts.reuse || this.replayWorkspaceBusy) {
+      yield* this.decoder!.frames(state, opts);
+    } else {
+      this.replayWorkspaceBusy = true;
+      try {
+        this.replayWorkspace ??= this.decoder!.makeWorkspace(true);
+        yield* this.decoder!.frames(state, { ...opts, workspace: this.replayWorkspace });
+      } finally {
+        this.replayWorkspaceBusy = false;
+      }
+    }
+  }
+}
+
+/**
+ * Decodes every frame of an APNG. Transparent pixels are composited onto `background` (sRGB, default white, the
+ * usual page colour). Frame delays of 0 through 10 ms are played at 100 ms by common browsers, so they are raised
+ * to 0.1 s; pass `clampDelays: false` to keep the encoded values (0 becomes 0.1 s regardless).
+ *
+ * This materialises every frame for library callers that ask for them. Node screening uses `ApngPlayback`: small
+ * enough pictures are kept in a fixed-size cache, and larger ones are decoded again for each pass.
+ */
+export async function decodeApng(
+  bytes: Uint8Array,
+  opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
+): Promise<ApngFrames> {
+  const decoder = new ApngDecoder(bytes, opts);
+  const state: ApngDecodeState = { transparent: false, damagedFrames: 0 };
+  const frames: Uint8Array[] = [];
+  for await (const frame of decoder.frames(state)) frames.push(frame);
+  return {
+    width: decoder.width,
+    height: decoder.height,
+    frames,
+    delays: decoder.delays,
+    numPlays: decoder.numPlays,
+    delayClamped: decoder.delayClamped,
+    transparent: state.transparent,
+    truncated: decoder.truncated,
+    damagedFrames: state.damagedFrames,
+  };
+}
+
+/** The warning for a number of damaged APNG frames. */
+export function damagedApngCountMessage(damagedFrames: number, frameCount: number): string {
+  return `The picture data of ${damagedFrames} of ${frameCount} frames could not be read in full, so the file is damaged and those frames were only partly screened.`;
+}
+
+/** The warning for an APNG with damaged frames, in the command line and on the web page. */
+export function damagedApngMessage(apng: ApngFrames): string {
+  return damagedApngCountMessage(apng.damagedFrames, apng.frames.length);
+}
+
+/** The number of full loops analysed for an APNG. numPlays is a count of whole plays, 0 for ever. */
+export function apngPlaybackLoops(frameCount: number, total: number, numPlays: number, minSeconds = 6, minLoops = 2): number {
+  if (frameCount < 2) return 1;
+  const wanted = Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)));
+  return numPlays === 0 ? wanted : Math.min(numPlays, wanted);
+}
+
+/**
+ * Timestamps for analysing an APNG while looping (Understanding 2.3.1). A looping APNG is played for at least
+ * `minLoops` full loops and at least `minSeconds`, so the last to first frame wrap is included. An APNG that plays
+ * once is played once.
+ */
+export function loopApngFrames(
+  apng: ApngFrames,
+  minSeconds = 6,
+  minLoops = 2,
+): { frame: number; t: number }[] {
+  const total = apng.delays.reduce((a, b) => a + b, 0);
+  const loops = apngPlaybackLoops(apng.frames.length, total, apng.numPlays, minSeconds, minLoops);
+  const out: { frame: number; t: number }[] = [];
+  let t = 0;
+  for (let l = 0; l < loops; l++) {
+    for (let i = 0; i < apng.frames.length; i++) {
+      out.push({ frame: i, t });
+      t += apng.delays[i];
+    }
+  }
+  // a final sample at the end of the last frame, so the last frame's display time is counted
+  if (apng.frames.length > 1) out.push({ frame: apng.frames.length - 1, t: t - 1e-3 });
+  return out;
+}

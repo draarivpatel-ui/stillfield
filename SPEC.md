@@ -187,7 +187,8 @@ blinking detail does not trigger it.
    over the normative area limit can fill a quarter of a field while moving the mean of the whole field by less
    than 0.1. This measurement never decides pass or fail and never changes `wcag231`; the report says whether a
    whole field mean, only a quarter field mean, or neither reached that rate. It is a measurement of scale, not a
-   cause. A negative answer means the measured large means did not flash, not why the per cell count did.
+   cause. Because the measured positions stand 12 CSS px apart at the reference scale, a negative answer means those
+   measured large means did not flash, not why the per cell count did.
 8. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.

@@ -391,7 +391,7 @@ class MeanScale {
   }
 
   /** Follows the mean luminance curve of every measured window position with the same zigzag rule as one cell. */
-  step(integral: Float64Array, integralW: number, dirtyPrefix: Int32Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
+  step(integral: Float64Array, integralW: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     const cutoff = time - 1 + EPS;
     const { anchor: A, ext: E, prev: P, dir: D, counted: C, den } = this;
     let i = 0;
@@ -400,14 +400,6 @@ class MeanScale {
       const y1 = y0 + this.hb;
       const row0 = y0 * integralW;
       const row1 = y1 * integralW;
-      const rowDirty = dirtyPrefix[y1] !== dirtyPrefix[y0];
-      if (!rowDirty) {
-        for (let px = 0; px < this.xW; px++, i++) {
-          const c = this.count[i] ? this.expire(i, times, cutoff) : 0;
-          if (c > this.peakCount) this.peakCount = c;
-        }
-        continue;
-      }
       for (let px = 0; px < this.xW; px++, i++) {
         const x0 = this.xs[px];
         const x1 = x0 + this.wb;
@@ -589,10 +581,6 @@ export class FlashAnalyzer {
   private lumBlocks: Float64Array;
   /** Summed area table of `lumBlocks`, shared by the whole-field and quarter-field measurements. */
   private lumIntegral: Float64Array;
-  /** Block rows whose luminance sums can differ from the preceding frame. */
-  private meanDirtyRows: Uint8Array;
-  /** Number of dirty block rows up to each row, for quick window tests. */
-  private meanDirtyPrefix: Int32Array;
   /** Block columns with a changed pair in the block row now being read. */
   private meanDirtyCols: Uint8Array;
   private meanDirtyColList: Int32Array;
@@ -710,8 +698,6 @@ export class FlashAnalyzer {
     this.cum = new Int32Array(nBlocks);
     this.lumBlocks = new Float64Array(nBlocks);
     this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
-    this.meanDirtyRows = new Uint8Array(this.bH);
-    this.meanDirtyPrefix = new Int32Array(this.bH + 1);
     this.meanDirtyCols = new Uint8Array(this.bW);
     this.meanDirtyColList = new Int32Array(this.bW);
     this.meanUpdateBlocks = new Int32Array(nBlocks);
@@ -764,7 +750,6 @@ export class FlashAnalyzer {
     const firstY = br * BLOCK_CELLS;
     const rowsInBlock = Math.min(BLOCK_CELLS, gH - firstY);
     const blockRow = br * bW;
-    if (dirtyColCount) this.meanDirtyRows[br] = 1;
     const L = this.resampler.L;
     for (let d = 0; d < dirtyColCount; d++) {
       const bx = this.meanDirtyColList[d];
@@ -883,7 +868,6 @@ export class FlashAnalyzer {
           for (let yy = y, end = Math.min(gH, y + BLOCK_CELLS); yy < end; yy++) if (!pixelRows[yy]) still = false;
           rebuildBlockRow = !still;
         }
-        this.meanDirtyRows[(y / BLOCK_CELLS) | 0] = 0;
         dirtyColCount = 0;
       }
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
@@ -1048,12 +1032,9 @@ export class FlashAnalyzer {
     const frameIndex = f;
     if (this.meanField) {
       if (frameIndex === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
-        const dirtyPrefix = this.meanDirtyPrefix;
-        dirtyPrefix[0] = 0;
-        for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = by + 1;
         fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
-        this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
-        if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
+        this.meanField.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+        if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
       } else {
         this.meanField.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
         if (!this.meanSameScale) this.meanQuarter?.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
@@ -1435,9 +1416,9 @@ export class FlashAnalyzer {
         return ` ${point} at least one whole field of ${label} flashed as a whole. This does not change the result.`;
       }
       if (m === 'quarter') {
-        return ` ${point} a quarter of a field of ${label} flashed as a whole, but no whole field did. This does not change the result.`;
+        return ` ${point} a quarter of a field of ${label} flashed as a whole, but no whole field that was measured did. This does not change the result.`;
       }
-      return ` No whole field of ${label}, and no quarter of one, flashed as a whole${end}. The flashes are counted in smaller parts of the picture. This does not change the result.`;
+      return ` No measured field of ${label}, and no measured quarter of one, flashed as a whole${end}. The flashes are counted in smaller parts of the picture. This does not change the result.`;
     };
     const describe = (s: Segment): string => {
       const fl = fmtRate(s.peakRate, s.rateIsMinimum);

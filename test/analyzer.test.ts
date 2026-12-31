@@ -63,13 +63,57 @@ test('field mean measurement: field, quarter and detail only outcomes', () => {
   assert.equal(quarter.wcag231, 'fail');
   assert.equal(quarter.fieldMean, 'quarter');
   const quarterReason = quarter.reasons.find((x) => x.code === 'general-flash');
-  assert.ok(quarterReason!.message.endsWith('At some point a quarter of a field of 341 x 256 CSS px flashed as a whole, but no whole field did. This does not change the result.'), quarterReason!.message);
+  assert.ok(quarterReason!.message.endsWith('At some point a quarter of a field of 341 x 256 CSS px flashed as a whole, but no whole field that was measured did. This does not change the result.'), quarterReason!.message);
 
   const pan = run(clip('char-pan-stripes'), { sampled: false });
   assert.equal(pan.wcag231, 'fail');
   assert.equal(pan.fieldMean, 'none');
   const panReason = pan.reasons.find((x) => x.code === 'general-flash');
-  assert.ok(panReason!.message.endsWith('No whole field of 341 x 256 CSS px, and no quarter of one, flashed as a whole. The flashes are counted in smaller parts of the picture. This does not change the result.'), panReason!.message);
+  assert.ok(panReason!.message.endsWith('No measured field of 341 x 256 CSS px, and no measured quarter of one, flashed as a whole. The flashes are counted in smaller parts of the picture. This does not change the result.'), panReason!.message);
+});
+
+test('field mean fixed answers from the independent judge', () => {
+  // Fixed answers from the independent still-films-judge/judge.py run on the made clips in the 2026-12-31 proof.
+  const judgeFieldAsWhole = { whole: true, quarter: true, lamps: false, pan: false, counterphase: false } as const;
+  const expectedWord = { whole: 'field', quarter: 'quarter', lamps: 'none', pan: 'none', counterphase: 'none' } as const;
+  const width = 512;
+  const height = 384;
+  const fps = 24;
+  const frames = 25;
+
+  function cellPicture(kind: keyof typeof expectedWord, frame: number): Float32Array {
+    const data = new Float32Array(width * height);
+    if (kind === 'whole') {
+      if (frame % 2) data.fill(1);
+      return data;
+    }
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let v = 0;
+        if (kind === 'quarter') {
+          v = frame % 2 && x >= 50 && x < 136 && y >= 50 && y < 114 ? 0.2 : 0;
+        } else if (kind === 'lamps') {
+          const group = (((x / 2) | 0) + ((y / 2) | 0)) % 3;
+          v = group === frame % 3 ? 1 : 0;
+        } else if (kind === 'pan') {
+          v = Math.floor((x + frame * 4) / 8) % 2;
+        } else {
+          v = (x + y + frame) % 2;
+        }
+        data[y * width + x] = v;
+      }
+    }
+    return data;
+  }
+
+  for (const kind of ['whole', 'quarter', 'lamps', 'pan', 'counterphase'] as const) {
+    const a = new FlashAnalyzer({ width, height, format: 'luminance', displayWidth: 1024, displayHeight: 768, fps, sampled: false });
+    for (let frame = 0; frame < frames; frame++) a.push(cellPicture(kind, frame), frame / fps);
+    const report = a.finish();
+    assert.equal(report.wcag231, 'fail', kind);
+    assert.equal(report.fieldMean, expectedWord[kind], kind);
+    assert.equal(report.fieldMean !== 'none', judgeFieldAsWhole[kind], kind);
+  }
 });
 
 test('field mean measurement is not added to passes or red only failures', () => {
@@ -86,7 +130,7 @@ test('field mean measurement changes no other part of the report', () => {
     fieldMean: undefined,
     reasons: r.reasons.map((x) => ({
       ...x,
-      message: x.message.replace(/ (At some point|No whole field)[\s\S]*This does not change the result\.$/, ''),
+      message: x.message.replace(/ (At some point|No measured field)[\s\S]*This does not change the result\.$/, ''),
     })),
   });
   for (const name of ['fail-full-4hz', 'borderline-area-over', 'fail-counterphase', 'char-pan-stripes', 'fail-red-4hz', 'pass-full-2hz']) {
@@ -134,6 +178,22 @@ test('field mean positions include the flush right and lower edges', () => {
   assert.equal(quarter.fieldMean, 'quarter');
 });
 
+test('field mean positive words are true when the picture is exactly one field', () => {
+  const width = 171;
+  const height = 128;
+  const a = new FlashAnalyzer({ width, height, format: 'luminance', displayWidth: 341, displayHeight: 256, fps: 10, sampled: false });
+  for (let frame = 0; frame < 14; frame++) {
+    const data = new Float32Array(width * height);
+    if (frame % 2) data.fill(1);
+    a.push(data, frame / 10);
+  }
+  const report = a.finish();
+  assert.equal(report.wcag231, 'fail');
+  assert.equal(report.fieldMean, 'field');
+  const message = report.reasons.find((x) => x.code === 'general-flash')!.message;
+  assert.ok(message.endsWith('At some point at least one whole field of 341 x 256 CSS px flashed as a whole. This does not change the result.'), message);
+});
+
 test('field mean words use the true smaller size and say when pictures are samples', () => {
   // The flashing 200 x 120 CSS px part is over the area limit. A measured quarter of the small field is
   // 160 x 120 and can flash, while the mean of the whole 320 x 240 picture moves by only 0.09375.
@@ -161,15 +221,15 @@ test('field mean words use the true smaller size and say when pictures are sampl
   assert.equal(complete.wcag231, 'fail');
   assert.equal(complete.fieldMean, 'quarter');
   const message = complete.reasons.find((x) => x.code === 'general-flash')!.message;
-  assert.ok(message.endsWith('At some point a quarter of a field of 320 x 240 CSS px flashed as a whole, but no whole field did. This does not change the result.'), message);
+  assert.ok(message.endsWith('At some point a quarter of a field of 320 x 240 CSS px flashed as a whole, but no whole field that was measured did. This does not change the result.'), message);
 
   const sampled = smallQuarter(true);
   const sampledMessage = sampled.reasons.find((x) => x.code === 'general-flash')!.message;
-  assert.ok(sampledMessage.includes('At some point in the pictures screened, a quarter of a field of 320 x 240 CSS px flashed as a whole'), sampledMessage);
+  assert.ok(sampledMessage.endsWith('At some point in the pictures screened, a quarter of a field of 320 x 240 CSS px flashed as a whole, but no whole field that was measured did. This does not change the result.'), sampledMessage);
 
   const pan = run(clip('char-pan-stripes'));
   const noneMessage = pan.reasons.find((x) => x.code === 'general-flash')!.message;
-  assert.ok(noneMessage.includes('flashed as a whole in the pictures screened.'), noneMessage);
+  assert.ok(noneMessage.endsWith('No measured field of 341 x 256 CSS px, and no measured quarter of one, flashed as a whole in the pictures screened. The flashes are counted in smaller parts of the picture. This does not change the result.'), noneMessage);
 });
 
 test('field mean restart after still rows matches a plain frame by frame calculation', () => {
@@ -209,6 +269,8 @@ test('field mean restart after still rows matches a plain frame by frame calcula
   const a = new FlashAnalyzer({ width, height, format: 'rgb', displayWidth: 1024, displayHeight: 768, fps, sampled: false });
   for (const f of frames) a.push(f.data, f.t);
   const report = a.finish();
+  const measuredPeak = (a as unknown as { meanField?: { peakCount: number } }).meanField?.peakCount;
+  assert.equal(measuredPeak, plainPeak);
   assert.equal(report.wcag231, 'fail');
   assert.equal(report.fieldMean, 'field');
 });

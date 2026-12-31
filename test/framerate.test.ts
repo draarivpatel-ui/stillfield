@@ -1313,3 +1313,17 @@ test('WebM uses the VP9 key frame profile and bit depth when the track has no Co
   const rate = await detectFrameRate(await openAsBlob(file), true);
   assert.match(rate?.samples?.config.codec ?? '', /^vp09\.02\.\d\d\.10$/);
 });
+
+test('an MP4 with several video tracks times the enabled track and marks the choice uncertain', async () => {
+  const slow = make('multi-track-slow.mp4', '30', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const fast = make('multi-track-fast.mp4', '90', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const pair = join(OUT, 'multi-track-pair.mp4');
+  const merged = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', slow, '-i', fast,
+    '-map', '0:v', '-map', '1:v', '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', pair], { encoding: 'utf8' });
+  assert.equal(merged.status, 0, merged.stderr);
+  const rate = await detectFrameRate(await openAsBlob(pair));
+  assert.ok(rate, 'the pair should have a frame rate');
+  assert.ok(Math.abs(rate.fps - 90) < 0.02, `the enabled 90 fps track should be timed, got ${rate.fps}`);
+  assert.equal(rate.videoTracks, 2);
+  assert.equal(rate.trackCertain, false, 'without a browser track ID the shown track is not certain');
+});

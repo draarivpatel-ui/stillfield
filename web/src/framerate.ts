@@ -22,6 +22,10 @@ export interface FrameRate {
   /** H.273 color metadata, when the container names it. */
   primaries?: string;
   transfer?: string;
+  /** How many video tracks the container holds, when the MP4 reader counted them. */
+  videoTracks?: number;
+  /** False when several video tracks exist and the browser did not confirm which one it shows. */
+  trackCertain?: boolean;
 }
 
 export interface FrameTimes {
@@ -225,17 +229,56 @@ function frameTimes({ pts, finalHold }: { pts: Float64Array; finalHold: number }
   return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last, holdEnd: last, lastHoldUnknown: finalHold === 0 };
 }
 
-/** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
-export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
+interface Mp4VideoChoice {
+  traks: Box[];
+  trak?: Box;
+  count: number;
+  certain: boolean;
+}
+
+/** The track's enabled flag in tkhd. A missing or unreadable header is not proof that it is disabled. */
+function trackEnabled(moov: Uint8Array, trak: Box): boolean {
+  const tkhd = child(moov, trak, 'tkhd');
+  if (!tkhd || tkhd.end - tkhd.start < 4) return true;
+  const flags = (moov[tkhd.start + 1] << 16) | (moov[tkhd.start + 2] << 8) | moov[tkhd.start + 3];
+  return (flags & 1) !== 0;
+}
+
+/**
+ * Which video track a player is expected to show. ffmpeg writes the default disposition as the only
+ * enabled video track in MP4; when a browser exposes its own selected numeric track ID, that choice wins.
+ * With several tracks and no browser confirmation the answer is useful but not certain.
+ */
+function chooseMp4VideoTrack(moov: Uint8Array, preferredTrack?: number | string): Mp4VideoChoice {
+  const top = { type: 'moov', start: 0, end: moov.length };
+  const traks = boxes(moov, top.start, top.end).filter((trak) => {
+    if (trak.type !== 'trak') return false;
+    const mdia = child(moov, trak, 'mdia');
+    const hdlr = mdia && child(moov, mdia, 'hdlr');
+    return !!hdlr && hdlr.end - hdlr.start >= 12 && fourcc(moov, hdlr.start + 8) === 'vide';
+  });
+  const count = traks.length;
+  if (!count) return { traks, count, certain: true };
+  const wanted = typeof preferredTrack === 'number' ? preferredTrack :
+    preferredTrack && /^\d+$/.test(preferredTrack) ? Number(preferredTrack) : NaN;
+  if (Number.isSafeInteger(wanted) && wanted > 0) {
+    const chosen = traks.find((trak) => trackId(moov, trak) === wanted);
+    if (chosen) return { traks, trak: chosen, count, certain: true };
+  }
+  const enabled = traks.filter((trak) => trackEnabled(moov, trak));
+  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 };
+}
+
+/** Frame durations of the video track of an MP4 or MOV, in its timescale. */
+export function mp4Rate(moov: Uint8Array, collect = false, preferredTrack?: number | string): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
   // A movie-extends box marks a fragmented MP4. Its movie box can still hold an initial sample table, but that table
   // describes only the initial samples, not the frames in the fragments, so it cannot give the rate of the whole file.
   if (child(moov, top, 'mvex')) return null;
-  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+  const choice = chooseMp4VideoTrack(moov, preferredTrack);
+  for (const trak of choice.trak ? [choice.trak] : []) {
     const mdia = child(moov, trak, 'mdia');
-    if (!mdia) continue;
-    const hdlr = child(moov, mdia, 'hdlr');
-    if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+    if (!mdia) return null;
     const edts = child(moov, trak, 'edts');
     const elst = edts && child(moov, edts, 'elst');
     const edit = elst ? readEdit(moov, elst) : null;
@@ -275,7 +318,7 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), videoTracks: choice.count, trackCertain: choice.certain };
   }
   return null;
 }
@@ -434,7 +477,7 @@ function trackDataEnd(b: Uint8Array, children: Box[], base: number, defaultSize:
  * Returns null when any fragment box is missing, contradictory or cut off, so the page keeps its
  * even sampling and its warning. Only box headers and the small metadata boxes are read, never mdat.
  */
-async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { base: number; start: number; end: number }[], collect: boolean): Promise<FrameRate | null> {
+async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { base: number; start: number; end: number }[], collect: boolean, preferredTrack?: number | string): Promise<FrameRate | null> {
   const top = { type: 'moov', start: 0, end: moov.length };
   const mvex = child(moov, top, 'mvex');
   if (!mvex) return null;
@@ -443,11 +486,10 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
   const mvhd = child(moov, top, 'mvhd');
   const movieClock = mvhd ? clock(moov, mvhd) : 0;
 
-  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+  const choice = chooseMp4VideoTrack(moov, preferredTrack);
+  for (const trak of choice.trak ? [choice.trak] : []) {
     const mdia = child(moov, trak, 'mdia');
-    if (!mdia) continue;
-    const hdlr = child(moov, mdia, 'hdlr');
-    if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+    if (!mdia) return null;
 
     const id = trackId(moov, trak);
     if (id === null) return null;
@@ -603,6 +645,8 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       container: 'mp4',
       ...(index && { samples: index }),
       ...(stbl ? mp4Color(moov, stbl) : {}),
+      videoTracks: choice.count,
+      trackCertain: choice.certain,
     };
   }
   return null;
@@ -798,7 +842,7 @@ async function webmFrames(blob: Blob, collect = false): Promise<{ maxFps: number
   return { maxFps: second / (Math.min(typical, fastest) + second / 1000), frames, cut, samples };
 }
 
-export async function detectFrameRate(blob: Blob, collect = false): Promise<FrameRate | null> {
+export async function detectFrameRate(blob: Blob, collect = false, preferredTrack?: number | string): Promise<FrameRate | null> {
   try {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
@@ -834,7 +878,7 @@ export async function detectFrameRate(blob: Blob, collect = false): Promise<Fram
         if (size > MAX_MOOV) return null;
         const moov = await bytes(blob, p + head2, p + size);
         const top = { type: 'moov', start: 0, end: moov.length };
-        if (!child(moov, top, 'mvex')) return mp4Rate(moov, collect);
+        if (!child(moov, top, 'mvex')) return mp4Rate(moov, collect, preferredTrack);
         fragmented = moov;
       } else if (type === 'moof') {
         moofRanges.push({ base: p, start: p + head2, end: p + size });
@@ -848,7 +892,7 @@ export async function detectFrameRate(blob: Blob, collect = false): Promise<Fram
     // mvex marks a fragmented file but no moof box follows: the frames of the fragments are not
     // there, so there is nothing to read. Keep the old behaviour of no rate and a warning.
     if (moofRanges.length === 0) return null;
-    return mp4FragmentedRate(blob, fragmented, moofRanges, collect);
+    return mp4FragmentedRate(blob, fragmented, moofRanges, collect, preferredTrack);
   } catch {
     return null;
   }

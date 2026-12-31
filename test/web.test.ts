@@ -434,3 +434,22 @@ test('a transparent GIF that flashes only on a dark background fails in the page
   assert.equal(passRes.verdict, 'Pass', passRes.reasons);
   assert.match(passRes.mediaLine, /Transparent pixels were screened over white and over #000000\./);
 });
+
+test('a multi-track MP4 is checked for the track the browser shows and never passes uncertainly', async () => {
+  const slow = join(OUT, 'multi-web-slow.mp4');
+  let r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:s=96x64:r=30:d=1',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', slow], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const fast = join(OUT, 'multi-web-fast.mp4');
+  r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:s=96x64:r=90:d=1',
+    '-vf', "negate=enable='eq(mod(n\\,3),1)'", '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', fast], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const pair = join(OUT, 'multi-web-pair.mp4');
+  r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', slow, '-i', fast,
+    '-map', '0:v', '-map', '1:v', '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', pair], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const d = await dropFile(pair);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.verdict, 'Fail', d.reasons);
+  assert.match(d.reasons, /2 video tracks/);
+});

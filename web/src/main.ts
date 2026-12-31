@@ -328,7 +328,21 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       }
     }
     const decode = s.fps === 'auto' && typeof VideoDecoder !== 'undefined' && typeof VideoFrame !== 'undefined';
-    const rate = await detectFrameRate(blob, decode);
+    // Browser video track lists are not implemented everywhere. When one exists, its selected numeric
+    // ID lets the MP4 reader time and decode the same track the player shows; otherwise several tracks
+    // leave that choice unconfirmed and the report must say so.
+    const trackList = (v as HTMLVideoElement & {
+      videoTracks?: { length: number; item?: (index: number) => { id?: string; selected?: boolean } | null; [index: number]: { id?: string; selected?: boolean } | undefined };
+    }).videoTracks;
+    let selectedTrack: string | undefined;
+    if (trackList) {
+      for (let i = 0; i < trackList.length; i++) {
+        const track = trackList.item?.(i) ?? trackList[i];
+        if (track?.selected) selectedTrack = track.id;
+      }
+      if (!selectedTrack && trackList.length === 1) selectedTrack = (trackList.item?.(0) ?? trackList[0])?.id;
+    }
+    const rate = await detectFrameRate(blob, decode, selectedTrack);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
     const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);
@@ -377,6 +391,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const media = { source: name, kind: 'video', width: W, height: H } as const;
     const cuts: Reason[] = isCut ? [{ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` }] : [];
     const reasons = [...cuts];
+    if (rate?.videoTracks && rate.videoTracks > 1 && rate.trackCertain === false) {
+      reasons.push({
+        code: 'incomplete',
+        level: 'warn',
+        message: `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`,
+      });
+    }
     if (!lengthKnown) {
       reasons.push({
         code: 'incomplete',

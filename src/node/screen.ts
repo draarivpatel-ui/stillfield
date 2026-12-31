@@ -84,7 +84,7 @@ async function screenSingleWithTiming(
   });
   // WCAG counts no flash whose darker side is over 0.8 of white. BT.1702 does for HDR, so a second count follows its rule.
   const bright = src.hdr
-    ? new FlashAnalyzer({ ...a.opts, format: 'luminance', darkLimit: Infinity, timeline: false, media: undefined })
+    ? new FlashAnalyzer({ ...a.opts, format: 'luminance', darkLimit: Infinity, timeline: false, media: undefined }, false)
     : null;
   let last = 0;
   for await (const f of src.frames) {

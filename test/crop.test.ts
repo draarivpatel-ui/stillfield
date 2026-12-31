@@ -98,6 +98,21 @@ test('crop geometry uses pixels of the shown picture when pixels are not square'
   assert.equal(rep.wcag231, 'fail', rep.reasons.map((x: { message: string }) => x.message).join(' | '));
 });
 
+test('a crop that starts at an odd column keeps the colours of 10 bit video', () => {
+  // Pure red against a grey of the same light: only the colour flashes. ffmpeg's crop reads the colour planes of
+  // 10 and 12 bit video from half a sample when x is odd, and the red was gone.
+  for (const format of ['yuv420p10le', 'yuv422p10le', 'yuv420p']) {
+    const file = join(OUT, `crop-red-${format}.mkv`);
+    ff(['-f', 'lavfi', '-i', `color=red:s=256x144:r=${FPS}:d=2,drawbox=c=0x7F7F7F:t=fill:enable='${FLASH}',scale=out_color_matrix=bt709:out_range=tv,format=${format}`,
+      '-c:v', 'ffv1', '-colorspace', 'bt709', file]);
+    for (const args of [[], ['--crop', '81x144+88+0'], ['--crop', '81x144+87+0']]) {
+      const { report } = json(file, args);
+      const failures = report.reasons.filter((x: { level: string }) => x.level === 'fail').map((x: { code: string }) => x.code);
+      assert.deepEqual(failures, ['red-flash'], `${format} ${args.join(' ')}: ${failures.join(', ') || report.verdict}`);
+    }
+  }
+});
+
 function flashingGif(name: string, x: number): string {
   const file = join(OUT, name);
   ff(['-f', 'lavfi', '-i', `color=black:s=256x144:r=${FPS}:d=3,drawbox=x=${x}:y=40:w=18:h=60:c=white:t=fill:enable='${FLASH}'`, file]);

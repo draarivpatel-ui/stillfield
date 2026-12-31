@@ -278,7 +278,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     let presentationHandle: number | null = null;
     let presentationWatchLive = true;
     const presentationWakes: (() => void)[] = [];
-    if (frameCallbackVideo.requestVideoFrameCallback) {
+    // Called when the first picture is read: while a callback is pending, WebKit in a hidden tab can end that seek with
+    // the picture that was up before, and the first picture has none before it to show that.
+    const startPresentationWatch = () => {
+      if (!frameCallbackVideo.requestVideoFrameCallback || cancelPresentationWatch) return;
       const watch = () => {
         if (signal.aborted || !presentationWatchLive) return;
         presentationHandle = frameCallbackVideo.requestVideoFrameCallback!((_now, metadata) => {
@@ -293,7 +296,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         presentationWatchLive = false;
         if (presentationHandle !== null) frameCallbackVideo.cancelVideoFrameCallback?.(presentationHandle);
       };
-    }
+    };
     type PresentationSnapshot = { count: number; time: number | null };
     let seekSnapshot: PresentationSnapshot = { count: 0, time: null };
     // A WebM from MediaRecorder has no length in its header (duration Infinity); seeking far past the end makes the
@@ -644,6 +647,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           beforeShotFrame = shot?.frame ?? -1;
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
+          if (unproven && needsPictureCheck) startPresentationWatch();
         }
         if (unseen || (gap && !sent)) {
           w.terminate();

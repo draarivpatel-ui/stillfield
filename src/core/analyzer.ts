@@ -249,6 +249,27 @@ function fillIntegral(src: ArrayLike<number>, width: number, height: number, out
   }
 }
 
+/** First and last positions of a window of `size` blocks that cover one block, in a sorted position list. */
+function coverBounds(positions: Int32Array, size: number, block: number): [number, number] {
+  let lo = 0;
+  let hi = positions.length;
+  const before = block - size;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (positions[mid] > before) hi = mid;
+    else lo = mid + 1;
+  }
+  const first = lo;
+  lo = 0;
+  hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (positions[mid] <= block) lo = mid + 1;
+    else hi = mid;
+  }
+  return [first, lo - 1];
+}
+
 /**
  * Measurement-only flash count of the mean luminance of windows of one size. It never decides the WCAG result:
  * it answers whether a large part of the field itself got lighter and darker, or only details inside it did.
@@ -264,6 +285,13 @@ class MeanScale {
   private readonly ys: Int32Array;
   private readonly bW: number;
   private readonly bH: number;
+  /** Current window sums, changed in place by the sparse block deltas after the first frame. */
+  private readonly sums: Float64Array;
+  private readonly diff: Float64Array;
+  private readonly coverXFirst: Int32Array;
+  private readonly coverXLast: Int32Array;
+  private readonly coverYFirst: Int32Array;
+  private readonly coverYLast: Int32Array;
   /** Number of analysis cells in each window (edge blocks can be partial). */
   private readonly den: Float64Array;
   private readonly anchor: Float32Array;
@@ -292,6 +320,22 @@ class MeanScale {
     this.ys = new Int32Array(this.yH);
     for (let px = 0; px < this.xW; px++) this.xs[px] = Math.min(px * MEAN_STEP_BLOCKS, maxX);
     for (let py = 0; py < this.yH; py++) this.ys[py] = Math.min(py * MEAN_STEP_BLOCKS, maxY);
+    this.sums = new Float64Array(this.nWin);
+    this.diff = new Float64Array((this.xW + 1) * (this.yH + 1));
+    this.coverXFirst = new Int32Array(bW);
+    this.coverXLast = new Int32Array(bW);
+    this.coverYFirst = new Int32Array(bH);
+    this.coverYLast = new Int32Array(bH);
+    for (let bx = 0; bx < bW; bx++) {
+      const [first, last] = coverBounds(this.xs, this.wb, bx);
+      this.coverXFirst[bx] = first;
+      this.coverXLast[bx] = last;
+    }
+    for (let by = 0; by < bH; by++) {
+      const [first, last] = coverBounds(this.ys, this.hb, by);
+      this.coverYFirst[by] = first;
+      this.coverYLast[by] = last;
+    }
     this.den = new Float64Array(this.nWin);
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
@@ -369,6 +413,7 @@ class MeanScale {
         const x1 = x0 + this.wb;
         let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
+        this.sums[i] = sum;
         if (sum === this.raw[i]) {
           if (c > this.peakCount) this.peakCount = c;
           continue;
@@ -428,6 +473,96 @@ class MeanScale {
       }
     }
   }
+
+  /** Applies sparse block deltas to the kept window sums, then follows the same mean curves. */
+  stepSparse(blocks: Int32Array, deltas: Float64Array, n: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
+    const cutoff = time - 1 + EPS;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums, diff } = this;
+    const xW = this.xW;
+    const w1 = xW + 1;
+    diff.fill(0);
+    for (let u = 0; u < n; u++) {
+      const block = blocks[u];
+      const bx = block % this.bW;
+      const by = (block / this.bW) | 0;
+      const xa = this.coverXFirst[bx];
+      const xb = this.coverXLast[bx] + 1;
+      const ya = this.coverYFirst[by];
+      const yb = this.coverYLast[by] + 1;
+      const delta = deltas[u];
+      diff[ya * w1 + xa] += delta;
+      diff[ya * w1 + xb] -= delta;
+      diff[yb * w1 + xa] -= delta;
+      diff[yb * w1 + xb] += delta;
+    }
+    let i = 0;
+    for (let py = 0; py < this.yH; py++) {
+      for (let px = 0; px < xW; px++, i++) {
+        const at = py * w1 + px;
+        let dsum = diff[at];
+        if (py > 0) dsum += diff[at - w1];
+        if (px > 0) dsum += diff[at - 1];
+        if (py > 0 && px > 0) dsum -= diff[at - w1 - 1];
+        diff[at] = dsum;
+        let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
+        if (dsum !== 0) {
+          const sum = sums[i] + dsum;
+          sums[i] = sum;
+          const v = sum / den[i];
+          if (frame === 0) {
+            A[i] = v;
+            E[i] = v;
+            D[i] = 0;
+            C[i] = 0;
+          } else if (v !== P[i]) {
+            let d = D[i];
+            if (d === 0) {
+              if (v < A[i]) A[i] = v;
+              if (v > E[i]) E[i] = v;
+              if (E[i] - A[i] >= MIN_SPAN) {
+                if (v >= E[i]) {
+                  d = D[i] = 1;
+                } else {
+                  d = D[i] = -1;
+                  const hi = E[i];
+                  E[i] = A[i];
+                  A[i] = hi;
+                }
+                C[i] = 0;
+              }
+            } else if (d === 1) {
+              if (v > E[i]) E[i] = v;
+              else if (E[i] - v >= MIN_SPAN) {
+                A[i] = E[i];
+                E[i] = v;
+                d = D[i] = -1;
+                C[i] = 0;
+              }
+            } else {
+              if (v < E[i]) E[i] = v;
+              else if (v - E[i] >= MIN_SPAN) {
+                A[i] = E[i];
+                E[i] = v;
+                d = D[i] = 1;
+                C[i] = 0;
+              }
+            }
+            if (d !== 0 && C[i] === 0) {
+              const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
+              const darker = d === 1 ? A[i] : E[i];
+              if (span >= MIN_SPAN && darker < darkLimit) {
+                C[i] = 1;
+                this.push(i, frame);
+                c = this.count[i];
+              }
+            }
+          }
+          P[i] = v;
+        }
+        if (c > this.peakCount) this.peakCount = c;
+      }
+    }
+  }
 }
 
 export class FlashAnalyzer {
@@ -460,6 +595,10 @@ export class FlashAnalyzer {
   /** Block columns with a changed pair in the block row now being read. */
   private meanDirtyCols: Uint8Array;
   private meanDirtyColList: Int32Array;
+  /** Blocks whose summed luminance changed in this frame, with the exact change for window sums. */
+  private meanUpdateBlocks: Int32Array;
+  private meanUpdateDeltas: Float64Array;
+  private meanUpdateCount = 0;
   /** Number of analysis cells in each block (edge blocks can be partial). */
   private blockCells: Int32Array;
   private meanField?: MeanScale;
@@ -574,6 +713,8 @@ export class FlashAnalyzer {
     this.meanDirtyPrefix = new Int32Array(this.bH + 1);
     this.meanDirtyCols = new Uint8Array(this.bW);
     this.meanDirtyColList = new Int32Array(this.bW);
+    this.meanUpdateBlocks = new Int32Array(nBlocks);
+    this.meanUpdateDeltas = new Float64Array(nBlocks);
     this.blockCells = new Int32Array(nBlocks);
     for (let by = 0; by < this.bH; by++) {
       const ch = Math.min(BLOCK_CELLS, this.gridH - by * BLOCK_CELLS);
@@ -616,7 +757,7 @@ export class FlashAnalyzer {
   }
 
   /** Rebuilds only the blocks with a changed pair after one block row of cells has been read. */
-  private finishMeanBlockRow(y: number, dirtyColCount: number): void {
+  private finishMeanBlockRow(y: number, dirtyColCount: number, frame: number): void {
     const { bW, gridH: gH } = this;
     const br = (y / BLOCK_CELLS) | 0;
     const firstY = br * BLOCK_CELLS;
@@ -634,7 +775,16 @@ export class FlashAnalyzer {
         if (cw > 1) pair += L[cell + 1];
         sum += pair;
       }
-      this.lumBlocks[blockRow + bx] = sum;
+      const block = blockRow + bx;
+      if (frame !== 0) {
+        const delta = sum - this.lumBlocks[block];
+        if (delta !== 0) {
+          const u = this.meanUpdateCount++;
+          this.meanUpdateBlocks[u] = block;
+          this.meanUpdateDeltas[u] = delta;
+        }
+      }
+      this.lumBlocks[block] = sum;
       this.meanDirtyCols[bx] = 0;
     }
   }
@@ -718,6 +868,7 @@ export class FlashAnalyzer {
     const genCount = gen.count;
     const redCount = red.count;
     this.extendThrough(prevT, time);
+    this.meanUpdateCount = 0;
     const pixelRows = this.resampler.unchangedRows;
     let rebuildBlockRow = true;
     let dirtyColCount = 0;
@@ -744,7 +895,7 @@ export class FlashAnalyzer {
           lumBefore[y] = lumSum;
           for (const end = i + gW; i < end; i++) lumSum += L[i];
         }
-        if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount);
+        if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
         continue;
       }
       lumBefore[y] = lumSum;
@@ -888,20 +1039,25 @@ export class FlashAnalyzer {
           }
         }
       }
-      if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount);
+      if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;
 
     const frameIndex = f;
     if (this.meanField) {
-      const dirtyRows = this.meanDirtyRows;
-      const dirtyPrefix = this.meanDirtyPrefix;
-      dirtyPrefix[0] = 0;
-      for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = dirtyPrefix[by] + dirtyRows[by];
-      if (dirtyPrefix[this.bH]) fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
-      this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
-      if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
+      if (frameIndex === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
+        const dirtyRows = this.meanDirtyRows;
+        const dirtyPrefix = this.meanDirtyPrefix;
+        dirtyPrefix[0] = 0;
+        for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = dirtyPrefix[by] + dirtyRows[by];
+        fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
+        this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
+        if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
+      } else {
+        this.meanField.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
+        if (!this.meanSameScale) this.meanQuarter?.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
+      }
     }
 
     gen.peakCell = Math.max(gen.peakCell, gen.maxLevel());

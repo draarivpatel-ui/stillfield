@@ -413,6 +413,8 @@ export class FlashAnalyzer {
   private cum: Int32Array;
   /** Linear luminance summed into each 2 x 2 cell block for the window mean measurement. */
   private lumBlocks: Float64Array;
+  /** Linear luminance summed into blocks for each single row of cells, kept so an unchanged row need not be read again. */
+  private lumBlockRows: Float64Array;
   /** Number of analysis cells in each block (edge blocks can be partial). */
   private blockCells: Int32Array;
   private meanField?: MeanScale;
@@ -522,6 +524,7 @@ export class FlashAnalyzer {
     this.sat = new Int32Array((this.bW + 1) * (this.bH + 1));
     this.cum = new Int32Array(nBlocks);
     this.lumBlocks = new Float64Array(nBlocks);
+    this.lumBlockRows = new Float64Array(this.gridH * this.bW);
     this.blockCells = new Int32Array(nBlocks);
     for (let by = 0; by < this.bH; by++) {
       const ch = Math.min(BLOCK_CELLS, this.gridH - by * BLOCK_CELLS);
@@ -644,6 +647,9 @@ export class FlashAnalyzer {
     this.extendThrough(prevT, time);
     let lumSum = 0;
     for (let y = 0, i = 0; y < gH; y++) {
+      const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
+      const rowBase = y * bW;
+      if (y % BLOCK_CELLS === 0) this.lumBlocks.fill(0, blockRow, blockRow + bW);
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
       // is added cell by cell all the same, unless the sum starts from the same number as in the preceding frame.
       if (unchangedRows && unchangedRows[y] && !(oldestInRow[y] < f && times[oldestInRow[y]] <= cutoff)) {
@@ -654,17 +660,18 @@ export class FlashAnalyzer {
           lumBefore[y] = lumSum;
           for (const end = i + gW; i < end; i++) lumSum += L[i];
         }
+        for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
         continue;
       }
       lumBefore[y] = lumSum;
       let oldest = Infinity;
-      const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
-      this.lumBlocks.fill(0, blockRow, blockRow + bW);
+      this.lumBlockRows.fill(0, rowBase, rowBase + bW);
       for (let x = 0; x < gW; x++, i++) {
         const v = L[i];
         lumSum += v;
-        const block = blockRow + ((x / BLOCK_CELLS) | 0);
-        this.lumBlocks[block] += v;
+        const blockX = (x / BLOCK_CELLS) | 0;
+        const block = blockRow + blockX;
+        this.lumBlockRows[rowBase + blockX] += v;
         // A repeated colour cannot start a leg or extend an extreme of brightness or colour, so only the age of what
         // was counted before matters.
         // A hold can empty the red history before its last side has been reset.
@@ -782,6 +789,7 @@ export class FlashAnalyzer {
         if (redCount[i] && red.expire(i, times, cutoff)) oldest = Math.min(oldest, red.oldest(i));
         red.move(block, redBefore, redCount[i]);
       }
+      for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;

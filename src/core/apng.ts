@@ -268,7 +268,7 @@ function convertRow(
   bitDepth: number,
   colorType: number,
   colour: PngColourState,
-): void {
+): boolean {
   for (let i = 0; i < count; i++) {
     const x = x0 + i * xStep;
     const p = (y * width + x) * 4;
@@ -289,15 +289,11 @@ function convertRow(
     } else if (colorType === 3) {
       const index = sample(row, i, bitDepth);
       const c = index * 3;
-      if (!colour.palette || c + 2 >= colour.palette.length) {
-        out[p] = out[p + 1] = out[p + 2] = 0;
-        out[p + 3] = 255;
-      } else {
-        out[p] = colour.palette[c];
-        out[p + 1] = colour.palette[c + 1];
-        out[p + 2] = colour.palette[c + 2];
-        out[p + 3] = colour.paletteAlpha && index < colour.paletteAlpha.length ? colour.paletteAlpha[index] : 255;
-      }
+      if (!colour.palette || c + 2 >= colour.palette.length) return false;
+      out[p] = colour.palette[c];
+      out[p + 1] = colour.palette[c + 1];
+      out[p + 2] = colour.palette[c + 2];
+      out[p + 3] = colour.paletteAlpha && index < colour.paletteAlpha.length ? colour.paletteAlpha[index] : 255;
     } else if (colorType === 4) {
       const g = sample(row, i * 2, bitDepth);
       const a = sample(row, i * 2 + 1, bitDepth);
@@ -314,6 +310,7 @@ function convertRow(
       out[p + 3] = scaleSample(a, bitDepth);
     }
   }
+  return true;
 }
 
 /** Turns the inflated PNG datastream of one frame into straight alpha RGBA, or null when it ends early or is invalid. */
@@ -340,7 +337,7 @@ function rasterise(
       const row = inflated.slice(at, at + rowBytes);
       at += rowBytes;
       if (!unfilter(filter, row, prev, bpp)) return null;
-      convertRow(row, out, width, pass[1] + py * pass[3], pass[0], pass[2], pw, ihdr.bitDepth, ihdr.colorType, colour);
+      if (!convertRow(row, out, width, pass[1] + py * pass[3], pass[0], pass[2], pw, ihdr.bitDepth, ihdr.colorType, colour)) return null;
       prev = row;
     }
   }
@@ -443,6 +440,7 @@ export class ApngDecoder {
     let trns: Uint8Array | null = null;
     let animation: { frames: number; plays: number } | null = null;
     let sawIdat = false;
+    let sawImageData = false;
     let sawAnimationControl = false;
     let current: EncodedFrame | null = null;
     const frames: EncodedFrame[] = [];
@@ -473,11 +471,13 @@ export class ApngDecoder {
         sawAnimationControl = true;
       } else if (chunk.type === 'IDAT') {
         sawIdat = true;
+        sawImageData = true;
         if (current && (!current.dataKind || current.dataKind === 'idat')) {
           current.dataKind = 'idat';
           current.parts.push(chunk.data);
         }
       } else if (chunk.type === 'fdAT') {
+        sawImageData = true;
         if (chunk.data.length < 4) throw new Error('an APNG frame data chunk is too short');
         const sequence = u32(chunk.data, 0);
         if (sequence !== expectedSequence) throw new Error('the APNG sequence numbers are damaged or out of order');
@@ -487,8 +487,10 @@ export class ApngDecoder {
         current.dataKind = 'fdat';
         current.parts.push(chunk.data.subarray(4));
       } else if (chunk.type === 'PLTE') {
+        if (sawImageData || !chunk.data.length || chunk.data.length % 3 || chunk.data.length > 768) throw new Error('the PNG palette is missing, damaged or in the wrong place');
         palette = chunk.data;
       } else if (chunk.type === 'tRNS') {
+        if (sawImageData) throw new Error('the PNG transparency chunk is in the wrong place');
         trns = chunk.data;
       } else if (chunk.type === 'IEND') {
         sawIend = true;
@@ -500,6 +502,7 @@ export class ApngDecoder {
     if (!animation) throw new Error('the PNG is not animated');
     if (!animation.frames) throw new Error('the APNG declares no animation frames');
     if (!frames.length) throw new Error(parsed.truncated ? 'the APNG is cut short before its first complete frame' : 'the APNG has no animation frame data');
+    if (frames.length > animation.frames) throw new Error(`the APNG declares ${animation.frames} animation frames but contains ${frames.length}`);
     for (const frame of frames) {
       if (!frame.parts.length) throw new Error('an APNG frame has no picture data');
     }
@@ -524,8 +527,15 @@ export class ApngDecoder {
     }
     this.delayClamped = delayClamped;
     this.needsRestore = this.framesInFile.some(({ ctl }) => ctl.disposeOp === 2);
-    const transparentGray = this.ihdr.colorType === 0 && trns && trns.length >= 2 ? u16(trns, 0) : null;
-    const transparentRgb = this.ihdr.colorType === 2 && trns && trns.length >= 6 ? [u16(trns, 0), u16(trns, 2), u16(trns, 4)] as [number, number, number] : null;
+    if (this.ihdr.colorType === 3 && palette && palette.length / 3 > (1 << this.ihdr.bitDepth)) throw new Error('the indexed PNG palette has too many entries for its bit depth');
+    if (trns) {
+      if (this.ihdr.colorType === 0 && trns.length !== 2) throw new Error('the greyscale PNG transparency chunk has the wrong length');
+      if (this.ihdr.colorType === 2 && trns.length !== 6) throw new Error('the RGB PNG transparency chunk has the wrong length');
+      if (this.ihdr.colorType === 3 && palette && trns.length > palette.length / 3) throw new Error('the indexed PNG transparency chunk is longer than its palette');
+      if (this.ihdr.colorType === 4 || this.ihdr.colorType === 6) throw new Error('this PNG colour type cannot carry a transparency chunk');
+    }
+    const transparentGray = this.ihdr.colorType === 0 && trns ? u16(trns, 0) : null;
+    const transparentRgb = this.ihdr.colorType === 2 && trns ? [u16(trns, 0), u16(trns, 2), u16(trns, 4)] as [number, number, number] : null;
     this.colour = {
       palette,
       paletteAlpha: this.ihdr.colorType === 3 ? trns : null,

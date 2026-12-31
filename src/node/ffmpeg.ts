@@ -275,8 +275,12 @@ export interface OutputColor {
   range: 'tv' | 'pc';
   /** Labels not passed to the encoder because its option parser has no name for them. */
   omitted: string[];
+  /** True when the chosen pixels are limited range but the container cannot carry a range label. */
+  rangeUnlabeled?: boolean;
   /** Plain report text: what was written, and what had to be chosen. */
   note: string;
+  /** The part of `note` after its first sentence, for a report checked against the written file. */
+  explanation: string;
 }
 
 const BT601_MATRIX = new Set(['smpte170m', 'bt470bg']);
@@ -296,7 +300,7 @@ function defaultTransfer(matrix: string): string {
   return BT601_MATRIX.has(matrix) ? 'smpte170m' : 'bt709';
 }
 
-function colorName(value: string, transfer = false): string {
+export function colorName(value: string, transfer = false): string {
   if (transfer && value === 'bt470m') return 'gamma 2.2';
   if (transfer && value === 'bt470bg') return 'gamma 2.8';
   return ({
@@ -356,13 +360,28 @@ function h264ColorArgs(color: OutputColor): string | null {
   return `h264_metadata=colour_primaries=${primaries}:transfer_characteristics=${transfer}:matrix_coefficients=${matrix}:video_full_range_flag=${color.range === 'pc' ? 1 : 0}`;
 }
 
+let x264EncoderCache: boolean | undefined;
+
+/** Whether this ffmpeg has a libx264 encoder. Encoder detection is needed by both colour and codec choices. */
+function hasX264Encoder(): boolean {
+  x264EncoderCache ??= spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264') ?? false;
+  return x264EncoderCache;
+}
+
 /**
  * Colour labels for a reduced flash video. The filter works on RGB pictures, so the encoder converts them back to
  * YUV with the same matrix it writes into the file. HDR and wide gamut input has already been converted to sRGB for
  * the screen; its output is honestly labelled as sRGB, not as the source's wider or brighter colour space.
  */
-export function fixedOutputColor(info: Probe): OutputColor {
-  const range: 'tv' | 'pc' = info.range === 'pc' || /^yuvj/.test(info.pixFmt) ? 'pc' : 'tv';
+export function fixedOutputColor(info: Probe, opts: { out?: string; x264?: boolean } = {}): OutputColor {
+  const sourceFullRange = info.range === 'pc' || /^yuvj/.test(info.pixFmt);
+  let range: 'tv' | 'pc' = sourceFullRange ? 'pc' : 'tv';
+  const x264 = opts.x264 ?? hasX264Encoder();
+  // A MOV holds no range in its nclc colour atom, and unlike H.264 the MPEG-4 Part 2 bitstream carries none.
+  // Writing full range there makes every reader guess limited range and stretches the contrast. Write limited
+  // range instead: the labels are truthful and the displayed levels stay the same.
+  const fullRangeLimitedForMov = sourceFullRange && !x264 && !!opts.out?.toLowerCase().endsWith('.mov');
+  if (fullRangeLimitedForMov) range = 'tv';
   const hd = Math.min(info.width, info.height) >= 720;
   const sourceMatrix = namedColor(info.matrix);
   const sourcePrimaries = namedColor(info.primaries);
@@ -378,9 +397,7 @@ export function fixedOutputColor(info: Probe): OutputColor {
   const transfer = ENCODER_TRANSFER[wantedTransfer] ? wantedTransfer : '';
   if (wantedPrimaries && !primaries) omitted.push(`primaries label ${wantedPrimaries}`);
   if (wantedTransfer && !transfer) omitted.push(`transfer label ${wantedTransfer}`);
-  const primariesText = primaries ? `${colorName(primaries)} primaries` : 'no primaries label';
-  const transferText = transfer ? `${colorName(transfer, true)} transfer` : 'no transfer label';
-  const written = `Colour written as ${colorName(matrix)} matrix, ${primariesText}, ${transferText}, ${range === 'pc' ? 'full' : 'limited'} range.`;
+  const written = `Colour written as ${colorName(matrix)} matrix, ${colorName(primaries || wantedPrimaries)} primaries, ${colorName(transfer || wantedTransfer, true)} transfer, ${range === 'pc' ? 'full' : 'limited'} range.`;
   let explanation: string;
   if (hdr) {
     explanation = `The ${sourceTransfer === 'smpte2084' ? 'PQ' : 'HLG'} source was converted to sRGB before filtering, so the output is SDR and does not keep the HDR transfer.`;
@@ -394,13 +411,25 @@ export function fixedOutputColor(info: Probe): OutputColor {
   } else if (!sourcePrimaries || !sourceTransfer || !info.range) {
     explanation = `Missing colour labels were filled in for the source's matrix and size.`;
   } else {
-    explanation = `The labels match the source.`;
+    explanation = fullRangeLimitedForMov ? `The other labels match the source.` : `The labels match the source.`;
+  }
+  if (fullRangeLimitedForMov) {
+    explanation += " The source is full range, but this encoder and MOV container cannot label full range in a way players can read, so the copy's pixel values are limited range to keep the displayed levels even though the container carries no range label.";
   }
   if (omitted.length) {
     explanation += ` The ${omitted.join(' and ')} ${omitted.length === 1 ? 'was' : 'were'} left out because this ffmpeg has no encoder option word for ${omitted.length === 1 ? 'it' : 'them'}.`;
   }
   const scaleMatrix = matrix === 'bt470bg' ? 'smpte170m' : matrix === 'bt2020nc' ? 'bt2020' : matrix;
-  return { matrix, scaleMatrix, primaries, transfer, range, omitted, note: `${written} ${explanation}` };
+  return { matrix, scaleMatrix, primaries, transfer, range, omitted, ...(fullRangeLimitedForMov && { rangeUnlabeled: true }), note: `${written} ${explanation}`, explanation };
+}
+
+/** Decode one frame of a finished video exactly as ffmpeg reads it, as RGB. Null means no frame could be read. */
+export function firstFrameRgb(file: string): Uint8Array | null {
+  const r = spawnSync(bin('ffmpeg'), [
+    '-hide_banner', '-nostdin', '-v', 'error', '-i', localPath(file),
+    '-map', '0:v:0', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+  ], { maxBuffer: 64 << 20 });
+  return r.status === 0 && r.stdout.length >= 3 ? new Uint8Array(r.stdout) : null;
 }
 
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
@@ -675,7 +704,7 @@ function videoOutputArgs(
       else args.push(`-c${stream}`, 'aac', `-b${stream}`, '192k');
     }
   }
-  const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
+  const x264 = hasX264Encoder();
   if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
   else args.push('-c:v', 'mpeg4', '-q:v', '2');
   if (opts.timed) {
@@ -744,7 +773,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
     audioCodecs: info.audioCodecs,
     audioOffset: -(info.startTime ?? 0),
     timed: true,
-    color: fixedOutputColor(info),
+    color: fixedOutputColor(info, { out }),
   })], out);
   let last = -1;
   let pending: { frame: Uint8Array; time: number } | undefined;

@@ -6,8 +6,8 @@ import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
-import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, fixedOutputColor, probe } from './ffmpeg.ts';
-import type { DecodeStatus } from './ffmpeg.ts';
+import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, fixedOutputColor, probe } from './ffmpeg.ts';
+import type { DecodeStatus, OutputColor, Probe } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
 
@@ -287,9 +287,43 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
+/** Mean absolute RGB level difference, or null when the frames cannot be compared. */
+function meanByteDifference(a: Uint8Array, b: Uint8Array): number | null {
+  if (a.length !== b.length || !a.length) return null;
+  let total = 0;
+  for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i]);
+  return total / a.length;
+}
+
+function writtenColourSentence(actual: Probe): string {
+  const matrix = actual.matrix ? `${colorName(actual.matrix)} matrix` : 'no matrix label';
+  const primaries = actual.primaries ? `${colorName(actual.primaries)} primaries` : 'no primaries label';
+  const transfer = actual.transfer ? `${colorName(actual.transfer, true)} transfer` : 'no transfer label';
+  const range = actual.range === 'pc' ? 'full range' : actual.range === 'tv' ? 'limited range' : 'no range label';
+  return `Colour written as ${matrix}, ${primaries}, ${transfer}, ${range}.`;
+}
+
+/** A report sentence based on the file ffmpeg really wrote, not only on the labels it was asked to write. */
+function verifiedColorNote(color: OutputColor, written: Probe, firstFrameMeanDifference: number | null): string {
+  let explanation = color.explanation;
+  const mismatches: string[] = [];
+  if (written.matrix !== color.matrix) mismatches.push(`matrix is ${written.matrix || 'unlabelled'}, not ${color.matrix}`);
+  if (color.primaries && written.primaries !== color.primaries) mismatches.push(`primaries are ${written.primaries || 'unlabelled'}, not ${color.primaries}`);
+  if (color.transfer && written.transfer !== color.transfer) mismatches.push(`transfer is ${written.transfer || 'unlabelled'}, not ${color.transfer}`);
+  if (!color.rangeUnlabeled && written.range !== color.range) mismatches.push(`range is ${written.range || 'unlabelled'}, not ${color.range}`);
+  if (mismatches.length) {
+    explanation = explanation.replace(/The (?:other )?labels match the source\./, 'The labels in the written file do not all match the source.');
+    explanation += ` The written file differs from what was requested: ${mismatches.join('; ')}.`;
+  }
+  if (firstFrameMeanDifference !== null && firstFrameMeanDifference > 8) {
+    explanation += ` The first decoded frame is an average of ${firstFrameMeanDifference.toFixed(1)} levels away from the frame sent to the encoder, so players can show different brightness.`;
+  }
+  return `${writtenColourSentence(written)} ${explanation}`;
+}
+
 async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean, background?: [number, number, number]): Promise<{ timingWarning?: string; colorNote: string }> {
   const info = probe(input);
-  const color = fixedOutputColor(info);
+  const color = fixedOutputColor(info, { out });
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
   const w = Math.max(2, Math.round((info.width * k) / 2) * 2);
@@ -315,9 +349,14 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
       color,
     });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
+  let firstFiltered: Uint8Array | undefined;
   let finalDuration: number;
   try {
-    for await (const f of decodeVideo(input, w, h, { info, status, background })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
+    for await (const f of decodeVideo(input, w, h, { info, status, background })) {
+      const filtered = filter.process(f.data, f.t);
+      firstFiltered ??= filtered.slice();
+      await enc.write(filtered, f.sourceTime);
+    }
   } finally {
     const end = status.lastEnd ?? info.videoDuration;
     finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
@@ -330,16 +369,19 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
   if (status.frames !== before.media.frames) {
     throw new Error(`Read ${status.frames} frames while filtering ${input}, expected ${before.media.frames} from the initial screen`);
   }
+  const written = probe(out);
+  const writtenFirst = firstFrameRgb(out);
+  const firstFrameMeanDifference = firstFiltered && writtenFirst ? meanByteDifference(firstFiltered, writtenFirst) : null;
   let timingWarning: string | undefined;
   if (variableTiming) {
-    const writtenDuration = probe(out).videoDuration;
+    const writtenDuration = written.videoDuration;
     const expectedDuration = status.lastT + finalDuration;
     // The Matroska muxer rounds to milliseconds. Older ffmpeg encoders can drop much more.
     if (writtenDuration !== null && writtenDuration + 0.001 < expectedDuration) {
       timingWarning = `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
     }
   }
-  return { ...(timingWarning && { timingWarning }), colorNote: color.note };
+  return { ...(timingWarning && { timingWarning }), colorNote: verifiedColorNote(color, written, firstFrameMeanDifference) };
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {

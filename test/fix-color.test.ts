@@ -1,12 +1,13 @@
 // Colour labels of --fix output: the RGB to YUV conversion must match the label players will read.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, runCli } from './helpers.ts';
 
 const TIMEOUT = 30_000;
+const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 
 function ff(args: string[]): void {
   const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], {
@@ -17,7 +18,7 @@ function ff(args: string[]): void {
 
 function probed(file: string): Record<string, string> {
   const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
-    'stream=pix_fmt,color_space,color_transfer,color_primaries,color_range', '-of', 'json', file], {
+    'stream=codec_name,pix_fmt,color_space,color_transfer,color_primaries,color_range', '-of', 'json', file], {
     encoding: 'utf8', maxBuffer: 16 << 20, timeout: TIMEOUT, killSignal: 'SIGKILL',
   });
   assert.equal(r.status, 0, r.stderr || String(r.error));
@@ -216,6 +217,7 @@ test('VP9 and AV1 inputs get labelled output too', () => {
     assert.equal(stream.color_range, 'tv');
   }
 });
+
 for (const [encoderWord, probedWord] of [['gamma22', 'bt470m'], ['gamma28', 'bt470bg']] as const) {
   test(`a fixed BT.470 video accepts ffmpeg's transfer spelling: ${encoderWord}`, () => {
     const input = join(OUT, `fix-color-${encoderWord}.mkv`);
@@ -230,3 +232,32 @@ for (const [encoderWord, probedWord] of [['gamma22', 'bt470m'], ['gamma28', 'bt4
   });
 }
 
+function naturalFirst(file: string, out: string): Buffer {
+  ff(['-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', out]);
+  return readFileSync(out);
+}
+
+test('a full range MOV written by the fallback encoder keeps its levels and says limited range', { skip: noShell }, () => {
+  const input = join(OUT, 'fix-color-full-mov-input.mkv');
+  ff(['-f', 'lavfi', '-i', 'color=0x181818:s=64x64:r=30:d=1',
+    '-vf', 'scale=out_color_matrix=bt709:out_range=pc,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=pc,format=yuv420p',
+    '-c:v', 'ffv1', '-color_range', 'pc', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', input]);
+  assert.equal(probed(input).color_range, 'pc');
+  const real = spawnSync('sh', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' }).stdout.trim();
+  const wrapper = join(OUT, 'ffmpeg-no-x264.sh');
+  writeFileSync(wrapper, `#!/bin/sh\nif [ "$2" = "-encoders" ]; then "${real}" "$@" | grep -v libx264; else exec "${real}" "$@"; fi\n`);
+  chmodSync(wrapper, 0o755);
+  const out = join(OUT, 'fix-color-full-fallback.mov');
+  const run = runCli([input, '--fix', '--fix-out', out, '--json'], { FFMPEG_PATH: wrapper }, 90_000);
+  assert.equal(run.code, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  const stream = probed(out);
+  assert.equal(stream.codec_name, 'mpeg4');
+  assert.equal(stream.color_range, undefined, JSON.stringify(stream));
+  const source = naturalFirst(input, join(OUT, 'fix-color-full-source.rgb'));
+  const reduced = naturalFirst(out, join(OUT, 'fix-color-full-reduced.rgb'));
+  assert.ok(Math.abs(reduced[0] - source[0]) < 5, `red channel ${source[0]} became ${reduced[0]}`);
+  const notes = report.after.media.notes.join(' | ');
+  assert.ok(report.after.media.notes.some((n: string) => /Colour written as .*no range label/.test(n)), notes);
+  assert.ok(report.after.media.notes.some((n: string) => /pixel values are limited range/.test(n)), notes);
+});

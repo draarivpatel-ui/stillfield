@@ -278,8 +278,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   hundredths at about 45 a second, not raised).
 - **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. The reader checks the
   PNG signature, acTL before the first image data, increasing sequence numbers, frame bounds and the declared frame count.
-  A bad CRC in a critical or animation structure chunk is damage. A bad CRC in another ancillary chunk makes only that
-  chunk ignored, with a note, as browsers do; unknown ancillary chunks are ignored and bytes after IEND are ignored with
+  A bad CRC in a critical PNG chunk is damage. A bad CRC in an APNG control or data chunk is decoded leniently when
+  the structure is still readable, because at least one browser still shows that animation; it always carries a note and an
+  incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks are ignored and bytes after IEND are ignored with
   a note. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
   data. gAMA, iCCP, sRGB and cICP are treated exactly as they are for still PNG input: the numeric samples
   are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
@@ -295,10 +296,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
   a finite animation is never played more times than its own count. Transparent APNGs get the same second screen
   over `#000000` as transparent GIFs.
-  Damaged structure is never a pass. A bad critical or animation chunk CRC, impossible colour format, bad sequence
-  number, frame outside the canvas or missing palette is an input error. A frame count that does not match the file,
-  a missing IEND or a broken frame stays incomplete instead: every readable frame is screened, a compressed frame that
-  is corrupt, short or long is counted as damaged, and the warning never permits a plain pass. Node screening uses the
+  Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
+  number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is incomplete instead. A frame count that does not match the file,
+  a missing IEND or a broken frame stays incomplete instead: frames up to the declared count are screened, extra frames
+  are left unplayed as browsers do, a compressed frame that is corrupt, short or long is counted as damaged and shown as
+  transparent, and the warning never permits a plain pass. Node screening uses the
   same fixed 256 MiB decoded frame memory budget as GIF (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for
   larger animations. The web page materialises at most that much decoded APNG picture memory; past it the file is
   incomplete with a plain message. The canvas is capped at 2^24 pixels in both places. A browser without

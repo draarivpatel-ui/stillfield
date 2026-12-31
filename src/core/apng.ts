@@ -17,7 +17,7 @@ export interface ApngFrames {
   transparent: boolean;
   /** True when the chunk structure stops before IEND or the declared frames are not all present. */
   truncated: boolean;
-  /** Frames whose picture data could not be read in full; the previous picture is left in place for them. */
+  /** Frames whose picture data could not be read in full; a transparent frame rectangle is used for them, as browsers show it. */
   damagedFrames: number;
   /** Leniently accepted structure that is worth telling the person about. */
   notes: string[];
@@ -448,12 +448,18 @@ export class ApngDecoder {
     if (!parsed.chunks.length || parsed.chunks[0].type !== 'IHDR') throw new Error('the PNG is cut short before its header');
     const notes: string[] = [];
     const badAncillary: string[] = [];
+    const badAnimationCrc: string[] = [];
     const chunks: PngChunk[] = [];
     for (const chunk of parsed.chunks) {
       if (chunk.crcOk) {
         chunks.push(chunk);
-      } else if (chunkIsCritical(chunk.type) || chunkIsAnimationStructure(chunk.type)) {
+      } else if (chunkIsCritical(chunk.type)) {
         throw new Error(`the PNG is damaged: the ${chunk.type} chunk CRC does not match its data`);
+      } else if (chunkIsAnimationStructure(chunk.type)) {
+        // Firefox still plays an APNG whose acTL CRC is wrong, and Chromium still shows neighbouring frames when an
+        // fdAT CRC is wrong. Use the readable data so no browser-visible flash is missed; the file is incomplete below.
+        chunks.push(chunk);
+        badAnimationCrc.push(chunk.type);
       } else {
         badAncillary.push(chunk.type);
       }
@@ -461,6 +467,10 @@ export class ApngDecoder {
     if (badAncillary.length) {
       const names = [...new Set(badAncillary)].join(', ');
       notes.push(`The ${names} chunk${badAncillary.length === 1 ? '' : 's'} had a wrong CRC and ${badAncillary.length === 1 ? 'was' : 'were'} ignored, as browsers do.`);
+    }
+    if (badAnimationCrc.length) {
+      const names = [...new Set(badAnimationCrc)].join(', ');
+      notes.push(`The ${names} chunk${badAnimationCrc.length === 1 ? '' : 's'} had a wrong CRC; the readable animation was still checked and the file is incomplete.`);
     }
     if (parsed.bytesAfterIend) notes.push('The PNG has bytes after IEND; they were ignored, as browsers ignore them.');
     this.ihdr = validateIhdr(chunks[0].data);
@@ -554,13 +564,19 @@ export class ApngDecoder {
       break;
     }
     if (!completeFrames) throw new Error('the APNG is cut short before its first complete frame');
-    this.framesInFile = frames.slice(0, completeFrames);
+    const readableFrames = frames.slice(0, completeFrames);
+    // Chromium, Firefox and WebKit all stop at the declared frame count when extra frames are present.
+    this.framesInFile = readableFrames.slice(0, animation.frames);
     this.frameCount = this.framesInFile.length;
     this.declaredFrameCount = animation.frames;
     this.numPlays = animation.plays;
-    this.truncated = parsed.truncated || !sawIend || this.frameCount !== animation.frames;
-    if (this.frameCount !== animation.frames) {
-      notes.push(`The APNG declares ${animation.frames} frames but ${this.frameCount} readable frame${this.frameCount === 1 ? ' is' : 's are'} present; every readable frame was screened and the file is incomplete.`);
+    this.truncated = parsed.truncated || !sawIend || readableFrames.length !== animation.frames || badAnimationCrc.length > 0;
+    if (readableFrames.length !== animation.frames) {
+      if (readableFrames.length > animation.frames) {
+        notes.push(`The APNG declares ${animation.frames} frames but ${readableFrames.length} readable frames are present; the extra frames are not played by browsers and the file is incomplete.`);
+      } else {
+        notes.push(`The APNG declares ${animation.frames} frames but only ${this.frameCount} readable frame${this.frameCount === 1 ? ' is' : 's are'} present; the file is incomplete.`);
+      }
     }
     if (droppedIdatAfterFdat) {
       notes.push(`The APNG has ${droppedIdatAfterFdat} IDAT chunk${droppedIdatAfterFdat === 1 ? '' : 's'} after fdAT data in a frame; that order is invalid, so the IDAT data was not used.`);
@@ -671,10 +687,14 @@ export class ApngDecoder {
     for (const frame of this.framesInFile) {
       if (opts.limit !== undefined && emitted >= opts.limit) return;
       if (frame.ctl.disposeOp === 2) saved!.set(canvas);
-      const picture = await this.decodeFrame(frame);
+      let picture = await this.decodeFrame(frame);
       if (!picture) {
         state.damagedFrames++;
-      } else if (frame.ctl.blendOp === 1) {
+        // Chromium, Firefox and WebKit show a transparent rectangle for a frame whose compressed data cannot be
+        // read. Treating it as the previous picture can hide exactly the browser-visible transition we must measure.
+        picture = new Uint8Array(frame.ctl.width * frame.ctl.height * 4);
+      }
+      if (frame.ctl.blendOp === 1) {
         this.blendOver(canvas, picture, frame.ctl);
       } else {
         for (let y = 0; y < frame.ctl.height; y++) {

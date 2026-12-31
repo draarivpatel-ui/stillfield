@@ -367,7 +367,7 @@ async function openApng(file: string, bytes: Uint8Array, display: DisplaySpec, o
     delayClamped: playback.delayClamped,
     delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them. Other players may show them faster.',
     truncated: playback.truncated,
-    truncatedMessage: (frameCount) => `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${frameCount} frames were read and later frames may be missing.`,
+    truncatedMessage: (frameCount) => `The APNG is cut short, damaged, or does not hold its declared frames; ${frameCount} frames were read and later frames may be missing.`,
     damagedMessage: damagedApngCountMessage,
     structureNotes,
     cacheState: playback.cacheState,

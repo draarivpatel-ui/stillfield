@@ -725,7 +725,7 @@ function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
     delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them.',
     truncatedMessage: () => apng.memoryLimited
       ? (apng.notes.find((n) => n.includes('decoded picture memory')) ?? 'The APNG needs more decoded picture memory than the page allows, so the file is incomplete.')
-      : `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${apng.frames.length} frames were read and later frames may be missing.`,
+      : `The APNG is cut short, damaged, or does not hold its declared frames; ${apng.frames.length} frames were read and later frames may be missing.`,
     damagedMessage: () => damagedApngMessage(apng),
   };
 }

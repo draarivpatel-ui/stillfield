@@ -233,7 +233,7 @@ test('unimportant chunk damage and trailing bytes are notes, not refusals', asyn
   assert.ok(decodedTrailing.notes.some((n) => n.includes('bytes after IEND')));
 });
 
-test('a frame count mismatch is incomplete rather than fatal, and extra readable frames are still screened', async () => {
+test('a frame count mismatch is incomplete rather than fatal, and extra frames are left unplayed as browsers do', async () => {
   const two = makeApngRgba(4, 4, [
     { width: 4, height: 4, data: solid(4, 4, red) },
     { width: 4, height: 4, data: solid(4, 4, green) },
@@ -242,9 +242,9 @@ test('a frame count mismatch is incomplete rather than fatal, and extra readable
     new DataView(data.buffer, data.byteOffset).setUint32(0, 1);
   });
   const decodedExtra = await decodeApng(declaresOne);
-  assert.equal(decodedExtra.frames.length, 2);
+  assert.equal(decodedExtra.frames.length, 1);
   assert.equal(decodedExtra.truncated, true);
-  assert.deepEqual(px(decodedExtra.frames[1], 4, 0, 0), [0, 255, 0, 255]);
+  assert.ok(decodedExtra.notes.some((n) => n.includes('not played by browsers')));
 
   const declaresThree = mutateChunk(two, 'acTL', 0, (data) => {
     new DataView(data.buffer, data.byteOffset).setUint32(0, 3);
@@ -252,6 +252,41 @@ test('a frame count mismatch is incomplete rather than fatal, and extra readable
   const decodedMissing = await decodeApng(declaresThree);
   assert.equal(decodedMissing.frames.length, 2);
   assert.equal(decodedMissing.truncated, true);
+});
+
+/** Flips one byte of a chunk's data or CRC without repairing the CRC. */
+function damageChunk(bytes: Uint8Array, type: string, dataOffset: number | null): Uint8Array {
+  const out = bytes.slice();
+  let p = 8;
+  while (p + 8 <= out.length) {
+    const len = new DataView(out.buffer, out.byteOffset + p).getUint32(0);
+    const name = String.fromCharCode(out[p + 4], out[p + 5], out[p + 6], out[p + 7]);
+    if (name === type) {
+      out[p + 8 + (dataOffset ?? len + 3)] ^= 1;
+      return out;
+    }
+    p += 12 + len;
+  }
+  throw new Error(`${type} not found`);
+}
+
+test('readable APNG chunks with wrong CRCs are screened leniently but are always incomplete', async () => {
+  const good = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ]);
+  const badActl = damageChunk(good, 'acTL', null);
+  const decodedActl = await decodeApng(badActl);
+  assert.equal(decodedActl.frames.length, 2);
+  assert.equal(decodedActl.truncated, true);
+  assert.ok(decodedActl.notes.some((n) => n.includes('acTL') && n.includes('incomplete')));
+
+  const badFdat = damageChunk(good, 'fdAT', 4);
+  const decodedFdat = await decodeApng(badFdat);
+  assert.equal(decodedFdat.frames.length, 2);
+  assert.equal(decodedFdat.damagedFrames, 1);
+  assert.equal(decodedFdat.truncated, true);
+  assert.ok(decodedFdat.notes.some((n) => n.includes('fdAT') && n.includes('incomplete')));
 });
 
 test('IDAT after fdAT is ignored but always said', async () => {
@@ -325,6 +360,16 @@ test('damaged picture data is counted and never makes a pass', async () => {
   assert.equal(apng.damagedFrames, 1);
   assert.equal(apng.truncated, false);
   assert.deepEqual(px(apng.frames[1], 8, 0, 0), [255, 255, 255, 255]);
+
+  const redFirst = makeApngRgba(8, 8, [
+    { width: 8, height: 8, data: solid(8, 8, red) },
+    { width: 8, height: 8, data: solid(8, 8, green) },
+  ]);
+  const redDamaged = mutateChunk(redFirst, 'fdAT', 0, (data) => {
+    data[data.length - 1] ^= 0xff;
+  });
+  const decodedRedDamaged = await decodeApng(redDamaged);
+  assert.deepEqual(px(decodedRedDamaged.frames[1], 8, 0, 0), [255, 255, 255, 255]);
 
   const trailing = mutateChunk(good, 'fdAT', 0, (data) => {
     const grown = new Uint8Array(data.length + 1);

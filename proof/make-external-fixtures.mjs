@@ -116,7 +116,7 @@ function verifyFormat(file, colorType, bitDepth, interlace = 1, paletteDepthMayG
   const bytes = readFileSync(file);
   const h = ihdrOf(bytes);
   const depthOk = paletteDepthMayGrow && colorType === 3
-    ? h.bitDepth >= bitDepth && [1, 2, 4, 8].includes(h.bitDepth)
+    ? [1, 2, 4, 8].includes(h.bitDepth)
     : h.bitDepth === bitDepth;
   if (h.colorType !== colorType || !depthOk || h.interlace !== interlace) {
     throw new Error(`${file}: got colour ${h.colorType}/${h.bitDepth}/interlace ${h.interlace}, wanted ${colorType}/${bitDepth}/${interlace}`);
@@ -159,6 +159,16 @@ for (const [name, colorType, bitDepth] of transparencyFormats) {
   addFixture(`pngsuite-${name}`, png, 'PngSuite transparency file');
 }
 
+// pngcrush losslessly rewrites the same fifteen interlaced files with a second PNG tool. Exact format verification
+// proves that compression and chunk layout changed without changing colour type, bit depth or Adam7 layout.
+for (const [name, colorType, bitDepth] of formats) {
+  const input = join(WORK, `${name}.png`);
+  const output = join(WORK, `pngcrush-${name}.png`);
+  execFileSync('pngcrush', ['-q', '-noreduce', input, output], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const png = verifyFormat(output, colorType, bitDepth, 1);
+  addFixture(`pngcrush-${name}`, png, 'pngcrush lossless interlaced PNG rewrite');
+}
+
 // ImageMagick crops cover every size from 1 x 1 through 9 x 9. Formats rotate through the full legal list.
 let caseNumber = 0;
 for (let width = 1; width <= 9; width++) {
@@ -174,7 +184,7 @@ for (let width = 1; width <= 9; width++) {
       '-define', `png:color-type=${colorType}`,
       output,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
-    // A crop can use fewer palette entries than its source. ImageMagick may then need a larger legal indexed bit
+    // A crop can use fewer palette entries than its source. ImageMagick may then need a different legal indexed bit
     // depth; the uncropped PngSuite files above pin every exact depth, while these crops pin Adam7 edge geometry.
     const png = verifyFormat(output, colorType, bitDepth, 1, true);
     const actual = ihdrOf(png);
@@ -193,7 +203,7 @@ for (let filter = 0; filter <= 4; filter++) {
     '-interlace', 'None',
     '-define', 'png:bit-depth=8',
     '-define', 'png:color-type=6',
-    '-define', `png:compression-filter=${filter}`,
+    '-quality', `9${filter}`,
     output,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const png = verifyFormat(output, 6, 8, 0);

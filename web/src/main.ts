@@ -1,5 +1,5 @@
 // The Stillfield page. Media is decoded here frame by frame (never playing) and screened in a worker.
-import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, CLIPS } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
@@ -691,6 +691,8 @@ interface WebAnimation {
   transparent: boolean;
   truncated: boolean;
   damagedFrames: number;
+  notes: string[];
+  memoryLimited: boolean;
   kind: 'gif' | 'apng';
   label: 'GIF' | 'APNG';
   delayNote: string;
@@ -703,6 +705,8 @@ function fromGif(gif: ReturnType<typeof decodeGif>): WebAnimation {
     ...gif,
     plays: gif.loopCount === null ? 1 : gif.loopCount === 0 ? 0 : gif.loopCount + 1,
     looping: gif.loopCount !== null,
+    notes: [],
+    memoryLimited: false,
     kind: 'gif',
     label: 'GIF',
     delayNote: 'Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.',
@@ -719,32 +723,16 @@ function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
     kind: 'apng',
     label: 'APNG',
     delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them.',
-    truncatedMessage: () => `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${apng.frames.length} frames were read and later frames may be missing.`,
+    truncatedMessage: () => apng.memoryLimited
+      ? `The APNG needs more than 256 MiB of decoded picture memory. Only the first ${apng.frames.length} frames were read, so the file is incomplete.`
+      : `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${apng.frames.length} frames were read and later frames may be missing.`,
     damagedMessage: () => damagedApngMessage(apng),
   };
 }
 
-/** The number of full plays screened. `plays` is 0 for ever, otherwise a finite number of whole plays. */
-function animationPlaybackLoops(frameCount: number, total: number, plays: number, minSeconds = 6, minLoops = 2): number {
-  if (frameCount < 2) return 1;
-  const wanted = Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)));
-  return plays === 0 ? wanted : Math.min(plays, wanted);
-}
-
 /** Timestamps for analysing an animated image while looping, with a final hold marker. */
 function loopAnimationFrames(animation: WebAnimation): { frame: number; t: number }[] {
-  const total = animation.delays.reduce((a, b) => a + b, 0);
-  const loops = animationPlaybackLoops(animation.frames.length, total, animation.plays);
-  const out: { frame: number; t: number }[] = [];
-  let t = 0;
-  for (let l = 0; l < loops; l++) {
-    for (let i = 0; i < animation.frames.length; i++) {
-      out.push({ frame: i, t });
-      t += animation.delays[i];
-    }
-  }
-  if (animation.frames.length > 1) out.push({ frame: animation.frames.length - 1, t: t - 1e-3 });
-  return out;
+  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.plays);
 }
 
 async function sendAnimationFrames(
@@ -784,7 +772,7 @@ async function screenAnimation(blob: Blob, name: string, signal: AbortSignal, ki
   const display = displayFor(s.display, animation.width, animation.height, animation.kind);
   const total = animation.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / animation.frames.length);
   const fps = seq.length / total;
-  const baseNotes: string[] = [];
+  const baseNotes: string[] = animation.memoryLimited ? [] : [...animation.notes];
   if (animation.looping && animation.frames.length > 1) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (animation.delayClamped) baseNotes.push(animation.delayNote);
   if (extraFilesNote) {

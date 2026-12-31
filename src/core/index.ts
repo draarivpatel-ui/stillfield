@@ -27,6 +27,7 @@ export {
   SRGB_TO_LINEAR,
   DEFAULT_RED_BLACK_FLOOR,
 } from './color.ts';
+export { animationPlaybackLoops, animationLoopTimestamps } from './animation.ts';
 export { damagedGifMessage, decodeGif, loopGifFrames } from './gif.ts';
 export type { GifFrames } from './gif.ts';
 export { damagedApngMessage, decodeApng, loopApngFrames } from './apng.ts';

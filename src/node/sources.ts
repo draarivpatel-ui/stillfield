@@ -4,6 +4,7 @@ import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage } from '../core/apng.ts';
+import { animationPlaybackLoops } from '../core/animation.ts';
 import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -143,7 +144,7 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   if (IMAGE_EXT.has(ext)) {
     const bytes = readFileSync(input);
     if (isApng(bytes)) return openApng(input, bytes, display, opts);
-    return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
+    return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop, bytes);
   }
   return openVideo(input, display, opts);
 }
@@ -236,15 +237,10 @@ interface AlphaAnimation {
   truncated: boolean;
   truncatedMessage: (frameCount: number) => string;
   damagedMessage: (damagedFrames: number, frameCount: number) => string;
+  /** Leniently accepted or memory-related structure notes. */
+  structureNotes?: string[];
   cacheState: DecodeState | null;
   frames(state: DecodeState, opts: { reuse?: boolean }): Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
-}
-
-/** The number of full plays screened. `plays` is 0 for ever, otherwise a finite number of whole plays. */
-function animationPlaybackLoops(frameCount: number, total: number, plays: number, minSeconds = 6, minLoops = 2): number {
-  if (frameCount < 2) return 1;
-  const wanted = Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)));
-  return plays === 0 ? wanted : Math.min(plays, wanted);
 }
 
 function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptions, animation: AlphaAnimation): Source {
@@ -268,6 +264,7 @@ function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptio
     notes.push(animation.delayNote);
   }
   if (crop) notes.push(cropNote(crop));
+  if (animation.structureNotes) notes.push(...animation.structureNotes);
   const reasons: Reason[] = [];
   if (opts.maxSeconds !== undefined) {
     reasons.push({
@@ -354,6 +351,10 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
 
 async function openApng(file: string, bytes: Uint8Array, display: DisplaySpec, opts: OpenOptions): Promise<Source> {
   const playback = await ApngPlayback.create(new ApngDecoder(bytes, { background: opts.background }));
+  const structureNotes = [...playback.notes];
+  if (!playback.usesCache) {
+    structureNotes.push('The decoded pictures need more than 256 MiB, so the APNG was decoded picture by picture for each loop instead of being kept in memory.');
+  }
   return openLoopedAnimation(file, display, opts, {
     kind: 'apng',
     label: 'APNG',
@@ -368,6 +369,7 @@ async function openApng(file: string, bytes: Uint8Array, display: DisplaySpec, o
     truncated: playback.truncated,
     truncatedMessage: (frameCount) => `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${frameCount} frames were read and later frames may be missing.`,
     damagedMessage: damagedApngCountMessage,
+    structureNotes,
     cacheState: playback.cacheState,
     frames: (state, frameOpts) => playback.frames(state, frameOpts),
   });
@@ -393,9 +395,9 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
-function readPng(file: string): PNG {
+function readPng(file: string, bytes?: Uint8Array): PNG {
   refuseLfsPointer(file);
-  const buf = readFileSync(file);
+  const buf = bytes ?? readFileSync(file);
   if (isApng(buf)) {
     throw new Error(
       `${basename(file)} is an animated PNG (APNG). Screen it as its own file; it cannot be one frame of a PNG folder.`,
@@ -408,12 +410,12 @@ export function pngFiles(path: string): string[] {
   return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
 }
 
-function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec): Source {
+function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec, firstBytes?: Uint8Array): Source {
   const files = statSync(path).isDirectory()
     ? pngFiles(path).sort(naturalSort)
     : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
-  const first = readPng(files[0]);
+  const first = readPng(files[0], files.length === 1 ? firstBytes : undefined);
   const crop = cropSpec ? resolveCrop(cropSpec, first.width, first.height) : undefined;
   const contentWidth = crop?.width ?? first.width;
   const contentHeight = crop?.height ?? first.height;

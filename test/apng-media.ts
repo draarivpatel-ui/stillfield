@@ -208,31 +208,3 @@ export function scanlines(rows: Uint8Array[]): Uint8Array {
   return concat(rows.map((row) => concat([new Uint8Array([0]), row])));
 }
 
-const ADAM7 = [
-  [0, 0, 8, 8],
-  [4, 0, 8, 8],
-  [0, 4, 4, 8],
-  [2, 0, 2, 4],
-  [0, 2, 1, 2],
-  [1, 0, 1, 2],
-  [0, 1, 1, 1],
-] as const;
-
-/** Inflated Adam7 scanlines for an RGBA8 picture. */
-export function adam7Rgba(width: number, height: number, data: Uint8Array): Uint8Array {
-  const rows: Uint8Array[] = [];
-  for (const [x0, y0, xs, ys] of ADAM7) {
-    const pw = width > x0 ? Math.ceil((width - x0) / xs) : 0;
-    const ph = height > y0 ? Math.ceil((height - y0) / ys) : 0;
-    for (let py = 0; py < ph; py++) {
-      const row = new Uint8Array(1 + pw * 4);
-      for (let px = 0; px < pw; px++) {
-        const x = x0 + px * xs;
-        const y = y0 + py * ys;
-        row.set(data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4), 1 + px * 4);
-      }
-      rows.push(row);
-    }
-  }
-  return concat(rows);
-}

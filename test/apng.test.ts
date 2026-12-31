@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeApng, loopApngFrames, FlashAnalyzer } from '../src/core/index.ts';
+import { ApngDecoder } from '../src/core/apng.ts';
 import { OUT, runCli } from './helpers.ts';
-import { makeApngRgba, makeOneFrameApng, solid, packSamples, scanlines, adam7Rgba, pngChunk } from './apng-media.ts';
+import { makeApngRgba, makeOneFrameApng, solid, packSamples, scanlines, pngChunk } from './apng-media.ts';
+import { externalApngFixtures } from './apng-external-media.ts';
 
 const red: [number, number, number, number] = [255, 0, 0, 255];
 const green: [number, number, number, number] = [0, 255, 0, 255];
@@ -170,24 +172,123 @@ test('16 bit samples are scaled to 8 bit the way pngjs scales still PNGs', async
   assert.deepEqual(px(apng.frames[0], 1, 0, 0), [1, 1, 1, 255]);
 });
 
-test('Adam7 interlaced pictures land at the right pixels', async () => {
-  const width = 8;
-  const height = 8;
-  const data = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      data.set([x * 32, y * 32, 64 + x + y, 255], (y * width + x) * 4);
-    }
+test('independent interlaced writer files match the three browser consensus exactly', async () => {
+  const formats = new Set<string>();
+  const small = new Set<string>();
+  const filters = new Set<number>();
+  for (const fixture of externalApngFixtures) {
+    formats.add(`${fixture.colorType}/${fixture.bitDepth}`);
+    if (fixture.width <= 9 && fixture.height <= 9) small.add(`${fixture.width}x${fixture.height}`);
+    if (fixture.name.startsWith('imagemagick-filter')) filters.add(Number(fixture.name.slice('imagemagick-filter'.length, 'imagemagick-filter'.length + 1)));
+    const apng = await decodeApng(new Uint8Array(Buffer.from(fixture.apng, 'base64')));
+    assert.equal(apng.damagedFrames, 0, fixture.name);
+    assert.equal(apng.truncated, false, fixture.name);
+    assert.equal(apng.frames.length, 1, fixture.name);
+    assert.deepEqual([...apng.frames[0]], [...Buffer.from(fixture.rgba, 'base64')], fixture.name);
   }
-  const apng = await decodeApng(makeOneFrameApng({
-    width,
-    height,
-    colorType: 6,
-    bitDepth: 8,
-    interlace: 1,
-    scanlines: adam7Rgba(width, height, data),
-  }));
-  assert.deepEqual([...apng.frames[0]], [...data]);
+  assert.equal(small.size, 81, 'every size from 1 x 1 through 9 x 9 is present');
+  assert.deepEqual([...formats].sort(), [
+    '0/1', '0/16', '0/2', '0/4', '0/8',
+    '2/16', '2/8',
+    '3/1', '3/2', '3/4', '3/8',
+    '4/16', '4/8',
+    '6/16', '6/8',
+  ]);
+  assert.deepEqual([...filters].sort(), [0, 1, 2, 3, 4]);
+});
+
+/** Inserts an ancillary chunk directly after IHDR. */
+function insertAfterIhdr(bytes: Uint8Array, type: string, data: Uint8Array): Uint8Array {
+  const part = pngChunk(type, data);
+  const out = new Uint8Array(bytes.length + part.length);
+  out.set(bytes.slice(0, 33), 0);
+  out.set(part, 33);
+  out.set(bytes.slice(33), 33 + part.length);
+  return out;
+}
+
+test('unimportant chunk damage and trailing bytes are notes, not refusals', async () => {
+  const good = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ]);
+  const gamma = Buffer.alloc(4);
+  gamma.writeUInt32BE(45455, 0);
+  const withGamma = insertAfterIhdr(good, 'gAMA', gamma);
+  const badGammaCrc = withGamma.slice();
+  badGammaCrc[33 + 8] ^= 1; // change gAMA data without changing its CRC
+  const decodedBadCrc = await decodeApng(badGammaCrc);
+  assert.equal(decodedBadCrc.frames.length, 2);
+  assert.equal(decodedBadCrc.truncated, false);
+  assert.ok(decodedBadCrc.notes.some((n) => n.includes('gAMA') && n.includes('ignored')));
+
+  const unknown = insertAfterIhdr(good, 'prVw', new Uint8Array([1, 2, 3]));
+  assert.equal((await decodeApng(unknown)).frames.length, 2);
+
+  const trailing = new Uint8Array(good.length + 7);
+  trailing.set(good);
+  trailing.set([1, 2, 3, 4, 5, 6, 7], good.length);
+  const decodedTrailing = await decodeApng(trailing);
+  assert.equal(decodedTrailing.frames.length, 2);
+  assert.ok(decodedTrailing.notes.some((n) => n.includes('bytes after IEND')));
+});
+
+test('a frame count mismatch is incomplete rather than fatal, and extra readable frames are still screened', async () => {
+  const two = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ]);
+  const declaresOne = mutateChunk(two, 'acTL', 0, (data) => {
+    new DataView(data.buffer, data.byteOffset).setUint32(0, 1);
+  });
+  const decodedExtra = await decodeApng(declaresOne);
+  assert.equal(decodedExtra.frames.length, 2);
+  assert.equal(decodedExtra.truncated, true);
+  assert.deepEqual(px(decodedExtra.frames[1], 4, 0, 0), [0, 255, 0, 255]);
+
+  const declaresThree = mutateChunk(two, 'acTL', 0, (data) => {
+    new DataView(data.buffer, data.byteOffset).setUint32(0, 3);
+  });
+  const decodedMissing = await decodeApng(declaresThree);
+  assert.equal(decodedMissing.frames.length, 2);
+  assert.equal(decodedMissing.truncated, true);
+});
+
+test('IDAT after fdAT is ignored but always said', async () => {
+  const bytes = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ], { separateDefault: true });
+  // Insert a stray IDAT just before IEND, while the second frame already holds fdAT data.
+  const stray = pngChunk('IDAT', new Uint8Array([0]));
+  const atIend = bytes.length - 12;
+  const out = new Uint8Array(bytes.length + stray.length);
+  out.set(bytes.slice(0, atIend), 0);
+  out.set(stray, atIend);
+  out.set(bytes.slice(atIend), atIend + stray.length);
+  const decoded = await decodeApng(out);
+  assert.equal(decoded.frames.length, 2);
+  assert.ok(decoded.notes.some((n) => n.includes('IDAT') && n.includes('fdAT')));
+});
+
+test('a JavaScript runtime without DecompressionStream names the browser limit and the command line', () => {
+  const bytes = makeApngRgba(2, 2, [{ width: 2, height: 2, data: solid(2, 2, red) }]);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'DecompressionStream');
+  Object.defineProperty(globalThis, 'DecompressionStream', { value: undefined, configurable: true, writable: true });
+  try {
+    assert.throws(() => new ApngDecoder(bytes), /cannot check animated PNGs.*DecompressionStream.*command line/);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'DecompressionStream', descriptor);
+  }
+});
+
+test('the decoded-picture memory cap stops materialisation with an incomplete note', async () => {
+  const bytes = makeApngRgba(4, 4, Array.from({ length: 4 }, () => ({ width: 4, height: 4, data: solid(4, 4, red) })));
+  const decoded = await decodeApng(bytes, { maxDecodedBytes: 4 * 4 * 4 * 2 });
+  assert.equal(decoded.frames.length, 2);
+  assert.equal(decoded.memoryLimited, true);
+  assert.equal(decoded.truncated, true);
+  assert.ok(decoded.notes.some((n) => n.includes('decoded picture memory') && n.includes('incomplete')));
 });
 
 /** Replaces the nth chunk of one type with changed data and a correct CRC. */

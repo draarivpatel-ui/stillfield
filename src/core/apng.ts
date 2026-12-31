@@ -1,5 +1,6 @@
 // Animated PNG decoding with disposal and blending. The PNG and APNG structure is read here, so that damaged
 // data is noticed. Works in Node and the browser through DecompressionStream; no Node APIs are used.
+import { animationLoopTimestamps, animationPlaybackLoops as sharedAnimationPlaybackLoops } from './animation.ts';
 
 export interface ApngFrames {
   width: number;
@@ -18,6 +19,10 @@ export interface ApngFrames {
   truncated: boolean;
   /** Frames whose picture data could not be read in full; the previous picture is left in place for them. */
   damagedFrames: number;
+  /** Leniently accepted structure that is worth telling the person about. */
+  notes: string[];
+  /** True when the decoded-picture memory limit stopped materialisation before every frame. */
+  memoryLimited: boolean;
 }
 
 /** What one decoding pass learns from the pictures themselves. */
@@ -26,8 +31,11 @@ export interface ApngDecodeState {
   damagedFrames: number;
 }
 
-/** Pixels of the whole canvas above which a few bytes can ask for half a gigabyte of RGBA. Browsers refuse these too. */
-const MAX_CANVAS_PIXELS = 1 << 27;
+/**
+ * Pixels of the whole canvas above which a few compressed bytes can ask for too much RGBA and scanline memory.
+ * This lower cap keeps a whole decode pass below the fixed memory budget documented with APNG_FRAME_CACHE_BYTES.
+ */
+const MAX_CANVAS_PIXELS = 1 << 24;
 
 /**
  * Decoded RGBA bytes of every picture in an APNG below which screening keeps the pictures instead of replaying the
@@ -95,11 +103,11 @@ function ascii(b: Uint8Array, p: number): string {
 }
 
 /** Reads the whole PNG chunks. `truncated` means a declared chunk or its CRC reaches past the end of the bytes. */
-function readChunks(bytes: Uint8Array): { chunks: PngChunk[]; truncated: boolean; badCrc: boolean } {
+function readChunks(bytes: Uint8Array): { chunks: PngChunk[]; truncated: boolean; bytesAfterIend: number } {
   const chunks: PngChunk[] = [];
   let p = 8;
   let truncated = false;
-  let badCrc = false;
+  let bytesAfterIend = 0;
   while (p < bytes.length) {
     if (p + 8 > bytes.length) {
       truncated = true;
@@ -121,12 +129,23 @@ function readChunks(bytes: Uint8Array): { chunks: PngChunk[]; truncated: boolean
     for (let i = 0; i < head.length; i++) c = CRC_TABLE[(c ^ head[i]) & 255] ^ (c >>> 8);
     for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 255] ^ (c >>> 8);
     crcOk = ((c ^ 0xffffffff) >>> 0) === expected;
-    badCrc ||= !crcOk;
     chunks.push({ type, data, crcOk });
     p += 12 + len;
-    if (type === 'IEND') break;
+    if (type === 'IEND') {
+      bytesAfterIend = bytes.length - p;
+      break;
+    }
   }
-  return { chunks, truncated, badCrc };
+  return { chunks, truncated, bytesAfterIend };
+}
+
+function chunkIsCritical(type: string): boolean {
+  return type[0] >= 'A' && type[0] <= 'Z';
+}
+
+/** Animation chunks are ancillary by PNG's name bits, but losing one changes the animation rather than metadata. */
+function chunkIsAnimationStructure(type: string): boolean {
+  return type === 'acTL' || type === 'fcTL' || type === 'fdAT';
 }
 
 function parseControl(data: Uint8Array): FrameControl {
@@ -180,10 +199,10 @@ const ADAM7 = [
   [0, 0, 8, 8],
   [4, 0, 8, 8],
   [0, 4, 4, 8],
-  [2, 0, 2, 4],
-  [0, 2, 1, 2],
-  [1, 0, 1, 2],
-  [0, 1, 1, 1],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
 ] as const;
 
 function passSize(width: number, height: number, pass: readonly [number, number, number, number] | number[]): [number, number] {
@@ -417,6 +436,8 @@ export class ApngDecoder {
   readonly delayClamped: boolean;
   /** True when the chunk structure stops before IEND or the declared frames are not all present. */
   readonly truncated: boolean;
+  /** Leniently accepted structure that is worth telling the person about. */
+  readonly notes: string[];
   private readonly ihdr: Ihdr;
   private readonly framesInFile: EncodedFrame[];
   private readonly colour: PngColourState;
@@ -428,11 +449,30 @@ export class ApngDecoder {
     opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
   ) {
     this.background = opts.background ?? [255, 255, 255];
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser cannot check animated PNGs because it has no DecompressionStream. Use the Stillfield command line.');
+    }
     if (bytes.length < 8 || PNG_SIG.some((v, i) => bytes[i] !== v)) throw new Error('the file is not a PNG');
     const parsed = readChunks(bytes);
     if (!parsed.chunks.length || parsed.chunks[0].type !== 'IHDR') throw new Error('the PNG is cut short before its header');
-    if (parsed.badCrc) throw new Error('the PNG is damaged: a chunk CRC does not match its data');
-    this.ihdr = validateIhdr(parsed.chunks[0].data);
+    const notes: string[] = [];
+    const badAncillary: string[] = [];
+    const chunks: PngChunk[] = [];
+    for (const chunk of parsed.chunks) {
+      if (chunk.crcOk) {
+        chunks.push(chunk);
+      } else if (chunkIsCritical(chunk.type) || chunkIsAnimationStructure(chunk.type)) {
+        throw new Error(`the PNG is damaged: the ${chunk.type} chunk CRC does not match its data`);
+      } else {
+        badAncillary.push(chunk.type);
+      }
+    }
+    if (badAncillary.length) {
+      const names = [...new Set(badAncillary)].join(', ');
+      notes.push(`The ${names} chunk${badAncillary.length === 1 ? '' : 's'} had a wrong CRC and ${badAncillary.length === 1 ? 'was' : 'were'} ignored, as browsers do.`);
+    }
+    if (parsed.bytesAfterIend) notes.push('The PNG has bytes after IEND; they were ignored, as browsers ignore them.');
+    this.ihdr = validateIhdr(chunks[0].data);
     this.width = this.ihdr.width;
     this.height = this.ihdr.height;
 
@@ -446,13 +486,14 @@ export class ApngDecoder {
     const frames: EncodedFrame[] = [];
     let expectedSequence = 0;
     let sawIend = false;
+    let droppedIdatAfterFdat = 0;
     const finish = () => {
       if (current) {
         frames.push(current);
         current = null;
       }
     };
-    for (const chunk of parsed.chunks.slice(1)) {
+    for (const chunk of chunks.slice(1)) {
       if (chunk.type === 'acTL') {
         if (sawIdat || sawAnimationControl || animation || chunk.data.length !== 8) throw new Error('the APNG animation control chunk is missing or damaged');
         animation = { frames: u32(chunk.data, 0), plays: u32(chunk.data, 4) };
@@ -479,6 +520,8 @@ export class ApngDecoder {
         if (current && (!current.dataKind || current.dataKind === 'idat')) {
           current.dataKind = 'idat';
           current.parts.push(chunk.data);
+        } else if (current?.dataKind === 'fdat') {
+          droppedIdatAfterFdat++;
         }
       } else if (chunk.type === 'fdAT') {
         sawImageData = true;
@@ -510,7 +553,6 @@ export class ApngDecoder {
     if (!animation) throw new Error('the PNG is not animated');
     if (!animation.frames) throw new Error('the APNG declares no animation frames');
     if (!frames.length) throw new Error(parsed.truncated ? 'the APNG is cut short before its first complete frame' : 'the APNG has no animation frame data');
-    if (frames.length > animation.frames) throw new Error(`the APNG declares ${animation.frames} animation frames but contains ${frames.length}`);
     const structurallyIncomplete = parsed.truncated || !sawIend;
     let completeFrames = frames.length;
     for (let i = 0; i < frames.length; i++) {
@@ -521,11 +563,18 @@ export class ApngDecoder {
       break;
     }
     if (!completeFrames) throw new Error('the APNG is cut short before its first complete frame');
-    this.framesInFile = frames.slice(0, Math.min(animation.frames, completeFrames));
+    this.framesInFile = frames.slice(0, completeFrames);
     this.frameCount = this.framesInFile.length;
     this.declaredFrameCount = animation.frames;
     this.numPlays = animation.plays;
     this.truncated = parsed.truncated || !sawIend || this.frameCount !== animation.frames;
+    if (this.frameCount !== animation.frames) {
+      notes.push(`The APNG declares ${animation.frames} frames but ${this.frameCount} readable frame${this.frameCount === 1 ? ' is' : 's are'} present; every readable frame was screened and the file is incomplete.`);
+    }
+    if (droppedIdatAfterFdat) {
+      notes.push(`The APNG has ${droppedIdatAfterFdat} IDAT chunk${droppedIdatAfterFdat === 1 ? '' : 's'} after fdAT data in a frame; that order is invalid, so the IDAT data was not used.`);
+    }
+    this.notes = notes;
     this.decodedPictureBytes = this.width * this.height * 4 * this.frameCount;
     this.delays = [];
     let delayClamped = false;
@@ -617,7 +666,7 @@ export class ApngDecoder {
    */
   async *frames(
     state: ApngDecodeState = { transparent: false, damagedFrames: 0 },
-    opts: { reuse?: boolean; workspace?: ApngDecodeWorkspace } = {},
+    opts: { reuse?: boolean; workspace?: ApngDecodeWorkspace; limit?: number } = {},
   ): AsyncGenerator<Uint8Array, void, undefined> {
     state.transparent = false;
     state.damagedFrames = 0;
@@ -628,7 +677,9 @@ export class ApngDecoder {
     canvas.fill(0);
     const reused = opts.reuse ? (opts.workspace?.reused ?? new Uint8Array(width * height * 4)) : null;
     const saved = this.needsRestore ? (opts.workspace?.saved ?? new Uint8Array(width * height * 4)) : null;
+    let emitted = 0;
     for (const frame of this.framesInFile) {
+      if (opts.limit !== undefined && emitted >= opts.limit) return;
       if (frame.ctl.disposeOp === 2) saved!.set(canvas);
       const picture = await this.decodeFrame(frame);
       if (!picture) {
@@ -652,6 +703,7 @@ export class ApngDecoder {
         out[p + 3] = 255;
       }
       yield out;
+      emitted++;
       if (frame.ctl.disposeOp === 1) {
         for (let y = frame.ctl.y; y < frame.ctl.y + frame.ctl.height; y++) {
           for (let x = frame.ctl.x; x < frame.ctl.x + frame.ctl.width; x++) {
@@ -682,6 +734,7 @@ export class ApngPlayback {
   readonly numPlays: number;
   readonly delayClamped: boolean;
   readonly truncated: boolean;
+  readonly notes: string[];
   readonly usesCache: boolean;
   /** What the one materializing decode learned, present only in cache mode. */
   readonly cacheState: ApngDecodeState | null;
@@ -699,6 +752,7 @@ export class ApngPlayback {
     this.numPlays = decoder.numPlays;
     this.delayClamped = decoder.delayClamped;
     this.truncated = decoder.truncated;
+    this.notes = decoder.notes;
     this.usesCache = (mode ?? (decoder.decodedPictureBytes <= APNG_FRAME_CACHE_BYTES ? 'cache' : 'replay')) === 'cache';
     this.decoder = this.usesCache ? null : decoder;
     this.cacheState = null;
@@ -752,23 +806,38 @@ export class ApngPlayback {
  */
 export async function decodeApng(
   bytes: Uint8Array,
-  opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
+  opts: { background?: [number, number, number]; clampDelays?: boolean; maxDecodedBytes?: number } = {},
 ): Promise<ApngFrames> {
   const decoder = new ApngDecoder(bytes, opts);
   const state: ApngDecodeState = { transparent: false, damagedFrames: 0 };
   const frames: Uint8Array[] = [];
-  for await (const frame of decoder.frames(state)) frames.push(frame);
+  const maxDecodedBytes = opts.maxDecodedBytes ?? APNG_FRAME_CACHE_BYTES;
+  const bytesPerFrame = decoder.width * decoder.height * 4;
+  const framesToRead = Math.min(decoder.frameCount, Math.floor(maxDecodedBytes / bytesPerFrame));
+  for await (const frame of decoder.frames(state, { limit: framesToRead })) frames.push(frame);
+  const memoryLimited = frames.length < decoder.frameCount;
+  const notes = [...decoder.notes];
+  if (memoryLimited) {
+    notes.push(`The animated PNG needs more than ${Math.floor(maxDecodedBytes / (1024 * 1024))} MiB of decoded picture memory. Only the first ${frames.length} of ${decoder.frameCount} frames were read, so the file is incomplete.`);
+  }
   return {
     width: decoder.width,
     height: decoder.height,
     frames,
-    delays: decoder.delays,
+    delays: decoder.delays.slice(0, frames.length),
     numPlays: decoder.numPlays,
     delayClamped: decoder.delayClamped,
     transparent: state.transparent,
-    truncated: decoder.truncated,
+    truncated: decoder.truncated || memoryLimited,
     damagedFrames: state.damagedFrames,
+    notes,
+    memoryLimited,
   };
+}
+
+/** The warning when decoded-picture memory stops an APNG before every frame. */
+export function memoryLimitedApngMessage(readFrames: number, frameCount: number): string {
+  return `The animated PNG needs more than ${Math.floor(APNG_FRAME_CACHE_BYTES / (1024 * 1024))} MiB of decoded picture memory. Only the first ${readFrames} of ${frameCount} frames were read, so the file is incomplete.`;
 }
 
 /** The warning for a number of damaged APNG frames. */
@@ -783,9 +852,7 @@ export function damagedApngMessage(apng: ApngFrames): string {
 
 /** The number of full loops analysed for an APNG. numPlays is a count of whole plays, 0 for ever. */
 export function apngPlaybackLoops(frameCount: number, total: number, numPlays: number, minSeconds = 6, minLoops = 2): number {
-  if (frameCount < 2) return 1;
-  const wanted = Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)));
-  return numPlays === 0 ? wanted : Math.min(numPlays, wanted);
+  return sharedAnimationPlaybackLoops(frameCount, total, numPlays, minSeconds, minLoops);
 }
 
 /**
@@ -798,17 +865,5 @@ export function loopApngFrames(
   minSeconds = 6,
   minLoops = 2,
 ): { frame: number; t: number }[] {
-  const total = apng.delays.reduce((a, b) => a + b, 0);
-  const loops = apngPlaybackLoops(apng.frames.length, total, apng.numPlays, minSeconds, minLoops);
-  const out: { frame: number; t: number }[] = [];
-  let t = 0;
-  for (let l = 0; l < loops; l++) {
-    for (let i = 0; i < apng.frames.length; i++) {
-      out.push({ frame: i, t });
-      t += apng.delays[i];
-    }
-  }
-  // a final sample at the end of the last frame, so the last frame's display time is counted
-  if (apng.frames.length > 1) out.push({ frame: apng.frames.length - 1, t: t - 1e-3 });
-  return out;
+  return animationLoopTimestamps(apng.frames.length, apng.delays, apng.numPlays, minSeconds, minLoops);
 }

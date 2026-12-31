@@ -40,7 +40,7 @@ function imageData(i) {
   }
   return zlib.deflateSync(Buffer.concat(Array.from({ length: H }, () => row)), { level: 9 });
 }
-function clockApng(delayMs, plays = 0, frames = LEVELS) {
+function clockApng(delayNum, plays = 0, frames = LEVELS, delayDen = 1000) {
   const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
@@ -53,7 +53,7 @@ function clockApng(delayMs, plays = 0, frames = LEVELS) {
   const ctl = () => {
     const c = Buffer.alloc(26);
     c.writeUInt32BE(seq++, 0); c.writeUInt32BE(W, 4); c.writeUInt32BE(H, 8);
-    c.writeUInt16BE(delayMs, 20); c.writeUInt16BE(1000, 22);
+    c.writeUInt16BE(delayNum, 20); c.writeUInt16BE(delayDen, 22);
     return chunk('fcTL', c);
   };
   parts.push(ctl(), chunk('IDAT', imageData(0)));
@@ -101,10 +101,10 @@ function analyse(raw) {
     samples: samples.length,
   };
 }
-async function measureTiming(kind, delayMs, plays, seconds) {
+async function measureTiming(kind, delayNum, plays, seconds, delayDen = 1000) {
   const page = await kind.newPage({ viewport: { width: 32, height: 32 } });
   try {
-    const src = 'data:image/png;base64,' + clockApng(delayMs, plays).toString('base64');
+    const src = 'data:image/png;base64,' + clockApng(delayNum, plays, LEVELS, delayDen).toString('base64');
     await page.setContent(`<body style="margin:0"><img id=im src="${src}" width=16 height=16></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
     await page.waitForTimeout(200);
@@ -224,7 +224,7 @@ async function writerProof() {
     const decoded = await decodeApng(bytes);
     let ffmpeg = { frames: decoded.frames.length, first: [...decoded.frames[0].slice(0, 4)], second: [...decoded.frames[1].slice(0, 4)], structure: apngStructure(bytes) };
     try {
-      const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', 'proof-files/ffmpeg.png', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 << 20 });
+      const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', 'proof-files/ffmpeg.png', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 << 20 });
       const size = decoded.width * decoded.height * 4;
       const count = Math.floor(raw.length / size);
       let mismatches = 0;
@@ -277,6 +277,10 @@ for (const [name, launcher] of Object.entries(browsers)) {
       result.browsers[name].plays[`plays${plays}`] = await measureTiming(b, 20, plays, plays ? 5.5 : 4);
       console.error(`${name} plays ${plays}: still ${result.browsers[name].plays[`plays${plays}`].stillAfter}`);
     }
+    result.browsers[name].timing['delay1/6'] = await measureTiming(b, 1, 0, 5, 6);
+    console.error(`${name} delay 1/6: ${result.browsers[name].timing['delay1/6'].fps} fps`);
+    result.browsers[name].timing['delay20den0'] = await measureTiming(b, 20, 0, 4, 0);
+    console.error(`${name} delay 20 denominator 0: ${result.browsers[name].timing['delay20den0'].fps} fps`);
   } catch (e) {
     result.browsers[name].error = e instanceof Error ? e.message : String(e);
     console.error(`${name}: ${result.browsers[name].error}`);

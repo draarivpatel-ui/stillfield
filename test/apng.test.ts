@@ -323,15 +323,18 @@ test('known red flash rates are measured in small and large APNGs', () => {
       assert.notEqual(r.code, 2, `${rate} Hz ${label}: ${r.stdout}${r.stderr}`);
       assert.equal(r.code, label === 'large' ? 1 : 0, `${rate} Hz ${label}: exit ${r.code}`);
       const rep = JSON.parse(r.stdout);
-      assert.ok(Math.abs(rep.red.maxFlashesPerSecond - rate) < 0.1, `${rate} Hz ${label}: got ${rep.red.maxFlashesPerSecond}`);
       assert.equal(rep.media.kind, 'apng');
       if (label === 'large') {
+        assert.ok(Math.abs(rep.red.maxFlashesPerSecond - rate) < 0.1, `${rate} Hz ${label}: got ${rep.red.maxFlashesPerSecond}`);
         assert.equal(rep.wcag231, 'fail');
         assert.ok(rep.red.maxAreaRatio >= 1, `large area ratio ${rep.red.maxAreaRatio}`);
         assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'red-flash'));
       } else {
         assert.equal(rep.wcag231, 'pass');
         assert.ok(rep.red.maxAreaRatio < 1, `small area ratio ${rep.red.maxAreaRatio}`);
+        const small = rep.reasons.find((x: { code: string; peakFlashesPerSecond?: number }) => x.code === 'small-frame');
+        assert.ok(small, `small-frame warning missing: ${JSON.stringify(rep.reasons)}`);
+        assert.ok(Math.abs(small.peakFlashesPerSecond - rate) < 0.1, `${rate} Hz small warning: got ${small.peakFlashesPerSecond}`);
       }
     }
   }

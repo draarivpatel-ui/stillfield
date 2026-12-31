@@ -386,7 +386,7 @@ test('a fragmented MP4 cut after a moof and before its mdat header is incomplete
     assert.equal(r.code, 2, `tail ${tail}: ${r.stdout.slice(0, 300)}${r.stderr}`);
     const rep = JSON.parse(r.stdout);
     assert.equal(rep.complete, false, `tail ${tail}: ${codes(rep)}`);
-    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && (/end of this video file is missing/.test(x.message) || /partial file/.test(x.message))), `tail ${tail}: ${JSON.stringify(rep.reasons)}`);
+    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /end of this video file is missing/.test(x.message)), `tail ${tail}: ${JSON.stringify(rep.reasons)}`);
   }
 });
 

@@ -194,6 +194,37 @@ function pixelCases() {
   };
 }
 
+/** Hand-computed white-background truth for the small composition cases. Nothing here calls or copies the decoder. */
+function expectedPixelFrames() {
+  const blue = [0, 0, 255, 255];
+  const red = [255, 0, 0, 255];
+  const green = [0, 255, 0, 255];
+  const white = [255, 255, 255, 255];
+  const blended = [128, 0, 127, 255];
+  const solidFrame = (color) => {
+    const out = new Uint8Array(8 * 8 * 4);
+    for (let p = 0; p < out.length; p += 4) out.set(color, p);
+    return out;
+  };
+  const withRect = (base, x0, y0, w, h, color) => {
+    const out = base.slice();
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) out.set(color, (y * 8 + x) * 4);
+    return out;
+  };
+  const blueFrame = solidFrame(blue);
+  const redPatch = withRect(blueFrame, 2, 2, 4, 4, red);
+  const clearedPatch = withRect(withRect(blueFrame, 2, 2, 4, 4, white), 6, 6, 2, 2, green);
+  const restoredPatch = withRect(blueFrame, 6, 6, 2, 2, green);
+  const transparentSource = withRect(blueFrame, 0, 0, 4, 4, white);
+  return {
+    opaque: [blueFrame, solidFrame(green)],
+    blendOver: [blueFrame, solidFrame(blended)],
+    blendSourceTransparent: [blueFrame, transparentSource],
+    disposeBackground: [blueFrame, redPatch, clearedPatch],
+    disposePrevious: [blueFrame, redPatch, restoredPatch],
+  };
+}
+
 async function browserPixels(kind, bytes, frames) {
   const page = await kind.newPage({ viewport: { width: 32, height: 32 } });
   try {
@@ -217,19 +248,33 @@ async function browserPixels(kind, bytes, frames) {
 
 async function pixelProof(kind) {
   const out = {};
+  const truth = expectedPixelFrames();
   for (const [name, bytes] of Object.entries(pixelCases())) {
+    const expectedFrames = truth[name];
     const decoded = await decodeApng(new Uint8Array(bytes));
-    const seen = await browserPixels(kind, bytes, decoded.frames.length);
+    if (decoded.frames.length !== expectedFrames.length) throw new Error(`${name}: Stillfield decoded ${decoded.frames.length} frames, expected ${expectedFrames.length}`);
+    let decoderMismatches = 0;
+    let decoderFirstDiff = null;
+    for (let i = 0; i < expectedFrames.length; i++) {
+      for (let p = 0; p < expectedFrames[i].length; p++) {
+        const d = Math.abs(decoded.frames[i][p] - expectedFrames[i][p]);
+        if (d) {
+          decoderMismatches++;
+          decoderFirstDiff ??= { frame: i, byte: p, stillfield: decoded.frames[i][p], expected: expectedFrames[i][p] };
+        }
+      }
+    }
+    const seen = await browserPixels(kind, bytes, expectedFrames.length);
     let best = null;
-    for (let offset = 0; offset < decoded.frames.length; offset++) {
+    for (let offset = 0; offset < expectedFrames.length; offset++) {
       let mismatches = 0;
       let maxDiff = 0;
       let firstDiff = null;
       const perFrame = [];
       const browserFirst = [];
       const proofFirst = [];
-      for (let i = 0; i < decoded.frames.length; i++) {
-        const expected = decoded.frames[(i + offset) % decoded.frames.length];
+      for (let i = 0; i < expectedFrames.length; i++) {
+        const expected = expectedFrames[(i + offset) % expectedFrames.length];
         let frameMismatches = 0;
         browserFirst.push([...(seen[i] ?? []).slice(0, 4)]);
         proofFirst.push([...expected.slice(0, 4)]);
@@ -238,13 +283,13 @@ async function pixelProof(kind) {
           if (d) {
             mismatches++;
             frameMismatches++;
-            firstDiff ??= { frame: i, byte: p, browser: seen[i]?.[p], ours: expected[p] };
+            firstDiff ??= { frame: i, byte: p, browser: seen[i]?.[p], expected: expected[p] };
           }
           maxDiff = Math.max(maxDiff, d);
         }
         perFrame.push(frameMismatches);
       }
-      const result = { frames: decoded.frames.length, mismatches, maxDiff, perFrame, firstDiff, browserFirst, proofFirst, phaseOffset: offset };
+      const result = { frames: expectedFrames.length, mismatches, maxDiff, perFrame, firstDiff, browserFirst, proofFirst, phaseOffset: offset, decoderMismatches, decoderFirstDiff };
       if (!best || mismatches < best.mismatches) best = result;
     }
     out[name] = best;

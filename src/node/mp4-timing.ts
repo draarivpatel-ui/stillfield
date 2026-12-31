@@ -55,27 +55,66 @@ export interface Mp4Structure {
   complete: boolean;
 }
 
-/** The top level MP4 box structure: whether fragments are present and whether every box ends inside the file. */
+interface TopBoxScan {
+  kind: 'box' | 'truncated' | 'unknown';
+  box?: Box;
+  type?: string;
+}
+
+const TRUNCATED_FRAGMENT_BOXES = new Set(['moof', 'mdat', 'sidx', 'styp', 'emsg', 'prft', 'mfra', 'free', 'skip', 'uuid']);
+
+/** Read a top level box header. A short, invalid or unreadable header is unknown, not proof of a cut. */
+function scanTopBox(fd: number, pos: number, limit: number): TopBoxScan {
+  if (limit - pos < 8) return { kind: 'unknown' };
+  const hdr = Buffer.allocUnsafe(8);
+  if (!readExact(fd, hdr, pos, 8)) return { kind: 'unknown' };
+  const size32 = hdr.readUInt32BE(0);
+  const type = hdr.toString('latin1', 4, 8);
+  let headerSize = 8;
+  let size: number;
+  if (size32 === 1) {
+    if (limit - pos < 16) return { kind: 'unknown' };
+    const ext = Buffer.allocUnsafe(8);
+    if (!readExact(fd, ext, pos + 8, 8)) return { kind: 'unknown' };
+    const big = ext.readBigUInt64BE(0);
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) return { kind: 'unknown' };
+    size = Number(big);
+    headerSize = 16;
+  } else if (size32 === 0) {
+    size = limit - pos;
+  } else {
+    size = size32;
+  }
+  if (size < headerSize) return { kind: 'unknown' };
+  const end = pos + size;
+  if (end > limit) return { kind: 'truncated', type };
+  return { kind: 'box', box: { type, dataStart: pos + headerSize, end } };
+}
+
+/** The top level MP4 box structure: whether fragments are present and whether a known box is cut off. */
 export function mp4Structure(file: string): Mp4Structure {
   let fd: number;
   try {
     fd = openSync(file, 'r');
   } catch {
-    return { fragmented: false, complete: false };
+    return { fragmented: false, complete: true };
   }
   let fragmented = false;
   try {
     const fileSize = fstatSync(fd).size;
     let pos = 0;
     while (pos < fileSize) {
-      const box = readBox(fd, pos, fileSize);
-      if (!box) return { fragmented, complete: false };
-      if (box.type === 'moof') fragmented = true;
-      pos = box.end;
+      const scan = scanTopBox(fd, pos, fileSize);
+      if (scan.kind === 'unknown') return { fragmented, complete: true };
+      if (scan.kind === 'truncated') {
+        return { fragmented, complete: !TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '') };
+      }
+      if (scan.box?.type === 'moof') fragmented = true;
+      pos = scan.box?.end ?? fileSize;
     }
     return { fragmented, complete: true };
   } catch {
-    return { fragmented, complete: false };
+    return { fragmented, complete: true };
   } finally {
     closeSync(fd);
   }
@@ -83,27 +122,7 @@ export function mp4Structure(file: string): Mp4Structure {
 
 /** True when a readable top level fragment box is present, even if a later box is cut off. */
 export function mp4HasFragments(file: string): boolean {
-  let fd: number;
-  try {
-    fd = openSync(file, 'r');
-  } catch {
-    return false;
-  }
-  try {
-    const fileSize = fstatSync(fd).size;
-    let pos = 0;
-    while (pos < fileSize) {
-      const box = readBox(fd, pos, fileSize);
-      if (!box) return false;
-      if (box.type === 'moof') return true;
-      pos = box.end;
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    closeSync(fd);
-  }
+  return mp4Structure(file).fragmented;
 }
 
 function readChildren(fd: number, start: number, end: number): Box[] | null {

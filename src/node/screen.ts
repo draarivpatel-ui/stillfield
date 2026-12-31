@@ -137,11 +137,11 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
     });
   }
-  if (st?.truncatedMp4) {
+  if (st?.truncatedMp4 && st.errors.length === 0) {
     out.push({
       code: 'incomplete',
       level: 'warn',
-      message: 'The fragmented MP4 ends inside a box, so the file is cut short or damaged; frames after that point were not screened.',
+      message: 'The fragmented MP4 ends inside a box and is cut short.',
     });
   }
   if (st && st.errors.length) {

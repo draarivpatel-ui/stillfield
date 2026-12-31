@@ -24,6 +24,19 @@ const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
+const lastMdat = (buf: Buffer): { start: number; end: number } | null => {
+  let pos = 0;
+  let last: { start: number; end: number } | null = null;
+  while (pos + 8 <= buf.length) {
+    const size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (size < 8 || pos + size > buf.length) break;
+    if (type === 'mdat') last = { start: pos, end: pos + size };
+    pos += size;
+  }
+  return last;
+};
+
 test('--red-floor changes detection of dark red flashes in a video', () => {
   const raw = join(OUT, 'dark-red.rgb');
   const input = join(OUT, 'dark-red.mp4');
@@ -344,18 +357,10 @@ test('a fragmented MP4 that ends inside a box is incomplete even when the shown 
   assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
 
   const buf = readFileSync(input);
-  let pos = 0;
-  let lastMdat: { start: number; end: number } | null = null;
-  while (pos + 8 <= buf.length) {
-    const size = buf.readUInt32BE(pos);
-    const type = buf.toString('latin1', pos + 4, pos + 8);
-    if (size < 8 || pos + size > buf.length) break;
-    if (type === 'mdat') lastMdat = { start: pos, end: pos + size };
-    pos += size;
-  }
-  assert.ok(lastMdat, 'the fragmented file should have an mdat box');
+  const last = lastMdat(buf);
+  assert.ok(last, 'the fragmented file should have an mdat box');
   const cut = join(OUT, 'frag-two-track-structure-cut.mp4');
-  const cutAt = Math.floor((lastMdat.start + 8 + lastMdat.end) / 2);
+  const cutAt = Math.floor((last.start + 8 + last.end) / 2);
   writeFileSync(cut, buf.subarray(0, cutAt));
   assert.equal(mp4LastSampleTiming(cut), null, 'the cut file should fail MP4 box completeness');
 
@@ -363,7 +368,31 @@ test('a fragmented MP4 that ends inside a box is incomplete even when the shown 
   assert.equal(r.code, 2, r.stdout.slice(0, 300) + r.stderr);
   const rep = JSON.parse(r.stdout);
   assert.equal(rep.complete, false, codes(rep));
-  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box/.test(x.message)), JSON.stringify(rep.reasons));
+  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box and is cut short/.test(x.message)), JSON.stringify(rep.reasons));
+});
+
+
+test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', () => {
+  const input = join(OUT, 'frag-tail-clean.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '60',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '1000000', input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
+  const buf = readFileSync(input);
+  const endings: [string, Buffer][] = [
+    ['four zero bytes', Buffer.alloc(4)],
+    ['512 zero bytes', Buffer.alloc(512)],
+    ['an ID3v1 tag', Buffer.concat([Buffer.from('TAG', 'latin1'), Buffer.alloc(125)])],
+    ['appended text', Buffer.from('a note appended by a tool', 'latin1')],
+  ];
+  for (const [name, tail] of endings) {
+    assert.equal(tail.length, name === 'an ID3v1 tag' ? 128 : tail.length);
+    const file = join(OUT, `frag-tail-${tail.length}-${name.includes('text') ? 'text' : name.includes('ID3') ? 'id3' : 'zero'}.mp4`);
+    writeFileSync(file, Buffer.concat([buf, tail]));
+    const r = runCli([file, '--display', '64x64', '--json']);
+    assert.equal(r.code, 0, `${name}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, true, `${name}: ${codes(JSON.parse(r.stdout))}`);
+  }
 });
 
 test('--fix-out that names the input by another spelling or link is refused, input untouched', async () => {

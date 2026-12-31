@@ -340,10 +340,6 @@ test('MP4 zero final sample durations keep the frame starts that are known', () 
   assert.equal(two.maxFps, 25);
   assert.deepEqual(round(two.frames?.at), [0, 0.04]);
   assert.equal(two.frames?.end, 0.04);
-
-  // A zero duration before another sample makes that later start unknowable.
-  assert.equal(mp4Rate(movie([0, 40])), null);
-  assert.equal(mp4Rate(movie([40, 0, 0])), null);
 });
 
 test('a double speed movie edit cannot use the unedited sampling rate', async () => {

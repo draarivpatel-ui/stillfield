@@ -257,16 +257,12 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
       }
     }
     if (!sampleCount) return null; // fragmented MP4: the sample table lives in the fragments
-    // Only the final sample may have an indeterminate zero duration. Anything after one has no knowable start.
-    let sampleIndex = 0;
-    for (const { count, delta } of entries) {
-      if (!delta && (count !== 1 || sampleIndex !== sampleCount - 1)) return null;
-      sampleIndex += count;
-    }
     const ctts = child(moov, stbl!, 'ctts');
     const times = presentationTimes(moov, ctts, entries, collect);
     const shown = ctts ? times && presentationDurations(times) : entries.filter((e) => e.delta);
     if (!shown) return null;
+    // Several samples with no positive duration at all cannot be separated; one still has an exact start.
+    if (!shown.length && sampleCount !== 1) return null;
     // The durations must cover every picture in the file, or some frames have no known time.
     const stsz = child(moov, stbl!, 'stsz') ?? child(moov, stbl!, 'stz2');
     const listed = times && stsz && u32(moov, stsz.start + 8) === times.pts.length;

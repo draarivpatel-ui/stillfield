@@ -93,11 +93,11 @@ const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
 
 /** How the report names timing read from the container, without inventing a rate the file does not give. */
-function fileRateNote(rate: FrameRate | null | undefined): string {
+function fileRateNote(rate: FrameRate | null | undefined, readFrom = true): string {
   if (!rate) return '';
   const where = rate.container === 'mp4' ? 'MP4' : 'WebM';
   if (!(rate.fps > 0)) return ` (frame times read from the ${where} file, which gives no frame rate)`;
-  return ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${where} file)`;
+  return ` (frame rate ${rate.fps.toFixed(3)} fps${readFrom ? `, read from the ${where} file` : ''})`;
 }
 const changingPlace = (w: WorstWindow) => w.code === 'general-spatial-flash' || w.code === 'red-spatial-flash';
 
@@ -411,7 +411,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     runJob(signal, async (w) => {
       try {
         if (!saved && rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
-          const own = [`Decoded by this browser with WebCodecs at each frame's own time${fileRateNote(rate)}.`, ...notes];
+          const own = [`Decoded by this browser with WebCodecs at each frame's own time${fileRateNote(rate, false)}.`, ...notes];
           let started = false;
           const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, () => {
             post(w, { ...start, media: { ...media, notes: own }, reasons });

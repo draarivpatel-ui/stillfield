@@ -250,6 +250,8 @@ class MeanScale {
   private readonly sums: Float64Array;
   /** Number of analysis cells in each window (edge blocks can be partial). */
   private readonly den: Float64Array;
+  /** Reciprocal of `den`, so the mean is a multiplication in the hot loop. */
+  private readonly invDen: Float64Array;
   private readonly anchor: Float32Array;
   private readonly ext: Float32Array;
   private readonly prev: Float32Array;
@@ -271,6 +273,7 @@ class MeanScale {
     this.rows = new Float64Array(this.xW * bH);
     this.sums = new Float64Array(this.nWin);
     this.den = new Float64Array(this.nWin);
+    this.invDen = new Float64Array(this.nWin);
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
     this.prev = new Float32Array(this.nWin);
@@ -280,6 +283,7 @@ class MeanScale {
     this.head = new Uint8Array(this.nWin);
     this.count = new Uint8Array(this.nWin);
     this.fillSums(blockCells, this.den);
+    for (let i = 0; i < this.nWin; i++) this.invDen[i] = 1 / this.den[i];
   }
 
   /** Sums the block values in every measured window position, first across each row and then down each column. */
@@ -337,10 +341,10 @@ class MeanScale {
   step(lumBlocks: Float64Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     this.fillSums(lumBlocks, this.sums);
     const cutoff = time - 1 + EPS;
-    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums } = this;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, invDen, sums } = this;
     for (let i = 0; i < this.nWin; i++) {
       let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
-      const v = sums[i] / den[i];
+      const v = sums[i] * invDen[i];
       if (frame === 0) {
         A[i] = v;
         E[i] = v;

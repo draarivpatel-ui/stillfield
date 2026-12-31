@@ -392,9 +392,10 @@ test('only a known fragmented MP4 box header proves that the file ends inside a 
     return tail;
   };
 
-  for (const type of ['moof', 'mdat', 'sidx', 'styp', 'emsg', 'prft', 'mfra', 'free', 'skip', 'uuid']) {
+  for (const type of ['moof', 'mdat']) {
     assert.equal(withTail(`cut-${type}`, shortBox(type)).complete, false, `${type} should prove a cut`);
   }
+  assert.equal(withTail('wrong-sized-free', shortBox('free')).complete, true, 'a free box says nothing about pictures');
   const large = Buffer.alloc(17);
   large.writeUInt32BE(1, 0);
   large.write('mdat', 4, 4, 'latin1');
@@ -417,14 +418,18 @@ test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', 
     '-video_track_timescale', '30000', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '1000000', input);
   assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
   const buf = readFileSync(input);
+  const wrongFree = Buffer.alloc(8);
+  wrongFree.writeUInt32BE(100, 0);
+  wrongFree.write('free', 4, 4, 'latin1');
   const endings: [string, Buffer][] = [
     ['four zero bytes', Buffer.alloc(4)],
     ['512 zero bytes', Buffer.alloc(512)],
     ['an ID3v1 tag', Buffer.concat([Buffer.from('TAG', 'latin1'), Buffer.alloc(125)])],
+    ['a free box with a wrong size', wrongFree],
     ['appended text', Buffer.from('a note appended by a tool', 'latin1')],
   ];
   for (const [name, tail] of endings) {
-    const file = join(OUT, `frag-tail-${tail.length}-${name.includes('text') ? 'text' : name.includes('ID3') ? 'id3' : 'zero'}.mp4`);
+    const file = join(OUT, `frag-tail-${tail.length}-${name.includes('text') ? 'text' : name.includes('ID3') ? 'id3' : name.includes('free') ? 'free' : 'zero'}.mp4`);
     writeFileSync(file, Buffer.concat([buf, tail]));
     const r = runCli([file, '--display', '64x64', '--json']);
     assert.equal(r.code, 0, `${name}: ${r.stdout.slice(0, 300)}${r.stderr}`);

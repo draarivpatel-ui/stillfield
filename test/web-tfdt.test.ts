@@ -21,7 +21,7 @@ test('a saved part of a fragmented stream reads as the browser shows it, and a f
   // so the first tfdt is 2 s and no edit list compensates (empty_moov writes none).
   const base = numberedClip(join(root, 'base.mp4'), 180, 30, { bf: 0, g: 30, movflags: FLAGS });
   const file = join(root, 'saved.mp4');
-  writeFileSync(file, dropFirstFragments(readFileSync(base), 2));
+  writeFileSync(file, zeroFinalFragmentDuration(dropFirstFragments(readFileSync(base), 2)));
   const total = packetCount(file);
 
   // The reader's first and last frame times must equal what the browser shows, or the page would
@@ -37,6 +37,7 @@ test('a saved part of a fragmented stream reads as the browser shows it, and a f
   const r = await readNumbers(file);
   assert.equal(r.error, '', 'the page errored on the file');
   assert.equal(new Set(r.numbers).size, total, `only ${new Set(r.numbers).size} of ${total} frames looked at`);
+  assert.match(r.notes, /last picture length unknown/);
 
   // The same cut applied to a clip that flashes at 4 Hz: it fails in the page.
   const flashBase = join(root, 'flash-base.mp4');

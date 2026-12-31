@@ -36,7 +36,7 @@ interface TopBoxScan {
   type?: string;
 }
 
-const TRUNCATED_FRAGMENT_BOXES = new Set(['moof', 'mdat', 'sidx', 'styp', 'emsg', 'prft', 'mfra', 'free', 'skip', 'uuid']);
+const TRUNCATED_FRAGMENT_BOXES = new Set(['moof', 'mdat']);
 
 /** Read a top level box header. A short, invalid or unreadable header is unknown, not proof of a cut. */
 function scanTopBox(fd: number, pos: number, limit: number): TopBoxScan {

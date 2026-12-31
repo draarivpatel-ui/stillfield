@@ -442,7 +442,9 @@ test('transparent GIF passing both screens mentions both white and #000000 in me
   const rep = JSON.parse(r.stdout);
   assert.equal(rep.wcag231, 'pass');
   assert.ok(
-    rep.media.notes.includes('Transparent pixels were screened over white and over #000000.'),
+    rep.media.notes.includes(
+      'The GIF has transparent pixels; they were screened over white and over #000000. On the command line, use --background to set the colour behind them.',
+    ),
     rep.media.notes.join(' | '),
   );
 

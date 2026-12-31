@@ -777,10 +777,9 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
                     });
                     return false;
                   }
-                  const whiteNoteIndex = white.before.media.notes.indexOf('Transparent pixels were screened over white.');
-                  const bothNote = 'Transparent pixels were screened over white and over #000000.';
-                  if (whiteNoteIndex >= 0) white.before.media.notes[whiteNoteIndex] = bothNote;
-                  else white.before.media.notes.push(bothNote);
+                  white.before.media.notes = white.before.media.notes.map((n) =>
+                    n.replace('were screened over white.', 'were screened over white and over #000000.'),
+                  );
                   current = white;
                   render(current);
                   return true;

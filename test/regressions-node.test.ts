@@ -815,6 +815,29 @@ test('a fragmented MP4 cut into its first moof is incomplete and --fix writes no
   }
 });
 
+test('a sidx that indexes media past the end makes the CLI incomplete', () => {
+  for (const [label, flags] of [
+    ['dash', 'dash+frag_keyframe'],
+    ['global', 'frag_keyframe+dash+global_sidx'],
+  ] as const) {
+    const input = join(OUT, `sidx-${label}-source.mp4`);
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p',
+      '-movflags', flags, input);
+    assert.equal(mp4Structure(input).complete, true, `${label}: the whole indexed file should be complete`);
+    const buf = readFileSync(input);
+    const boxes = scanTopBoxes(buf);
+    assert.ok(boxes.some((x) => x.type === 'sidx'), `${label}: no sidx box`);
+    const lastMoof = boxes.map((x) => x.type).lastIndexOf('moof');
+    assert.ok(lastMoof >= 0, `${label}: no moof box`);
+    const cut = join(OUT, `sidx-${label}-cut.mp4`);
+    writeFileSync(cut, buf.subarray(0, boxes[lastMoof].start));
+    assert.equal(mp4Structure(cut).complete, false, `${label}: the sidx still lists media bytes beyond EOF`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, false, `${label}: ${r.stdout.slice(0, 200)}`);
+  }
+});
 
 test('HDR alpha is composited before bright light is counted', () => {
   const convert = srgbConverter('smpte2084', 'bt2020', [255, 255, 255]);

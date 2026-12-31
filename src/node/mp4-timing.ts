@@ -1,6 +1,7 @@
 // Reads the video track's sample count and final sample duration directly from ISO BMFF (MP4/MOV) boxes.
 // Skips mdat payloads with positional reads so large files take constant memory, and rejects any truncated box.
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { MAX_SIDX, sidxReach } from '../core/sidx.ts';
 
 export interface Mp4SampleTiming {
   samples: number;
@@ -379,6 +380,21 @@ export function mp4Structure(file: string): Mp4Structure {
         fragmented = true;
         moofBoxes.push(box);
       } else if (box.type === 'moov') moovBox = box;
+      else if (box.type === 'sidx') {
+        // A segment index is itself part of the fragmented layout. Its references are consecutive
+        // bytes after the box, whether they are media segments or nested indexes. When their own
+        // sizes reach past the end of the file, the file proves that bytes are missing even when the
+        // download stopped exactly at a box boundary.
+        fragmented = true;
+        const len = box.end - box.dataStart;
+        if (len <= MAX_SIDX) {
+          const sidx = Buffer.allocUnsafe(len);
+          if (readExact(fd, sidx, box.dataStart, len)) {
+            const reach = sidxReach(sidx, 0, len);
+            if (reach !== null && reach > fileSize - box.end) return { fragmented, complete: false };
+          }
+        }
+      }
       pos = box.end;
     }
     const missingMedia = fragmentMediaPastEnd(fd, moofBoxes, moovBox, fileSize);

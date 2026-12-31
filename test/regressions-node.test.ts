@@ -542,6 +542,48 @@ test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', 
 });
 
 
+test('healthy ordinary MP4 box layouts are complete', () => {
+  const input = join(OUT, 'healthy-layout-moov-end.mp4');
+  ff('-f', 'lavfi', '-i', 'color=black:s=64x64:r=30:d=1',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', input);
+  const ordinary = readFileSync(input);
+  assert.equal(scanTopBoxes(ordinary).at(-1)?.type, 'moov', 'this ordinary MP4 should have its moov at the end');
+  assert.equal(mp4Structure(input).complete, true, 'a moov at the end is a healthy ordinary layout');
+  let r = runCli([input, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+
+  const fast = join(OUT, 'healthy-layout-faststart.mp4');
+  ff('-i', input, '-c', 'copy', '-movflags', '+faststart', fast);
+  const fastbuf = readFileSync(fast);
+  const fastboxes = scanTopBoxes(fastbuf);
+  const media = fastboxes.at(-1);
+  assert.equal(media?.type, 'mdat', 'the faststart copy should end in its media box');
+
+  const spacer = (type: string) => {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(8, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  const withSpace = join(OUT, 'healthy-layout-free-skip.mp4');
+  writeFileSync(withSpace, Buffer.concat([fastbuf, spacer('free'), spacer('skip')]));
+  assert.equal(mp4Structure(withSpace).complete, true, 'free and skip boxes are healthy filler');
+  r = runCli([withSpace, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+
+  const zeroEnd = Buffer.from(fastbuf);
+  assert.ok(media && zeroEnd.readUInt32BE(media.start) === media.end - media.start, 'the media box should use a 32 bit size');
+  zeroEnd.writeUInt32BE(0, media!.start);
+  const zeroFile = join(OUT, 'healthy-layout-mdat-size0.mp4');
+  writeFileSync(zeroFile, zeroEnd);
+  assert.equal(mp4Structure(zeroFile).complete, true, 'an mdat of size 0 reaches exactly the end of the file');
+  r = runCli([zeroFile, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+});
+
 test('a sound cut after the last picture is incomplete only in a fragmented MP4', () => {
   const videoEnd = (file: string): number => {
     const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file], { encoding: 'utf8' });

@@ -1308,6 +1308,33 @@ test('a dash recording stopped exactly between two segments is not provably cut'
   assert.equal(await cutShort(new Blob([cut])), 'cut');
 });
 
+test('healthy ordinary MP4 box layouts stay whole in the web cut check', async () => {
+  const input = make('web-layout-moov-end.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']);
+  const ordinary = readFileSync(input);
+  assert.equal(topLevelBoxes(ordinary).at(-1)?.type, 'moov', 'this ordinary MP4 should have its moov at the end');
+  assert.equal(await cutShort(await openAsBlob(input)), 'whole');
+
+  const fast = make('web-layout-faststart.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
+  const fastbuf = readFileSync(fast);
+  const boxes = topLevelBoxes(fastbuf);
+  const media = boxes.at(-1);
+  assert.equal(media?.type, 'mdat', 'the faststart file should end in its media box');
+  assert.equal(await cutShort(await openAsBlob(fast)), 'whole');
+
+  const spacer = (type: string) => {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(8, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  assert.equal(await cutShort(new Blob([fastbuf, spacer('free'), spacer('skip')])), 'whole', 'free and skip boxes are healthy filler');
+
+  const zeroEnd = Buffer.from(fastbuf);
+  assert.ok(media && zeroEnd.readUInt32BE(media.start) === media.end - media.start, 'the media box should use a 32 bit size');
+  zeroEnd.writeUInt32BE(0, media!.start);
+  assert.equal(await cutShort(new Blob([zeroEnd])), 'whole', 'an mdat of size 0 reaches exactly the end of the file');
+});
+
 test('WebM uses the VP9 key frame profile and bit depth when the track has no CodecPrivate', async () => {
   const file = make('vp9-10.webm', '8', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-pix_fmt', 'yuv420p10le']);
   const rate = await detectFrameRate(await openAsBlob(file), true);

@@ -457,8 +457,11 @@ export class FlashAnalyzer {
   private meanDirtyRows: Uint8Array;
   /** Number of dirty block rows up to each row, for quick window tests. */
   private meanDirtyPrefix: Int32Array;
-  /** Linear luminance summed into blocks for each single row of cells, kept so an unchanged row need not be read again. */
+  /** Linear luminance summed into blocks for each single row of cells, kept so only changed pairs need work. */
   private lumBlockRows: Float64Array;
+  /** Block columns with a changed pair in the block row now being read. */
+  private meanDirtyCols: Uint8Array;
+  private meanDirtyColList: Int32Array;
   /** Number of analysis cells in each block (edge blocks can be partial). */
   private blockCells: Int32Array;
   private meanField?: MeanScale;
@@ -572,6 +575,8 @@ export class FlashAnalyzer {
     this.meanDirtyRows = new Uint8Array(this.bH);
     this.meanDirtyPrefix = new Int32Array(this.bH + 1);
     this.lumBlockRows = new Float64Array(this.gridH * this.bW);
+    this.meanDirtyCols = new Uint8Array(this.bW);
+    this.meanDirtyColList = new Int32Array(this.bW);
     this.blockCells = new Int32Array(nBlocks);
     for (let by = 0; by < this.bH; by++) {
       const ch = Math.min(BLOCK_CELLS, this.gridH - by * BLOCK_CELLS);
@@ -611,6 +616,23 @@ export class FlashAnalyzer {
     this.redWindows = new Windows('red', this.doRed ? nWindows : 0);
     this.tl = { t: [], generalFlashes: [], redFlashes: [], generalArea: [], redArea: [], meanLuminance: [] };
     if (!this.doRed) this.notes.push('Luminance only input: red flashes were not checked.');
+  }
+
+  /** Rebuilds only the blocks with a changed pair after one block row of cells has been read. */
+  private finishMeanBlockRow(y: number, dirtyColCount: number): void {
+    const { bW, gridH: gH } = this;
+    const br = (y / BLOCK_CELLS) | 0;
+    const firstY = br * BLOCK_CELLS;
+    const rowsInBlock = Math.min(BLOCK_CELLS, gH - firstY);
+    const blockRow = br * bW;
+    if (dirtyColCount) this.meanDirtyRows[br] = 1;
+    for (let d = 0; d < dirtyColCount; d++) {
+      const bx = this.meanDirtyColList[d];
+      let sum = 0;
+      for (let rr = 0; rr < rowsInBlock; rr++) sum += this.lumBlockRows[(firstY + rr) * bW + bx];
+      this.lumBlocks[blockRow + bx] = sum;
+      this.meanDirtyCols[bx] = 0;
+    }
   }
 
   /**
@@ -694,6 +716,7 @@ export class FlashAnalyzer {
     this.extendThrough(prevT, time);
     const pixelRows = this.resampler.unchangedRows;
     let rebuildBlockRow = true;
+    let dirtyColCount = 0;
     let lumSum = 0;
     for (let y = 0, i = 0; y < gH; y++) {
       const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
@@ -705,8 +728,8 @@ export class FlashAnalyzer {
           for (let yy = y, end = Math.min(gH, y + BLOCK_CELLS); yy < end; yy++) if (!pixelRows[yy]) still = false;
           rebuildBlockRow = !still;
         }
-        this.meanDirtyRows[(y / BLOCK_CELLS) | 0] = rebuildBlockRow ? 1 : 0;
-        if (rebuildBlockRow) this.lumBlocks.fill(0, blockRow, blockRow + bW);
+        this.meanDirtyRows[(y / BLOCK_CELLS) | 0] = 0;
+        dirtyColCount = 0;
       }
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
       // is added cell by cell all the same, unless the sum starts from the same number as in the preceding frame.
@@ -718,7 +741,7 @@ export class FlashAnalyzer {
           lumBefore[y] = lumSum;
           for (const end = i + gW; i < end; i++) lumSum += L[i];
         }
-        if (rebuildBlockRow) for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
+        if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount);
         continue;
       }
       lumBefore[y] = lumSum;
@@ -733,8 +756,13 @@ export class FlashAnalyzer {
           pairLum = v;
         } else if (rebuildBlockRow) {
           const pair = pairLum + v;
-          this.lumBlockRows[rowBase + blockX] = pair;
-          this.lumBlocks[block] += pair;
+          if (unchanged === null || unchanged[i - 1] !== 1 || unchanged[i] !== 1) {
+            this.lumBlockRows[rowBase + blockX] = pair;
+            if (this.meanDirtyCols[blockX] === 0) {
+              this.meanDirtyCols[blockX] = 1;
+              this.meanDirtyColList[dirtyColCount++] = blockX;
+            }
+          }
         }
         // A repeated colour cannot start a leg or extend an extreme of brightness or colour, so only the age of what
         // was counted before matters.
@@ -855,9 +883,15 @@ export class FlashAnalyzer {
       }
       if ((gW & 1) !== 0 && rebuildBlockRow) {
         const blockX = (gW - 1) >> 1;
-        this.lumBlockRows[rowBase + blockX] = pairLum;
-        this.lumBlocks[blockRow + blockX] += pairLum;
+        if (unchanged === null || unchanged[i - 1] !== 1) {
+          this.lumBlockRows[rowBase + blockX] = pairLum;
+          if (this.meanDirtyCols[blockX] === 0) {
+            this.meanDirtyCols[blockX] = 1;
+            this.meanDirtyColList[dirtyColCount++] = blockX;
+          }
+        }
       }
+      if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount);
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;

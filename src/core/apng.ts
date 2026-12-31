@@ -244,7 +244,7 @@ function sample(row: Uint8Array, index: number, bitDepth: number): number {
 }
 
 function scaleSample(v: number, bitDepth: number): number {
-  if (bitDepth === 16) return v >> 8;
+  if (bitDepth === 16) return Math.round((v * 255) / 65535);
   if (bitDepth === 8) return v;
   return Math.round((v * 255) / ((1 << bitDepth) - 1));
 }
@@ -491,15 +491,19 @@ export class ApngDecoder {
         current.dataKind = 'fdat';
         current.parts.push(chunk.data.subarray(4));
       } else if (chunk.type === 'PLTE') {
-        if (sawImageData || !chunk.data.length || chunk.data.length % 3 || chunk.data.length > 768) throw new Error('the PNG palette is missing, damaged or in the wrong place');
+        if (palette || sawImageData || !chunk.data.length || chunk.data.length % 3 || chunk.data.length > 768 || this.ihdr.colorType === 0 || this.ihdr.colorType === 4) throw new Error('the PNG palette is missing, damaged or in the wrong place');
         palette = chunk.data;
       } else if (chunk.type === 'tRNS') {
-        if (sawImageData) throw new Error('the PNG transparency chunk is in the wrong place');
+        if (trns || sawImageData) throw new Error('the PNG transparency chunk is damaged or in the wrong place');
         trns = chunk.data;
       } else if (chunk.type === 'IEND') {
         sawIend = true;
         finish();
         break;
+      } else if (!/^[A-Za-z]{4}$/.test(chunk.type)) {
+        throw new Error('the PNG has a chunk type that is not four letters');
+      } else if (chunk.type[0] >= 'A' && chunk.type[0] <= 'Z') {
+        throw new Error(`the PNG has an unknown critical chunk ${chunk.type}`);
       }
     }
     finish();

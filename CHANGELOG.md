@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Animated PNG (APNG) files are now screened as animations on the command line and web page, including disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. `--fix` refuses APNG input plainly and writes nothing.
+
 ## 0.7.1
 
 Fragmented MP4 files with a provably missing end are now reported incomplete even when every displayed picture can be read.

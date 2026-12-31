@@ -221,7 +221,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) is a picture
   of steady stripes in the frames and is not seen. The report says when a video is interlaced.
 - When Stillfield samples (page capture, the web page seeking a video), rates under 20 fps can hide fast flashing
-  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs and PNG files the frames are the
+  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs, APNGs and PNG files the frames are the
   content, so a low frame rate is only noted (`info`).
 
 ## 6. Media handling
@@ -276,9 +276,34 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).
+- **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. The reader checks the
+  PNG signature, chunk CRCs, acTL before the first image data, increasing sequence numbers, frame bounds and the
+  declared frame count. It reads every colour type and bit depth of PNG, PLTE and tRNS, both interlace methods and
+  Adam7 interlacing. gAMA, sRGB and cICP are treated exactly as they are for still PNG input: the numeric samples
+  are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
+  frame only when the first fcTL comes before IDAT, as the PNG third edition specifies; otherwise it is skipped.
+  Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib
+  stream cannot expand beyond the picture being decoded. Frames are composed in the order browsers use: the canvas
+  starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
+  restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
+  The flattened result is composited over `--background` (default white) for screening.
+  The timing rule is the browser rule: the fractional delay is read in whole milliseconds, values from 0 through 10
+  ms play as 100 ms, and delay_den 0 means 100 as the specification says. This is checked against real browsers and
+  noted in the report. `num_plays` means the total number of plays, with 0 for ever (unlike a GIF loop count, which
+  counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
+  a finite animation is never played more times than its own count. Transparent APNGs get the same second screen
+  over `#000000` as transparent GIFs.
+  Damaged structure is never a pass. A bad CRC, impossible colour format, bad sequence number, frame outside the
+  canvas, missing palette or a frame count smaller than the file are input errors. A file cut inside a later frame
+  keeps the complete frames and carries an `incomplete` warning; a frame whose compressed data is corrupt, short or
+  long is counted as damaged and carries the same warning. Node screening uses the same fixed 256 MiB decoded frame
+  memory budget as GIF (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for larger animations. The canvas is
+  capped at 2^27 pixels; compressed bytes, frame metadata, analyzer times and timelines still grow with input
+  length, as they do for GIF.
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
-  over `--background` (default white), as GIFs are. Animated PNG (APNG) files are refused with exit 2: the PNG
-  decoder reads only their first image, so screening them would miss the animation.
+  over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
+  exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
+  is detected by its chunks, not by its extension.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or
@@ -355,7 +380,7 @@ The output is encoded, decoded again from the file and screened again. If it sti
 tries). The report shows before and after. It never says the output is safe; it says what the screen found.
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
-not be read in full or is a single frame GIF, writes to a temporary file of its own next to the output and moves it
+not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, writes to a temporary file of its own next to the output and moves it
 into place only after it was written and screened (a failure deletes only that temporary file), says when the
 written file could not be screened in full (exit 2), copies MP4 friendly
 audio and re-encodes other audio to AAC, and keeps a GIF's loop count (a GIF that plays once is written to play

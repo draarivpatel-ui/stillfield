@@ -159,6 +159,17 @@ test('greyscale and RGB transparency chunks make matching samples transparent', 
   assert.equal(rgb.transparent, true);
 });
 
+test('16 bit samples are scaled to 8 bit the way pngjs scales still PNGs', async () => {
+  const apng = await decodeApng(makeOneFrameApng({
+    width: 1,
+    height: 1,
+    colorType: 0,
+    bitDepth: 16,
+    scanlines: scanlines([packSamples([0x00ff], 16)]),
+  }));
+  assert.deepEqual(px(apng.frames[0], 1, 0, 0), [1, 1, 1, 255]);
+});
+
 test('Adam7 interlaced pictures land at the right pixels', async () => {
   const width = 8;
   const height = 8;
@@ -180,17 +191,17 @@ test('Adam7 interlaced pictures land at the right pixels', async () => {
 });
 
 /** Replaces the nth chunk of one type with changed data and a correct CRC. */
-function mutateChunk(bytes: Uint8Array, type: string, n: number, change: (data: Uint8Array) => void): Uint8Array {
+function mutateChunk(bytes: Uint8Array, type: string, n: number, change: (data: Uint8Array) => Uint8Array | void): Uint8Array {
   let p = 8;
   let seen = 0;
   while (p + 8 <= bytes.length) {
     const len = new DataView(bytes.buffer, bytes.byteOffset + p).getUint32(0);
     const found = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]) === type;
     if (found && seen++ === n) {
-      const data = bytes.slice(p + 8, p + 8 + len);
-      change(data);
+      let data: Uint8Array = bytes.slice(p + 8, p + 8 + len);
+      data = change(data) ?? data;
       const replacement = pngChunk(type, data);
-      const out = new Uint8Array(bytes.length);
+      const out = new Uint8Array(bytes.length + replacement.length - (12 + len));
       out.set(bytes.slice(0, p), 0);
       out.set(replacement, p);
       out.set(bytes.slice(p + 12 + len), p + replacement.length);
@@ -213,6 +224,14 @@ test('damaged picture data is counted and never makes a pass', async () => {
   assert.equal(apng.damagedFrames, 1);
   assert.equal(apng.truncated, false);
   assert.deepEqual(px(apng.frames[1], 8, 0, 0), [255, 255, 255, 255]);
+
+  const trailing = mutateChunk(good, 'fdAT', 0, (data) => {
+    const grown = new Uint8Array(data.length + 1);
+    grown.set(data);
+    grown[grown.length - 1] = 0;
+    return grown;
+  });
+  assert.equal((await decodeApng(trailing)).damagedFrames, 1, 'bytes after the compressed stream are damage');
 
   const file = join(OUT, 'damaged-frame.png');
   writeFileSync(file, damaged);

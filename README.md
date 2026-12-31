@@ -8,7 +8,7 @@
 
 ## What it does
 
-Stillfield screens videos, GIFs and web pages for flashing that can trigger seizures in people with photosensitive
+Stillfield screens videos, GIFs, animated PNGs and web pages for flashing that can trigger seizures in people with photosensitive
 epilepsy, against [WCAG 2.2 Success Criterion 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)
 (general flash and red flash thresholds). It tells you when, how fast and how large the flashing is, can write a
 reduced flash version of a failing clip and screen it again, and runs four ways:
@@ -16,7 +16,7 @@ reduced flash version of a failing clip and screen it again, and runs four ways:
 - a command line tool for files, folders of frames and web pages;
 - a GitHub Action that screens the media files a pull request changes;
 - an MCP server, so a coding agent can screen the animations and videos it makes;
-- [a web page](https://aariv.xyz/stillfield/) that screens a dropped video or GIF on your own computer. Nothing is
+- [a web page](https://aariv.xyz/stillfield/) that screens a dropped video, GIF or animated PNG on your own computer. Nothing is
   uploaded, and the dropped file is never played: results are numbers, charts and still frames.
 
 The name comes from that last rule. The page shows the field of view as stills and numbers and never replays the
@@ -25,7 +25,7 @@ flashing it found.
 ## Install
 
 Node 22.18 or newer. Video and `--fix` on GIFs need `ffmpeg` and `ffprobe` 4.4 or newer on your PATH (or
-`FFMPEG_PATH` and `FFPROBE_PATH`). Screening GIFs and PNG frames needs neither tool. Web pages need
+`FFMPEG_PATH` and `FFPROBE_PATH`). Screening GIFs, animated PNGs and PNG frames needs neither tool. Web pages need
 `playwright-core` (an optional dependency) and its Chromium build.
 
 Stillfield is not on npm. Install it from a clone:
@@ -34,7 +34,7 @@ Stillfield is not on npm. Install it from a clone:
 git clone https://github.com/draarivpatel-ui/stillfield.git
 cd stillfield
 npm install
-node src/cli.ts clip.mp4               # your own video or GIF; Node runs the TypeScript sources directly
+node src/cli.ts clip.mp4               # your own video, GIF or APNG; Node runs the TypeScript sources directly
 npm run build                          # optional: build dist/
 npm link                               # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
@@ -50,6 +50,7 @@ The commands below use `stillfield`. If you did not run `npm link`, replace it w
 ```sh
 stillfield clip.mp4                         # text report, exit 1 on a failure
 stillfield intro.gif --json > report.json   # schema stillfield/report@1
+stillfield animation.png                  # animated PNG, detected by its chunks, not its extension
 stillfield frames/ --fps 60                 # a folder of PNG frames
 stillfield https://example.com --duration 10
 stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screens the written file
@@ -70,14 +71,14 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 
 | Option | Meaning |
 | --- | --- |
-| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
+| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
 | `--crop <part>` | Files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
-| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
+| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. Cannot be used with `--fix`. |
-| `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
+| `--no-loop`, `--background`, `--red-floor` | GIF and APNG looping (on by default), colour behind transparent pixels in GIF, APNG, PNG and video, near black floor for the red test. |
 | `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
@@ -130,7 +131,7 @@ videos.
 ### Web page
 
 Use it at [aariv.xyz/stillfield](https://aariv.xyz/stillfield/), or run `npm run build:web` and serve `web/` from any
-static host. Drop a video or GIF, or paste a media URL. The browser decodes it locally and screens it in a Web
+static host. Drop a video, GIF or animated PNG, or paste a media URL. The browser decodes it locally and screens it in a Web
 Worker. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
 the command line.
 
@@ -174,9 +175,9 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 5. `--fix` applies an adaptive temporal filter (BT.1702 Annex 4): where a cell has flashed in the last second, output
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
-6. GIFs whose decoded pictures fit in 256 MiB are kept in memory. Larger GIFs are decoded picture by picture and the
+6. GIF and APNG pictures that fit in 256 MiB together are kept in memory. Larger animations are decoded picture by picture and the
    compressed input is decoded again for each loop, so they usually need less memory but can take longer. Up to four GIFs of one command are screened at the
-   same time and share that memory.
+   same time and share that memory; APNGs screen one at a time.
 
 ### Proof
 
@@ -224,7 +225,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   browser can say when a new one is up but does not, a warning counts those frames. It samples at an even rate, up to 60
   fps, when the file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a
   warning too. The command line reads every frame with its own timestamps.
-- Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
+- `--fix` does not write APNG yet. Screening one works, but `--fix` refuses it with nothing written.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
   over enough of the frame to fail if shown full screen, and asks for a screen at the size it is shown.
 - When Stillfield samples (pages, the web page), under 20 fps fast flashing can fall between samples; the report

@@ -91,7 +91,7 @@ test('the fixed byte budget chooses cache or replay once', async () => {
     x: i,
     y: 0,
     data: onePixel,
-  })));
+  })), { separateDefault: true });
   const replay = await ApngPlayback.create(new ApngDecoder(large));
   assert.equal(replay.usesCache, false);
 });

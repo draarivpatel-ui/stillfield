@@ -588,10 +588,10 @@ export async function* decodeVideo(
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   if (info.movDuration !== undefined) {
     const structure = mp4Structure(file);
-    if (structure.fragmented) {
-      if (status.lastEnd === null) status.fragmentedMp4 = true;
-      if (!structure.complete) status.truncatedMp4 = true;
-    }
+    if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
+    // An incomplete structure result is only returned on positive proof: fragment boxes in a file
+    // that declares fragments, or a segment index whose own references reach past EOF.
+    if (!structure.complete) status.truncatedMp4 = true;
   }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample

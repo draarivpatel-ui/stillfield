@@ -53,11 +53,19 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
   assert.equal(await cutShort(new Blob([cut])), 'cut');
   // Data of the camera behind a whole video is no sign of a cut, whatever its first bytes look like,
   // even when they parse as a media box that declares bytes past the end of the file.
+  const headerTail = (type: string, bytes: number) => {
+    const b = Buffer.alloc(bytes);
+    b.writeUInt32BE(0x7fffffff, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
   for (const more of [
     Buffer.from('camera data, not a box'),
     Buffer.alloc(40),
     Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9]),
-    Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('mdat')]),
+    headerTail('moof', 8),
+    headerTail('mdat', 24),
+    headerTail('sidx', 40),
   ]) {
     assert.equal(await cutShort(new Blob([data, more])), 'whole');
   }
@@ -1109,6 +1117,15 @@ test('fragmented MP4: a broken top-level box after moov gives no rate', async ()
   // Append a box header claiming 1000 bytes when only 8 are left.
   const broken = Buffer.concat([file, cutU32(1000), Buffer.from('junk')]);
   assert.equal(await detectFrameRate(new Blob([broken])), null);
+});
+
+test('a fragmented MP4 cut inside its first moof keeps the incomplete warning', async () => {
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const whole = fragFile({ trexDur: 40, moofs: [moof] });
+  const firstMoof = whole.length - moof.length;
+  for (const bytes of [8, 16]) {
+    assert.equal(await cutShort(new Blob([whole.subarray(0, firstMoof + bytes)])), 'maybe', `${bytes} bytes of the first moof`);
+  }
 });
 
 test('fragmented MP4: a damaged stts count of four billion gives no rate instead of freezing', async () => {

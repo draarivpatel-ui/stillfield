@@ -584,6 +584,35 @@ test('healthy ordinary MP4 box layouts are complete', () => {
   assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
 });
 
+test('fragment-shaped trailing bytes of a healthy plain MP4 do not prove a cut', () => {
+  const input = join(OUT, 'plain-tail-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', input);
+  const buf = readFileSync(input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the plain source should be complete');
+  const tail = (type: string, bytes: number) => {
+    const b = Buffer.alloc(bytes);
+    b.writeUInt32BE(0x7fffffff, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  for (const [type, bytes] of [['moof', 8], ['mdat', 24], ['sidx', 40]] as const) {
+    const file = join(OUT, `plain-tail-${type}.mp4`);
+    writeFileSync(file, Buffer.concat([buf, tail(type, bytes)]));
+    assert.deepEqual(mp4Structure(file), { fragmented: false, complete: true }, `${type}: header-shaped filler is not fragmentation evidence`);
+    const r = runCli([file, '--display', '64x64', '--json']);
+    assert.equal(r.code, 0, `${type}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, true, `${type}: ${codes(JSON.parse(r.stdout))}`);
+    if (type === 'moof') {
+      const fixed = join(OUT, 'plain-tail-moof.reduced.mp4');
+      rmSync(fixed, { force: true });
+      const repair = runCli([file, '--display', '64x64', '--fix', '--fix-out', fixed, '--json']);
+      assert.equal(repair.code, 0, repair.stdout.slice(0, 500) + repair.stderr);
+      assert.equal(existsSync(fixed), true, 'a harmless trailing header must not stop --fix writing its copy');
+    }
+  }
+});
+
 test('a sound cut after the last picture is incomplete only in a fragmented MP4', () => {
   const videoEnd = (file: string): number => {
     const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file], { encoding: 'utf8' });
@@ -879,6 +908,35 @@ test('a sidx that indexes media past the end makes the CLI incomplete', () => {
     assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
     assert.equal(JSON.parse(r.stdout).complete, false, `${label}: ${r.stdout.slice(0, 200)}`);
   }
+});
+
+test('a plain MP4 segment index still proves missing media without making the file fragmented', () => {
+  const input = join(OUT, 'plain-sidx-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', input);
+  const plain = readFileSync(input);
+  const plainBoxes = scanTopBoxes(plain);
+  const plainMoov = plainBoxes.find((x) => x.type === 'moov');
+  assert.ok(plainMoov, 'the source should have a movie box');
+  assert.equal(plainBoxes.some((x) => x.type === 'moof'), false, 'the source should have no fragment box');
+  assert.equal(scanTopBoxes(plain.subarray(plainMoov.start + 8, plainMoov.end)).some((x) => x.type === 'mvex'), false, 'the movie box should not declare fragments');
+  const u16 = (x: number) => Buffer.from([x >>> 8, x & 255]);
+  const u32 = (x: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(x >>> 0, 0);
+    return b;
+  };
+  const reference = Buffer.concat([u32(0x1000), u32(40), u32(0)]);
+  const sidx = Buffer.concat([
+    u32(8 + 24 + reference.length), Buffer.from('sidx'),
+    u32(0), u32(1), u32(1000), u32(0), u32(0), u16(0), u16(1), reference,
+  ]);
+  const cut = join(OUT, 'plain-sidx-cut.mp4');
+  writeFileSync(cut, Buffer.concat([plain, sidx]));
+  assert.deepEqual(mp4Structure(cut), { fragmented: false, complete: false }, 'the index proves a cut without fragment evidence');
+  const r = runCli([cut, '--display', '64x64', '--json']);
+  assert.equal(r.code, 2, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, false, r.stdout.slice(0, 200));
 });
 
 test('HDR alpha is composited before bright light is counted', () => {

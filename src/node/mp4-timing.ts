@@ -351,6 +351,18 @@ function fragmentMediaPastEnd(fd: number, moofBoxes: Box[], moovBox: Box | null,
   return false;
 }
 
+/** True when a direct child box of `box` has `type`, without requiring every other child to be well formed. */
+function hasDirectChild(fd: number, box: Box, type: string): boolean {
+  let pos = box.dataStart;
+  while (pos + 8 <= box.end) {
+    const scan = scanTopBox(fd, pos, box.end);
+    if (scan.kind !== 'box' || !scan.box) return false;
+    if (scan.box.type === type) return true;
+    pos = scan.box.end;
+  }
+  return false;
+}
+
 /** The top level MP4 box structure: whether fragments are present and whether a known box is cut off. */
 export function mp4Structure(file: string): Mp4Structure {
   let fd: number;
@@ -369,23 +381,26 @@ export function mp4Structure(file: string): Mp4Structure {
       const scan = scanTopBox(fd, pos, fileSize);
       if (scan.kind === 'unknown') break;
       if (scan.kind === 'truncated') {
-        // Even the header of a first moof proves that the file is fragmented. Waiting for a whole
-        // moof before believing that would miss exactly the partial fragment it names.
-        if (scan.type === 'moof') fragmented = true;
-        return { fragmented, complete: !TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '') };
+        // A truncated moof or mdat header is proof only in a file that independently says it is
+        // fragmented. Otherwise the same few bytes can be harmless data a camera or editor appended.
+        const cut = fragmented && TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '');
+        return { fragmented, complete: !cut };
       }
       const box = scan.box;
       if (!box) break;
       if (box.type === 'moof') {
         fragmented = true;
         moofBoxes.push(box);
-      } else if (box.type === 'moov') moovBox = box;
-      else if (box.type === 'sidx') {
-        // A segment index is itself part of the fragmented layout. Its references are consecutive
-        // bytes after the box, whether they are media segments or nested indexes. When their own
-        // sizes reach past the end of the file, the file proves that bytes are missing even when the
-        // download stopped exactly at a box boundary.
-        fragmented = true;
+      } else if (box.type === 'moov') {
+        moovBox = box;
+        // Movie extends mean the media continues in fragments. This evidence is independent of
+        // whatever box header happens to be cut off later.
+        if (hasDirectChild(fd, box, 'mvex')) fragmented = true;
+      } else if (box.type === 'sidx') {
+        // A segment index is not by itself proof that the whole file uses fragments. Its references
+        // are consecutive bytes after the box, whether they are media segments or nested indexes.
+        // When their own sizes reach past the end of the file, the file proves that bytes are missing
+        // even when the download stopped exactly at a box boundary.
         const len = box.end - box.dataStart;
         if (len <= MAX_SIDX) {
           const sidx = Buffer.allocUnsafe(len);

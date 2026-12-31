@@ -42,7 +42,7 @@ export const FIELD_H = 256;
 /** Analysis cell size in CSS px, and block size in cells for the area search. */
 export const CELL_CSS = 2;
 const BLOCK_CELLS = 2;
-/** Mean measurement positions move by two blocks, 8 CSS px at the reference scale. */
+/** Mean measurement positions move by three blocks, 12 CSS px at the reference scale. */
 const MEAN_STEP_BLOCKS = 3;
 /** Transition history kept per cell. Rates above RING / 2 flashes per second are reported as minimums. */
 const RING = 16;
@@ -337,10 +337,10 @@ class MeanScale {
   step(lumBlocks: Float64Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     this.fillSums(lumBlocks, this.sums);
     const cutoff = time - 1 + EPS;
-    const { anchor: A, ext: E, prev: P, dir: D, counted: C, invDen, sums } = this;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums } = this;
     for (let i = 0; i < this.nWin; i++) {
       let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
-      const v = sums[i] * invDen[i];
+      const v = sums[i] / den[i];
       if (frame === 0) {
         A[i] = v;
         E[i] = v;

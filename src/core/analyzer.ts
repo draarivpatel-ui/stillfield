@@ -43,7 +43,7 @@ export const FIELD_H = 256;
 export const CELL_CSS = 2;
 const BLOCK_CELLS = 2;
 /** Mean measurement positions move by two blocks, 8 CSS px at the reference scale. */
-const MEAN_STEP_BLOCKS = 2;
+const MEAN_STEP_BLOCKS = 3;
 /** Transition history kept per cell. Rates above RING / 2 flashes per second are reported as minimums. */
 const RING = 16;
 const EPS = 1e-6;
@@ -250,8 +250,6 @@ class MeanScale {
   private readonly sums: Float64Array;
   /** Number of analysis cells in each window (edge blocks can be partial). */
   private readonly den: Float64Array;
-  /** Reciprocal of `den`, so the mean is a multiplication in the hot loop. */
-  private readonly invDen: Float64Array;
   private readonly anchor: Float32Array;
   private readonly ext: Float32Array;
   private readonly prev: Float32Array;
@@ -273,7 +271,6 @@ class MeanScale {
     this.rows = new Float64Array(this.xW * bH);
     this.sums = new Float64Array(this.nWin);
     this.den = new Float64Array(this.nWin);
-    this.invDen = new Float64Array(this.nWin);
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
     this.prev = new Float32Array(this.nWin);
@@ -283,7 +280,6 @@ class MeanScale {
     this.head = new Uint8Array(this.nWin);
     this.count = new Uint8Array(this.nWin);
     this.fillSums(blockCells, this.den);
-    for (let i = 0; i < this.nWin; i++) this.invDen[i] = 1 / this.den[i];
   }
 
   /** Sums the block values in every measured window position, first across each row and then down each column. */

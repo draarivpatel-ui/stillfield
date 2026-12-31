@@ -161,15 +161,16 @@ test('greyscale and RGB transparency chunks make matching samples transparent', 
   assert.equal(rgb.transparent, true);
 });
 
-test('16 bit samples are scaled to 8 bit the way pngjs scales still PNGs', async () => {
+test('16 bit samples use the high byte shown by Chromium and WebKit', async () => {
   const apng = await decodeApng(makeOneFrameApng({
-    width: 1,
+    width: 2,
     height: 1,
     colorType: 0,
     bitDepth: 16,
-    scanlines: scanlines([packSamples([0x00ff], 16)]),
+    scanlines: scanlines([packSamples([0x00ff, 0x0100], 16)]),
   }));
-  assert.deepEqual(px(apng.frames[0], 1, 0, 0), [1, 1, 1, 255]);
+  assert.deepEqual(px(apng.frames[0], 2, 0, 0), [0, 0, 0, 255]);
+  assert.deepEqual(px(apng.frames[0], 2, 1, 0), [1, 1, 1, 255]);
 });
 
 test('independent interlaced writer files match the three browser consensus exactly', async () => {
@@ -224,7 +225,9 @@ test('unimportant chunk damage and trailing bytes are notes, not refusals', asyn
   assert.ok(decodedBadCrc.notes.some((n) => n.includes('gAMA') && n.includes('ignored')));
 
   const unknown = insertAfterIhdr(good, 'prVw', new Uint8Array([1, 2, 3]));
-  assert.equal((await decodeApng(unknown)).frames.length, 2);
+  const decodedUnknown = await decodeApng(unknown);
+  assert.equal(decodedUnknown.frames.length, 2);
+  assert.ok(decodedUnknown.notes.some((n) => n.includes('unknown ancillary') && n.includes('prVw')));
 
   const trailing = new Uint8Array(good.length + 7);
   trailing.set(good);

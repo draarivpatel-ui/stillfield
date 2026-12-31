@@ -280,10 +280,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   PNG signature, acTL before the first image data, increasing sequence numbers, frame bounds and the declared frame count.
   A bad CRC in a critical PNG chunk is damage. A bad CRC in an APNG control or data chunk is decoded leniently when
   the structure is still readable, because at least one browser still shows that animation; it always carries a note and an
-  incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks are ignored and bytes after IEND are ignored with
-  a note. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
-  data. gAMA, iCCP, sRGB and cICP are treated exactly as they are for still PNG input: the numeric samples
-  are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
+  incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks and bytes after IEND are ignored with
+  notes. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
+  data. A 16 bit sample is reduced to its high byte, the behaviour of Chromium's PNG decoder and WebKit; Firefox
+  scales instead, so one-step differences are possible there. gAMA, iCCP, sRGB and cICP are treated exactly as they
+  are for still PNG input: the numeric samples are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
   frame only when the first fcTL comes before IDAT, as the PNG third edition specifies; otherwise it is skipped.
   Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib
   stream cannot expand beyond the picture being decoded. Frames are composed in the order browsers use: the canvas

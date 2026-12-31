@@ -304,8 +304,11 @@ for (const [i, fixture] of fixtures.entries()) {
     }
     expected[p] = values[1];
   }
-  if (maxSpread > 1) {
-    mismatches.push({ fixture: fixture.name, problem: 'browser disagreement above one rounding step', maxSpread, spreadBytes, firstBytes: Object.fromEntries(names.map((n) => [n, got[n]?.slice(0, 12) ?? null])) });
+  // In a 16 bit alpha file the 16-to-8 conversion of colour and alpha can compound inside compositing, so two
+  // one-step implementation differences can produce a two-step spread. Anything larger has no usable browser consensus.
+  const allowedSpread = fixture.bitDepth === 16 && (fixture.colorType === 4 || fixture.colorType === 6) ? 2 : 1;
+  if (maxSpread > allowedSpread) {
+    mismatches.push({ fixture: fixture.name, problem: 'browser disagreement above explainable rounding steps', maxSpread, spreadBytes, firstBytes: Object.fromEntries(names.map((n) => [n, got[n]?.slice(0, 12) ?? null])) });
     continue;
   }
   if (!exact) roundingDifferences.push({ fixture: fixture.name, spreadBytes, maxSpread });

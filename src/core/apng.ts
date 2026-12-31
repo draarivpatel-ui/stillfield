@@ -148,6 +148,13 @@ function chunkIsAnimationStructure(type: string): boolean {
   return type === 'acTL' || type === 'fcTL' || type === 'fdAT';
 }
 
+/** Ancillary chunks named by the PNG specification or common registered extensions. Others are still ignored, but said. */
+const KNOWN_ANCILLARY_CHUNKS = new Set([
+  'acTL', 'fcTL', 'fdAT',
+  'bKGD', 'cHRM', 'cICP', 'cLLI', 'dSIG', 'eXIf', 'gAMA', 'hIST', 'iCCP', 'iTXt', 'mDCV', 'oFFs', 'pCAL',
+  'pHYs', 'sBIT', 'sPLT', 'sRGB', 'sTER', 'tEXt', 'tIME', 'tRNS', 'zTXt',
+]);
+
 function parseControl(data: Uint8Array): FrameControl {
   if (data.length !== 26) throw new Error('an APNG frame control chunk has the wrong length');
   return {
@@ -263,7 +270,9 @@ function sample(row: Uint8Array, index: number, bitDepth: number): number {
 }
 
 function scaleSample(v: number, bitDepth: number): number {
-  if (bitDepth === 16) return Math.round((v * 255) / 65535);
+  // Chromium's PNG decoder and WebKit reduce a 16 bit sample to its high byte. Firefox scales accurately instead;
+  // the two browser-majority behaviour is used so the analysed pixels are what most browsers show.
+  if (bitDepth === 16) return v >> 8;
   if (bitDepth === 8) return v;
   return Math.round((v * 255) / ((1 << bitDepth) - 1));
 }
@@ -488,6 +497,7 @@ export class ApngDecoder {
     let expectedSequence = 0;
     let sawIend = false;
     let droppedIdatAfterFdat = 0;
+    const unknownAncillary: string[] = [];
     const finish = () => {
       if (current) {
         frames.push(current);
@@ -548,6 +558,8 @@ export class ApngDecoder {
         throw new Error('the PNG has a chunk type that is not four letters');
       } else if (chunk.type[0] >= 'A' && chunk.type[0] <= 'Z') {
         throw new Error(`the PNG has an unknown critical chunk ${chunk.type}`);
+      } else if (!KNOWN_ANCILLARY_CHUNKS.has(chunk.type)) {
+        unknownAncillary.push(chunk.type);
       }
     }
     finish();
@@ -580,6 +592,10 @@ export class ApngDecoder {
     }
     if (droppedIdatAfterFdat) {
       notes.push(`The APNG has ${droppedIdatAfterFdat} IDAT chunk${droppedIdatAfterFdat === 1 ? '' : 's'} after fdAT data in a frame; that order is invalid, so the IDAT data was not used.`);
+    }
+    if (unknownAncillary.length) {
+      const names = [...new Set(unknownAncillary)].join(', ');
+      notes.push(`The unknown ancillary chunk${unknownAncillary.length === 1 ? '' : 's'} ${names} ${unknownAncillary.length === 1 ? 'was' : 'were'} ignored, as browsers do.`);
     }
     this.notes = notes;
     this.decodedPictureBytes = this.width * this.height * 4 * this.frameCount;

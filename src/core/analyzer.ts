@@ -457,8 +457,6 @@ export class FlashAnalyzer {
   private meanDirtyRows: Uint8Array;
   /** Number of dirty block rows up to each row, for quick window tests. */
   private meanDirtyPrefix: Int32Array;
-  /** Linear luminance summed into blocks for each single row of cells, kept so only changed pairs need work. */
-  private lumBlockRows: Float64Array;
   /** Block columns with a changed pair in the block row now being read. */
   private meanDirtyCols: Uint8Array;
   private meanDirtyColList: Int32Array;
@@ -574,7 +572,6 @@ export class FlashAnalyzer {
     this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
     this.meanDirtyRows = new Uint8Array(this.bH);
     this.meanDirtyPrefix = new Int32Array(this.bH + 1);
-    this.lumBlockRows = new Float64Array(this.gridH * this.bW);
     this.meanDirtyCols = new Uint8Array(this.bW);
     this.meanDirtyColList = new Int32Array(this.bW);
     this.blockCells = new Int32Array(nBlocks);
@@ -626,10 +623,17 @@ export class FlashAnalyzer {
     const rowsInBlock = Math.min(BLOCK_CELLS, gH - firstY);
     const blockRow = br * bW;
     if (dirtyColCount) this.meanDirtyRows[br] = 1;
+    const L = this.resampler.L;
     for (let d = 0; d < dirtyColCount; d++) {
       const bx = this.meanDirtyColList[d];
+      const cw = Math.min(BLOCK_CELLS, this.gridW - bx * BLOCK_CELLS);
       let sum = 0;
-      for (let rr = 0; rr < rowsInBlock; rr++) sum += this.lumBlockRows[(firstY + rr) * bW + bx];
+      for (let rr = 0; rr < rowsInBlock; rr++) {
+        const cell = (firstY + rr) * this.gridW + bx * BLOCK_CELLS;
+        let pair = L[cell];
+        if (cw > 1) pair += L[cell + 1];
+        sum += pair;
+      }
       this.lumBlocks[blockRow + bx] = sum;
       this.meanDirtyCols[bx] = 0;
     }
@@ -720,7 +724,6 @@ export class FlashAnalyzer {
     let lumSum = 0;
     for (let y = 0, i = 0; y < gH; y++) {
       const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
-      const rowBase = y * bW;
       if (y % BLOCK_CELLS === 0) {
         rebuildBlockRow = true;
         if (pixelRows) {
@@ -746,18 +749,13 @@ export class FlashAnalyzer {
       }
       lumBefore[y] = lumSum;
       let oldest = Infinity;
-      let pairLum = 0;
       for (let x = 0; x < gW; x++, i++) {
         const v = L[i];
         lumSum += v;
         const blockX = (x / BLOCK_CELLS) | 0;
         const block = blockRow + blockX;
-        if ((x & 1) === 0) {
-          pairLum = v;
-        } else if (rebuildBlockRow) {
+        if ((x & 1) !== 0 && rebuildBlockRow) {
           if (unchanged === null || unchanged[i - 1] !== 1 || unchanged[i] !== 1) {
-            const pair = pairLum + v;
-            this.lumBlockRows[rowBase + blockX] = pair;
             if (this.meanDirtyCols[blockX] === 0) {
               this.meanDirtyCols[blockX] = 1;
               this.meanDirtyColList[dirtyColCount++] = blockX;
@@ -884,7 +882,6 @@ export class FlashAnalyzer {
       if ((gW & 1) !== 0 && rebuildBlockRow) {
         const blockX = (gW - 1) >> 1;
         if (unchanged === null || unchanged[i - 1] !== 1) {
-          this.lumBlockRows[rowBase + blockX] = pairLum;
           if (this.meanDirtyCols[blockX] === 0) {
             this.meanDirtyCols[blockX] = 1;
             this.meanDirtyColList[dirtyColCount++] = blockX;
@@ -902,7 +899,7 @@ export class FlashAnalyzer {
       const dirtyPrefix = this.meanDirtyPrefix;
       dirtyPrefix[0] = 0;
       for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = dirtyPrefix[by] + dirtyRows[by];
-      fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
+      if (dirtyPrefix[this.bH]) fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
       this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
       if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
     }

@@ -273,6 +273,8 @@ export interface OutputColor {
   primaries: string;
   transfer: string;
   range: 'tv' | 'pc';
+  /** Labels not passed to the encoder because its option parser has no name for them. */
+  omitted: string[];
   /** Plain report text: what was written, and what had to be chosen. */
   note: string;
 }
@@ -294,18 +296,46 @@ function defaultTransfer(matrix: string): string {
   return BT601_MATRIX.has(matrix) ? 'smpte170m' : 'bt709';
 }
 
-function colorName(value: string): string {
+function colorName(value: string, transfer = false): string {
+  if (transfer && value === 'bt470m') return 'gamma 2.2';
+  if (transfer && value === 'bt470bg') return 'gamma 2.8';
   return ({
     bt709: 'BT.709',
+    bt470m: 'BT.470 M',
     smpte170m: 'BT.601 (SMPTE 170M)',
     bt470bg: 'BT.601 (BT.470BG)',
     bt2020nc: 'BT.2020 non-constant luminance',
     bt2020: 'BT.2020',
     smpte432: 'Display P3',
     'iec61966-2-1': 'sRGB',
+    gamma22: 'gamma 2.2',
     gamma28: 'gamma 2.8',
   } as Record<string, string>)[value] ?? value;
 }
+
+/**
+ * ffprobe's colour words checked against ffmpeg's encoder options in 4.4, 6.1 and 8. The encoder
+ * takes every primaries word ffprobe prints. Transfer is the one family whose words differ: ffprobe
+ * names the standards (bt470m, bt470bg), while ffmpeg 4.4 through 8 name the same curves gamma22 and
+ * gamma28. Keep the same word everywhere else; a future word outside these tables is left out rather
+ * than passed to a parser that would reject the whole encode.
+ */
+const ENCODER_PRIMARIES: Record<string, string> = {
+  bt709: 'bt709', bt470m: 'bt470m', bt470bg: 'bt470bg', smpte170m: 'smpte170m', smpte240m: 'smpte240m',
+  film: 'film', bt2020: 'bt2020', smpte428: 'smpte428', smpte431: 'smpte431', smpte432: 'smpte432',
+  ebu3213: 'ebu3213', 'jedec-p22': 'jedec-p22',
+};
+const ENCODER_TRANSFER: Record<string, string> = {
+  bt709: 'bt709', bt470m: 'gamma22', bt470bg: 'gamma28', smpte170m: 'smpte170m', smpte240m: 'smpte240m',
+  linear: 'linear', log100: 'log100', log: 'log', log316: 'log316', log_sqrt: 'log_sqrt',
+  'iec61966-2-4': 'iec61966-2-4', bt1361e: 'bt1361e', 'iec61966-2-1': 'iec61966-2-1',
+  'bt2020-10': 'bt2020-10', 'bt2020-12': 'bt2020-12', smpte2084: 'smpte2084', smpte428: 'smpte428',
+  'arib-std-b67': 'arib-std-b67',
+};
+const ENCODER_MATRIX = new Set([
+  'rgb', 'bt709', 'fcc', 'bt470bg', 'smpte170m', 'smpte240m', 'ycgco', 'ycocg', 'bt2020nc', 'bt2020c',
+  'smpte2085', 'chroma-derived-nc', 'chroma-derived-c', 'ictcp',
+]);
 
 const H264_PRIMARIES: Record<string, number> = {
   bt709: 1, bt470m: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, film: 8, bt2020: 9,
@@ -341,26 +371,36 @@ export function fixedOutputColor(info: Probe): OutputColor {
   const wide = /^(?:bt2020|smpte432)$/.test(sourcePrimaries);
   const sizeChoice = sourcePrimaries === 'bt709' || hd ? 'bt709' : 'smpte170m';
   const matrix = hdr || wide ? 'bt709' : YUV_MATRICES.has(sourceMatrix) ? sourceMatrix : sizeChoice;
-  const primaries = hdr || wide ? 'bt709' : sourcePrimaries || defaultPrimaries(matrix);
-  const transfer = hdr || wide ? 'iec61966-2-1' : sourceTransfer || defaultTransfer(matrix);
-  const written = `Colour written as ${colorName(matrix)} matrix, ${colorName(primaries)} primaries, ${colorName(transfer)} transfer, ${range === 'pc' ? 'full' : 'limited'} range.`;
-  let note: string;
+  const wantedPrimaries = hdr || wide ? 'bt709' : sourcePrimaries || defaultPrimaries(matrix);
+  const wantedTransfer = hdr || wide ? 'iec61966-2-1' : sourceTransfer || defaultTransfer(matrix);
+  const omitted: string[] = [];
+  const primaries = ENCODER_PRIMARIES[wantedPrimaries] ? wantedPrimaries : '';
+  const transfer = ENCODER_TRANSFER[wantedTransfer] ? wantedTransfer : '';
+  if (wantedPrimaries && !primaries) omitted.push(`primaries label ${wantedPrimaries}`);
+  if (wantedTransfer && !transfer) omitted.push(`transfer label ${wantedTransfer}`);
+  const primariesText = primaries ? `${colorName(primaries)} primaries` : 'no primaries label';
+  const transferText = transfer ? `${colorName(transfer, true)} transfer` : 'no transfer label';
+  const written = `Colour written as ${colorName(matrix)} matrix, ${primariesText}, ${transferText}, ${range === 'pc' ? 'full' : 'limited'} range.`;
+  let explanation: string;
   if (hdr) {
-    note = `${written} The ${sourceTransfer === 'smpte2084' ? 'PQ' : 'HLG'} source was converted to sRGB before filtering, so the output is SDR and does not keep the HDR transfer.`;
+    explanation = `The ${sourceTransfer === 'smpte2084' ? 'PQ' : 'HLG'} source was converted to sRGB before filtering, so the output is SDR and does not keep the HDR transfer.`;
   } else if (wide) {
-    note = `${written} The ${colorName(sourcePrimaries)} source was converted to sRGB before filtering, so the output does not keep the wider primaries.`;
+    explanation = `The ${colorName(sourcePrimaries)} source was converted to sRGB before filtering, so the output does not keep the wider primaries.`;
   } else if (!sourceMatrix || sourceMatrix === 'gbr') {
     const kind = sourceMatrix === 'gbr' ? 'RGB video has no YUV matrix' : 'the source named no colour matrix';
-    note = `${written} Since ${kind}, ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} as players do.`;
+    explanation = `Since ${kind}, ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} as players do.`;
   } else if (!YUV_MATRICES.has(sourceMatrix)) {
-    note = `${written} The source matrix ${sourceMatrix} is not kept, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
+    explanation = `The source matrix ${sourceMatrix} is not kept, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
   } else if (!sourcePrimaries || !sourceTransfer || !info.range) {
-    note = `${written} Missing colour labels were filled in for the source's matrix and size.`;
+    explanation = `Missing colour labels were filled in for the source's matrix and size.`;
   } else {
-    note = `${written} The labels match the source.`;
+    explanation = `The labels match the source.`;
+  }
+  if (omitted.length) {
+    explanation += ` The ${omitted.join(' and ')} ${omitted.length === 1 ? 'was' : 'were'} left out because this ffmpeg has no encoder option word for ${omitted.length === 1 ? 'it' : 'them'}.`;
   }
   const scaleMatrix = matrix === 'bt470bg' ? 'smpte170m' : matrix === 'bt2020nc' ? 'bt2020' : matrix;
-  return { matrix, scaleMatrix, primaries, transfer, range, note };
+  return { matrix, scaleMatrix, primaries, transfer, range, omitted, note: `${written} ${explanation}` };
 }
 
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
@@ -643,20 +683,26 @@ function videoOutputArgs(
     args.push(...passthroughArgs(), '-enc_time_base', x264 ? `1/${TICKS_PER_SECOND}` : '1/60000', '-bf', '0');
   }
   if (opts.color) {
-    args.push(
-      '-colorspace', opts.color.matrix,
-      '-color_primaries', opts.color.primaries,
-      '-color_trc', opts.color.transfer,
-      '-color_range', opts.color.range,
-    );
+    if (ENCODER_MATRIX.has(opts.color.matrix)) args.push('-colorspace', opts.color.matrix);
+    const primaries = ENCODER_PRIMARIES[opts.color.primaries];
+    const transfer = ENCODER_TRANSFER[opts.color.transfer];
+    if (primaries) args.push('-color_primaries', primaries);
+    if (transfer) args.push('-color_trc', transfer);
+    args.push('-color_range', opts.color.range);
     if (x264) {
       const bitstream = h264ColorArgs(opts.color);
       if (bitstream) args.push('-bsf:v', bitstream);
     }
   }
-  const filters = opts.color
-    ? `pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=${opts.color.scaleMatrix}:out_range=${opts.color.range},setparams=color_primaries=${filterPrimaries(opts.color.primaries)}:color_trc=${opts.color.transfer}:colorspace=${opts.color.matrix}:range=${opts.color.range},format=yuv420p`
-    : 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  let filters = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  if (opts.color) {
+    const params: string[] = [];
+    if (ENCODER_PRIMARIES[opts.color.primaries]) params.push(`color_primaries=${filterPrimaries(opts.color.primaries)}`);
+    if (ENCODER_TRANSFER[opts.color.transfer]) params.push(`color_trc=${opts.color.transfer}`);
+    if (ENCODER_MATRIX.has(opts.color.matrix)) params.push(`colorspace=${opts.color.matrix}`);
+    params.push(`range=${opts.color.range}`);
+    filters += `,scale=out_color_matrix=${opts.color.scaleMatrix}:out_range=${opts.color.range},setparams=${params.join(':')},format=yuv420p`;
+  }
   return [...args, '-pix_fmt', 'yuv420p', '-vf', filters, '-movflags', '+faststart', localPath(out)];
 }
 

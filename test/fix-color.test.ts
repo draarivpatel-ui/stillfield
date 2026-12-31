@@ -216,3 +216,17 @@ test('VP9 and AV1 inputs get labelled output too', () => {
     assert.equal(stream.color_range, 'tv');
   }
 });
+for (const [encoderWord, probedWord] of [['gamma22', 'bt470m'], ['gamma28', 'bt470bg']] as const) {
+  test(`a fixed BT.470 video accepts ffmpeg's transfer spelling: ${encoderWord}`, () => {
+    const input = join(OUT, `fix-color-${encoderWord}.mkv`);
+    ff(['-f', 'lavfi', '-i', pattern(96, 64), '-c:v', 'ffv1',
+      '-color_primaries', 'bt470bg', '-colorspace', 'bt470bg', '-color_trc', encoderWord, input]);
+    assert.equal(probed(input).color_transfer, probedWord);
+    const { out, report } = fix(input);
+    const stream = probed(out);
+    assert.equal(stream.color_transfer, probedWord);
+    assert.equal(stream.color_primaries, 'bt470bg');
+    assert.ok(report.after.media.notes.some((n: string) => /BT\.601 \(BT\.470BG\) primaries/.test(n)), report.after.media.notes.join(' | '));
+  });
+}
+

@@ -1358,6 +1358,47 @@ test('WebM uses the VP9 key frame profile and bit depth when the track has no Co
   assert.match(rate?.samples?.config.codec ?? '', /^vp09\.02\.\d\d\.10$/);
 });
 
+test('an MP4 cover picture is not counted as a second video track', () => {
+  const tkhd = (id: number) => cutBox('tkhd', cutU32(1, 0, 0, id));
+  const vide = () => cutBox('hdlr', cutU32(0, 0), Buffer.from('vide'), cutU32(0, 0, 0));
+  const mdhd = () => cutBox('mdhd', cutU32(0, 0, 0, 1000, 0, 0));
+  const timing = (samples: number) => [
+    cutBox('stts', cutU32(0, samples, ...Array.from({ length: samples }, () => [1, 40]).flat())),
+    cutBox('stsz', cutU32(0, 1, samples)),
+  ];
+  const track = (id: number, samples: number, entryType = 'avc1', extra: Buffer[] = []) => {
+    const stsd = cutFull('stsd', cutU32(1), cutBox(entryType, Buffer.alloc(78)));
+    const stbl = cutBox('stbl', stsd, ...timing(samples));
+    return cutBox('trak', tkhd(id), ...extra, cutBox('mdia', mdhd(), vide(), cutBox('minf', stbl)));
+  };
+  const main = track(1, 4);
+  const rateOf = (...tracks: Buffer[]) => mp4Rate(Buffer.concat(tracks));
+  assert.equal(rateOf(main)?.fps, 25, 'the synthetic main video track should be readable');
+
+  for (const type of ['jpeg', 'png ']) {
+    const rate = rateOf(main, track(2, 1, type));
+    assert.equal(rate?.fps, 25, `${type}: the ordinary video should still be timed`);
+    assert.equal(rate?.videoTracks, undefined, `${type}: one still picture is cover art, not a second video track`);
+  }
+
+  const chaptered = cutBox('tref', cutBox('chap', cutU32(2)));
+  const thumbnail = cutBox('tref', cutBox('thmb', cutU32(1)));
+  const mainChap = track(1, 4, 'avc1', [chaptered]);
+  const chapterRate = rateOf(mainChap, track(2, 4, 'avc1'));
+  assert.equal(chapterRate?.fps, 25, 'the ordinary video beside a chapter thumbnail should still be timed');
+  assert.equal(chapterRate?.videoTracks, undefined, 'a chapter video track is attached art, not a second programme');
+  const thumbRate = rateOf(main, track(2, 4, 'avc1', [thumbnail]));
+  assert.equal(thumbRate?.fps, 25, 'the ordinary video beside a thumbnail should still be timed');
+  assert.equal(thumbRate?.videoTracks, undefined, 'a thmb reference marks its own track as a thumbnail');
+
+  const first = track(1, 4);
+  const second = track(2, 4);
+  const pair = rateOf(first, second);
+  assert.equal(pair?.fps, 25, 'two real video tracks should still be readable');
+  assert.equal(pair?.videoTracks, 2, 'two real video tracks still count as two');
+  assert.equal(pair?.trackCertain, false, 'two real video tracks still warn as uncertain');
+});
+
 test('an MP4 with several video tracks times the enabled track and marks the choice uncertain', async () => {
   const slow = make('multi-track-slow.mp4', '30', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
   const fast = make('multi-track-fast.mp4', '90', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);

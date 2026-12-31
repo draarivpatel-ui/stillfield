@@ -245,6 +245,60 @@ function trackEnabled(moov: Uint8Array, trak: Box): boolean {
   return (flags & 1) !== 0;
 }
 
+function videoHandler(moov: Uint8Array, trak: Box): boolean {
+  const mdia = child(moov, trak, 'mdia');
+  const hdlr = mdia && child(moov, mdia, 'hdlr');
+  return !!hdlr && hdlr.end - hdlr.start >= 12 && fourcc(moov, hdlr.start + 8) === 'vide';
+}
+
+/** The sample count in stsz or its compact stz2 form, or null when the table is absent or too short. */
+function tableSampleCount(moov: Uint8Array, stbl: Box): number | null {
+  const sizes = child(moov, stbl, 'stsz') ?? child(moov, stbl, 'stz2');
+  if (!sizes || sizes.end - sizes.start < 12) return null;
+  return u32(moov, sizes.start + 8);
+}
+
+/** True when a video track is one still JPEG or PNG sample, the file form of cover art. */
+function oneStillPicture(moov: Uint8Array, trak: Box): boolean {
+  const mdia = child(moov, trak, 'mdia');
+  const minf = mdia && child(moov, mdia, 'minf');
+  const stbl = minf && child(moov, minf, 'stbl');
+  const stsd = stbl && child(moov, stbl, 'stsd');
+  if (!stbl || !stsd || stsd.end - stsd.start < 8) return false;
+  const entry = boxes(moov, stsd.start + 8, stsd.end)[0];
+  return !!entry && (entry.type === 'jpeg' || entry.type === 'png ') && tableSampleCount(moov, stbl) === 1;
+}
+
+/** The reference boxes inside a trak's tref, or none when there is no tref. */
+function trackReferences(moov: Uint8Array, trak: Box): Box[] {
+  const tref = child(moov, trak, 'tref');
+  return tref ? boxes(moov, tref.start, tref.end) : [];
+}
+
+/**
+ * Cover art is not another video programme. A thmb reference is made by the thumbnail track itself;
+ * a chap reference names the chapter track, which ffmpeg exposes as attached pictures. One JPEG or
+ * PNG sample is cover art even without either reference. When every video track is a cover, keep the
+ * old single-track answer rather than inventing an empty video.
+ */
+function playableVideoTracks(moov: Uint8Array, allTraks: Box[]): Box[] {
+  const videos = allTraks.filter((trak) => videoHandler(moov, trak));
+  const chapterTargets = new Set<number>();
+  for (const trak of allTraks) {
+    for (const ref of trackReferences(moov, trak)) {
+      if (ref.type !== 'chap') continue;
+      for (let p = ref.start; p + 4 <= ref.end; p += 4) chapterTargets.add(u32(moov, p));
+    }
+  }
+  const playable = videos.filter((trak) => {
+    const id = trackId(moov, trak);
+    if (id !== null && chapterTargets.has(id)) return false;
+    if (trackReferences(moov, trak).some((ref) => ref.type === 'thmb' && ref.end - ref.start >= 4)) return false;
+    return !oneStillPicture(moov, trak);
+  });
+  return playable.length ? playable : videos;
+}
+
 /**
  * Which video track a player is expected to show. ffmpeg writes the default disposition as the only
  * enabled video track in MP4; when a browser exposes its own selected numeric track ID, that choice wins.
@@ -252,12 +306,7 @@ function trackEnabled(moov: Uint8Array, trak: Box): boolean {
  */
 function chooseMp4VideoTrack(moov: Uint8Array, preferredTrack?: number | string): Mp4VideoChoice {
   const top = { type: 'moov', start: 0, end: moov.length };
-  const traks = boxes(moov, top.start, top.end).filter((trak) => {
-    if (trak.type !== 'trak') return false;
-    const mdia = child(moov, trak, 'mdia');
-    const hdlr = mdia && child(moov, mdia, 'hdlr');
-    return !!hdlr && hdlr.end - hdlr.start >= 12 && fourcc(moov, hdlr.start + 8) === 'vide';
-  });
+  const traks = playableVideoTracks(moov, boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak'));
   const count = traks.length;
   if (!count) return { traks, count, certain: true };
   const wanted = typeof preferredTrack === 'number' ? preferredTrack :

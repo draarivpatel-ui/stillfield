@@ -9,7 +9,6 @@ A fragmented MP4 whose media lies in another file is not called cut or missing i
 `--crop` with a `file://` media address now refuses it as a media address instead of calling it a page.
 An MP4 whose last picture has a stated length of zero, as ffmpeg 7.1 can write, is now reported incomplete when ffmpeg does not read that picture, instead of passing a file whose last change was never screened.
 A fragmented MP4 cut after a fragment table whose media bytes never arrived is now named as missing its end, even when ffmpeg exits without a word.
-Fragmented MP4 files with small fragment tables are checked faster.
 
 ## 0.7.1
 

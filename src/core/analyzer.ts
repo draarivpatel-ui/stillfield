@@ -232,6 +232,23 @@ class Windows {
   }
 }
 
+/** Makes a summed area table of a row-major grid. Position 0, 0 is zero. */
+function fillIntegral(src: ArrayLike<number>, width: number, height: number, out: Float64Array): void {
+  const iw = width + 1;
+  out.fill(0, 0, iw);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * width;
+    const outRow = (y + 1) * iw;
+    const aboveRow = y * iw;
+    let row = 0;
+    out[outRow] = 0;
+    for (let x = 0; x < width; x++) {
+      row += src[srcRow + x];
+      out[outRow + x + 1] = out[aboveRow + x + 1] + row;
+    }
+  }
+}
+
 /**
  * Measurement-only flash count of the mean luminance of windows of one size. It never decides the WCAG result:
  * it answers whether a large part of the field itself got lighter and darker, or only details inside it did.
@@ -244,10 +261,6 @@ class MeanScale {
   readonly nWin: number;
   private readonly bW: number;
   private readonly bH: number;
-  /** Horizontal window sums of one row of blocks, reused every frame. */
-  private readonly rows: Float64Array;
-  /** Window luminance sums of this frame. */
-  private readonly sums: Float64Array;
   /** Number of analysis cells in each window (edge blocks can be partial). */
   private readonly den: Float64Array;
   private readonly anchor: Float32Array;
@@ -268,8 +281,6 @@ class MeanScale {
     this.xW = ((bW - this.wb) / MEAN_STEP_BLOCKS | 0) + 1;
     this.yH = ((bH - this.hb) / MEAN_STEP_BLOCKS | 0) + 1;
     this.nWin = this.xW * this.yH;
-    this.rows = new Float64Array(this.xW * bH);
-    this.sums = new Float64Array(this.nWin);
     this.den = new Float64Array(this.nWin);
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
@@ -279,31 +290,19 @@ class MeanScale {
     this.ring = new Int32Array(this.nWin * RING);
     this.head = new Uint8Array(this.nWin);
     this.count = new Uint8Array(this.nWin);
-    this.fillSums(blockCells, this.den);
-  }
 
-  /** Sums the block values in every measured window position, first across each row and then down each column. */
-  private fillSums(src: ArrayLike<number>, out: Float64Array): void {
-    const { bW, bH, wb, hb, xW, yH, rows } = this;
+    const iw = bW + 1;
+    const integral = new Float64Array(iw * (bH + 1));
+    fillIntegral(blockCells, bW, bH, integral);
     const step = MEAN_STEP_BLOCKS;
-    for (let y = 0; y < bH; y++) {
-      const base = y * bW;
-      const ro = y * xW;
-      let sum = 0;
-      for (let x = 0; x < wb; x++) sum += src[base + x];
-      rows[ro] = sum;
-      for (let x = step, p = 1; p < xW; x += step, p++) {
-        for (let k = 0; k < step; k++) sum += src[base + x + wb - 1 - k] - src[base + x - 1 - k];
-        rows[ro + p] = sum;
-      }
-    }
-    for (let x = 0; x < xW; x++) {
-      let sum = 0;
-      for (let y = 0; y < hb; y++) sum += rows[y * xW + x];
-      out[x] = sum;
-      for (let y = step, p = 1; p < yH; y += step, p++) {
-        for (let k = 0; k < step; k++) sum += rows[(y + hb - 1 - k) * xW + x] - rows[(y - 1 - k) * xW + x];
-        out[p * xW + x] = sum;
+    let i = 0;
+    for (let py = 0, y0 = 0; py < this.yH; py++, y0 += step) {
+      const y1 = y0 + this.hb;
+      const row0 = y0 * iw;
+      const row1 = y1 * iw;
+      for (let px = 0, x0 = 0; px < this.xW; px++, x0 += step, i++) {
+        const x1 = x0 + this.wb;
+        this.den[i] = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
       }
     }
   }
@@ -333,64 +332,72 @@ class MeanScale {
     return c;
   }
 
-  /** Follows the mean luminance curve of every window position with the same zigzag rule as one cell. */
-  step(lumBlocks: Float64Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
-    this.fillSums(lumBlocks, this.sums);
+  /** Follows the mean luminance curve of every measured window position with the same zigzag rule as one cell. */
+  step(integral: Float64Array, integralW: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     const cutoff = time - 1 + EPS;
-    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums } = this;
-    for (let i = 0; i < this.nWin; i++) {
-      let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
-      const v = sums[i] / den[i];
-      if (frame === 0) {
-        A[i] = v;
-        E[i] = v;
-        D[i] = 0;
-        C[i] = 0;
-      } else if (v !== P[i]) {
-        let d = D[i];
-        if (d === 0) {
-          if (v < A[i]) A[i] = v;
-          if (v > E[i]) E[i] = v;
-          if (E[i] - A[i] >= MIN_SPAN) {
-            if (v >= E[i]) {
-              d = D[i] = 1;
-            } else {
-              d = D[i] = -1;
-              const hi = E[i];
-              E[i] = A[i];
-              A[i] = hi;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den } = this;
+    const step = MEAN_STEP_BLOCKS;
+    let i = 0;
+    for (let py = 0, y0 = 0; py < this.yH; py++, y0 += step) {
+      const y1 = y0 + this.hb;
+      const row0 = y0 * integralW;
+      const row1 = y1 * integralW;
+      for (let px = 0, x0 = 0; px < this.xW; px++, x0 += step, i++) {
+        const x1 = x0 + this.wb;
+        let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
+        const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
+        const v = sum / den[i];
+        if (frame === 0) {
+          A[i] = v;
+          E[i] = v;
+          D[i] = 0;
+          C[i] = 0;
+        } else if (v !== P[i]) {
+          let d = D[i];
+          if (d === 0) {
+            if (v < A[i]) A[i] = v;
+            if (v > E[i]) E[i] = v;
+            if (E[i] - A[i] >= MIN_SPAN) {
+              if (v >= E[i]) {
+                d = D[i] = 1;
+              } else {
+                d = D[i] = -1;
+                const hi = E[i];
+                E[i] = A[i];
+                A[i] = hi;
+              }
+              C[i] = 0;
             }
-            C[i] = 0;
+          } else if (d === 1) {
+            if (v > E[i]) E[i] = v;
+            else if (E[i] - v >= MIN_SPAN) {
+              A[i] = E[i];
+              E[i] = v;
+              d = D[i] = -1;
+              C[i] = 0;
+            }
+          } else {
+            if (v < E[i]) E[i] = v;
+            else if (v - E[i] >= MIN_SPAN) {
+              A[i] = E[i];
+              E[i] = v;
+              d = D[i] = 1;
+              C[i] = 0;
+            }
           }
-        } else if (d === 1) {
-          if (v > E[i]) E[i] = v;
-          else if (E[i] - v >= MIN_SPAN) {
-            A[i] = E[i];
-            E[i] = v;
-            d = D[i] = -1;
-            C[i] = 0;
-          }
-        } else {
-          if (v < E[i]) E[i] = v;
-          else if (v - E[i] >= MIN_SPAN) {
-            A[i] = E[i];
-            E[i] = v;
-            d = D[i] = 1;
-            C[i] = 0;
+          if (d !== 0 && C[i] === 0) {
+            const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
+            const darker = d === 1 ? A[i] : E[i];
+            if (span >= MIN_SPAN && darker < darkLimit) {
+              C[i] = 1;
+              this.push(i, frame);
+              c = this.count[i];
+            }
           }
         }
-        if (d !== 0 && C[i] === 0) {
-          const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
-          const darker = d === 1 ? A[i] : E[i];
-          if (span >= MIN_SPAN && darker < darkLimit) {
-            C[i] = 1;
-            this.push(i, frame);
-            c = this.count[i];
-          }
-        }
+        P[i] = v;
+        if (c > this.peakCount) this.peakCount = c;
       }
-      P[i] = v;
-      if (c > this.peakCount) this.peakCount = c;
     }
   }
 }
@@ -416,6 +423,8 @@ export class FlashAnalyzer {
   private cum: Int32Array;
   /** Linear luminance summed into each 2 x 2 cell block for the window mean measurement. */
   private lumBlocks: Float64Array;
+  /** Summed area table of `lumBlocks`, shared by the whole-field and quarter-field measurements. */
+  private lumIntegral: Float64Array;
   /** Linear luminance summed into blocks for each single row of cells, kept so an unchanged row need not be read again. */
   private lumBlockRows: Float64Array;
   /** Number of analysis cells in each block (edge blocks can be partial). */
@@ -527,6 +536,7 @@ export class FlashAnalyzer {
     this.sat = new Int32Array((this.bW + 1) * (this.bH + 1));
     this.cum = new Int32Array(nBlocks);
     this.lumBlocks = new Float64Array(nBlocks);
+    this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
     this.lumBlockRows = new Float64Array(this.gridH * this.bW);
     this.blockCells = new Int32Array(nBlocks);
     for (let by = 0; by < this.bH; by++) {
@@ -798,8 +808,11 @@ export class FlashAnalyzer {
     lumBefore[gH] = lumSum;
 
     const frameIndex = f;
-    this.meanField?.step(this.lumBlocks, frameIndex, time, times, darkLimit);
-    if (!this.meanSameScale) this.meanQuarter?.step(this.lumBlocks, frameIndex, time, times, darkLimit);
+    if (this.meanField) {
+      fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
+      this.meanField.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+      if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+    }
 
     gen.peakCell = Math.max(gen.peakCell, gen.maxLevel());
     red.peakCell = Math.max(red.peakCell, red.maxLevel());

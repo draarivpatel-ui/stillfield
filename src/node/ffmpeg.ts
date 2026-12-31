@@ -311,8 +311,9 @@ export async function* decodeVideo(
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // A crop is named in the picture as shown: rotation and non square pixels are normalised first, then the
   // rectangle is cut exactly (odd positions included) and only that part is scaled to the size being screened.
+  // It is cut from RGB: from an odd x, ffmpeg's crop reads the colour planes of 10 bit YUV from half a sample.
   const filters = opts.crop
-    ? `scale=${info.width}:${info.height}:flags=area${matrix},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`
+    ? `scale=${info.width}:${info.height}:flags=area${matrix},format=${format},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area,showinfo=checksum=0`
     : `scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`;
   args.push(
     '-map', `0:${info.streamIndex}`,

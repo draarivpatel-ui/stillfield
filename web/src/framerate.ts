@@ -33,7 +33,7 @@ export interface FrameTimes {
   /** When the last frame's own sample ends before edit-list clipping, if the file says so. */
   holdEnd?: number;
   /** True when the file does not say how long the last picture is held. */
-  lastHoldUnknown: boolean;
+  lastHoldUnknown?: boolean;
 }
 
 const MAX_MOOV = 64 << 20;

@@ -73,6 +73,168 @@ function readBox(fd: number, pos: number, limit: number): Box | null {
   return scan.kind === 'box' ? scan.box ?? null : null;
 }
 
+interface TrexMediaDefault {
+  size: number;
+}
+
+interface TfhdMediaInfo {
+  trackId: number;
+  baseDataOffset?: number;
+  defaultBaseIsMoof: boolean;
+  defaultSampleSize?: number;
+}
+
+/** A tfhd box's media placement fields. Unknown optional flags make the layout unproven rather than guessed. */
+function parseTfhdMedia(buf: Buffer): TfhdMediaInfo | null {
+  if (buf.length < 8) return null;
+  const flags = (buf[1] << 16) | (buf[2] << 8) | buf[3];
+  if (flags & ~(0x000001 | 0x000002 | 0x000008 | 0x000010 | 0x000020 | 0x020000)) return null;
+  const trackId = buf.readUInt32BE(4);
+  let pos = 8;
+  let baseDataOffset: number | undefined;
+  if (flags & 0x000001) {
+    const base = readU64(buf, pos);
+    if (base === null) return null;
+    baseDataOffset = base;
+    pos += 8;
+  }
+  if (flags & 0x000002) pos += 4;
+  if (flags & 0x000008) pos += 4;
+  let defaultSampleSize: number | undefined;
+  if (flags & 0x000010) {
+    if (pos + 4 > buf.length) return null;
+    defaultSampleSize = buf.readUInt32BE(pos);
+    pos += 4;
+  }
+  if (flags & 0x000020) pos += 4;
+  if (pos > buf.length) return null;
+  return { trackId, baseDataOffset, defaultBaseIsMoof: (flags & 0x020000) !== 0, defaultSampleSize };
+}
+
+interface TrunMediaInfo {
+  dataOffset?: number;
+  dataSize: number;
+}
+
+/** The bytes one trun names. Sample sizes can come from each entry, from tfhd, or from trex. */
+function parseTrunMedia(buf: Buffer, defaultSampleSize: number | undefined): TrunMediaInfo | null {
+  if (buf.length < 8) return null;
+  const version = buf[0];
+  if (version !== 0 && version !== 1) return null;
+  const flags = (buf[1] << 16) | (buf[2] << 8) | buf[3];
+  if (flags & ~(0x000001 | 0x000004 | 0x000100 | 0x000200 | 0x000400 | 0x000800)) return null;
+  const sampleCount = buf.readUInt32BE(4);
+  let pos = 8;
+  let dataOffset: number | undefined;
+  if (flags & 0x000001) {
+    if (pos + 4 > buf.length) return null;
+    dataOffset = buf.readInt32BE(pos);
+    pos += 4;
+  }
+  if (flags & 0x000004) pos += 4;
+  if (pos > buf.length) return null;
+  const hasDuration = (flags & 0x000100) !== 0;
+  const hasSize = (flags & 0x000200) !== 0;
+  const hasFlags = (flags & 0x000400) !== 0;
+  const hasCto = (flags & 0x000800) !== 0;
+  const stride = (hasDuration ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCto ? 4 : 0);
+  if (stride && sampleCount > Math.floor((buf.length - pos) / stride)) return null;
+  if (sampleCount === 0) return { dataOffset, dataSize: 0 };
+  if (!hasSize) {
+    if (defaultSampleSize === undefined) return null;
+    if (defaultSampleSize !== 0 && sampleCount > Math.floor(Number.MAX_SAFE_INTEGER / defaultSampleSize)) return null;
+    return { dataOffset, dataSize: sampleCount * defaultSampleSize };
+  }
+  // A damaged count can demand millions of entries. The box is small enough to be read, but proving a cut is not
+  // worth a long synchronous loop; files that large still get the ordinary box completeness checks.
+  if (sampleCount > 1_000_000) return null;
+  let dataSize = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    let entry = pos + i * stride;
+    if (hasDuration) entry += 4;
+    dataSize += buf.readUInt32BE(entry);
+  }
+  return { dataOffset, dataSize };
+}
+
+interface MoofMediaUse {
+  end: number;
+  namesMedia: boolean;
+}
+
+/**
+ * The highest byte end named by the media samples of one movie fragment. Data offsets are signed positions relative
+ * to the fragment base; when a run has none, its data follows the run before it in the same track fragment.
+ */
+function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDefault>): MoofMediaUse | null {
+  const children = readChildren(fd, moof.dataStart, moof.end);
+  if (!children) return null;
+  let previousEnd: number | undefined = moof.start;
+  let end = 0;
+  let namesMedia = false;
+  for (const child of children) {
+    if (child.type !== 'traf') continue;
+    const traf = readChildren(fd, child.dataStart, child.end);
+    if (!traf) return null;
+    const tfhdBox = traf.find((b) => b.type === 'tfhd');
+    if (!tfhdBox) return null;
+    const tfhdBuf = readPayload(fd, tfhdBox);
+    const tfhd = tfhdBuf ? parseTfhdMedia(tfhdBuf) : null;
+    if (!tfhd) return null;
+    const base = tfhd.baseDataOffset ?? (tfhd.defaultBaseIsMoof ? moof.start : previousEnd);
+    const defaultSize = tfhd.defaultSampleSize ?? trexSizes.get(tfhd.trackId)?.size;
+    let dataEnd: number | undefined = base;
+    for (const trunBox of traf) {
+      if (trunBox.type !== 'trun') continue;
+      const trunBuf = readPayload(fd, trunBox);
+      const trun = trunBuf ? parseTrunMedia(trunBuf, defaultSize) : null;
+      if (!trun || base === undefined || dataEnd === undefined) return null;
+      const start = trun.dataOffset !== undefined ? base + trun.dataOffset : dataEnd;
+      if (!Number.isSafeInteger(start) || start < 0) return null;
+      const runEnd = start + trun.dataSize;
+      if (!Number.isSafeInteger(runEnd)) return null;
+      if (trun.dataSize > 0) {
+        namesMedia = true;
+        end = Math.max(end, runEnd);
+      }
+      dataEnd = runEnd;
+    }
+    previousEnd = dataEnd;
+  }
+  return { end, namesMedia };
+}
+
+function readTrexMediaDefaults(fd: number, moov: Box | null): Map<number, TrexMediaDefault> {
+  const out = new Map<number, TrexMediaDefault>();
+  if (!moov) return out;
+  const moovChildren = readChildren(fd, moov.dataStart, moov.end);
+  const mvexBox = moovChildren?.find((b) => b.type === 'mvex');
+  if (!mvexBox) return out;
+  const mvex = readChildren(fd, mvexBox.dataStart, mvexBox.end);
+  if (!mvex) return out;
+  for (const box of mvex) {
+    if (box.type !== 'trex') continue;
+    const trex = readPayload(fd, box);
+    if (!trex || trex.length < 20) continue;
+    out.set(trex.readUInt32BE(4), { size: trex.readUInt32BE(16) });
+  }
+  return out;
+}
+
+/**
+ * Firm proof that a fragment table names media bytes outside the file. Returning false means no proof; it never
+ * means the file is known to be whole.
+ */
+function fragmentMediaPastEnd(fd: number, moofBoxes: Box[], moovBox: Box | null, fileSize: number): boolean {
+  if (!moofBoxes.length) return false;
+  const trexSizes = readTrexMediaDefaults(fd, moovBox);
+  for (const moof of moofBoxes) {
+    const use = moofMediaUse(fd, moof, trexSizes);
+    if (use?.namesMedia && use.end > fileSize) return true;
+  }
+  return false;
+}
+
 /** The top level MP4 box structure: whether fragments are present and whether a known box is cut off. */
 export function mp4Structure(file: string): Mp4Structure {
   let fd: number;
@@ -85,16 +247,24 @@ export function mp4Structure(file: string): Mp4Structure {
   try {
     const fileSize = fstatSync(fd).size;
     let pos = 0;
+    let moovBox: Box | null = null;
+    const moofBoxes: Box[] = [];
     while (pos < fileSize) {
       const scan = scanTopBox(fd, pos, fileSize);
-      if (scan.kind === 'unknown') return { fragmented, complete: true };
+      if (scan.kind === 'unknown') break;
       if (scan.kind === 'truncated') {
         return { fragmented, complete: !TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '') };
       }
-      if (scan.box?.type === 'moof') fragmented = true;
-      pos = scan.box?.end ?? fileSize;
+      const box = scan.box;
+      if (!box) break;
+      if (box.type === 'moof') {
+        fragmented = true;
+        moofBoxes.push(box);
+      } else if (box.type === 'moov') moovBox = box;
+      pos = box.end;
     }
-    return { fragmented, complete: true };
+    const missingMedia = fragmentMediaPastEnd(fd, moofBoxes, moovBox, fileSize);
+    return { fragmented, complete: !missingMedia };
   } catch {
     return { fragmented, complete: true };
   } finally {

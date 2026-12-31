@@ -75,7 +75,6 @@ export async function writeSpatialClip(ext: '.mp4' | '.gif'): Promise<string> {
   return file;
 }
 
-
 /** The last top-level mdat box in an MP4 buffer, with its byte range. */
 export function lastMdat(buf: Buffer): { start: number; end: number } | null {
   let pos = 0;

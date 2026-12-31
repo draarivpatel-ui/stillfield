@@ -1034,8 +1034,8 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
  * for nothing whatever it looks like; 'maybe' when no sample table could be read but a box declares bytes past
  * the end, apart from trailing free space or an ID3v1 tag; null when the file is not a video container or
  * nothing declares missing bytes. A recording stopped at a clean box border is not provably cut and is never
- * called it. 'short' when any part of a WebM
- * or Matroska file declares more bytes than the file has, whether pictures, sound or only an index is missing.
+ * called it. 'short' when any part of a WebM or Matroska file declares more bytes than the file has, whether
+ * pictures, sound or only an index is missing.
  */
 export async function cutShort(blob: Blob): Promise<CutShort> {
   try {

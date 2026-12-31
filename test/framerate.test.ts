@@ -717,9 +717,9 @@ test('fragmented MP4: a cut in a metadata box between fragments still warns', as
     const withFollowing = Buffer.concat([before, full, moof]);
     return withFollowing.subarray(0, before.length + 12);
   };
-  for (const type of ['emsg', 'styp']) {
-    assert.equal(await cutShort(new Blob([cutInside(type)])), 'maybe', `${type} between fragments must keep the uncertain warning`);
-  }
+  const metadataAnswers = [];
+  for (const type of ['emsg', 'styp']) metadataAnswers.push(await cutShort(new Blob([cutInside(type)])));
+  assert.deepEqual(metadataAnswers, ['maybe', 'maybe'], 'emsg and styp between fragments must keep the uncertain warning');
   assert.equal(await cutShort(new Blob([cutInside('zzzz')])), 'maybe', 'an unknown box keeps the uncertain warning');
   for (const type of ['free', 'skip']) {
     assert.equal(await cutShort(new Blob([cutInside(type)])), null, `${type} is only free space`);

@@ -65,7 +65,7 @@ screened at 1024 x 768 CSS px; area rule "wcag": more than 21,824 CSS px flashin
 FAIL  WCAG 2.2 SC 2.3.1 screen: fails
   general flashes: up to 4 a second over an area above the limit; largest area flashing more than 3 times a second: 25,600 CSS px (117% of the limit)
   red flashes:     none over an area above the limit
-  fail  0:00.00 to 0:02.96  4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).
+  fail  0:00.00 to 0:02.96  4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field). Measured as a whole in the frames screened, the mean luminance of at least one 341 x 256 CSS px field gets lighter and darker over the same thresholds. The result does not change.
 ```
 
 | Option | Meaning |
@@ -199,7 +199,9 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 ## Limits
 
 - Fast motion of high contrast detail (fast scrolling text, a pan across stripes) changes each cell's luminance and
-  can be counted as flashing. Analysers that use region mean luminance count less of it.
+  can be counted as flashing. Analysers that use region mean luminance count less of it. On a general flash failure
+  the report also says whether the mean luminance of a whole search field, or of a quarter of one, itself gets
+  lighter and darker over the same thresholds. This measurement does not name a cause and never changes the result.
 - Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
   as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. The web page does not make
   that check and says so in its report. Viewing distance, display

@@ -336,6 +336,8 @@ for (const [name, launcher] of Object.entries(browsers)) {
     console.error(`${name} delay 1/6: ${result.browsers[name].timing['delay1/6'].fps} fps`);
     result.browsers[name].timing['delay20den0'] = await measureTiming(b, 20, 0, 4, 0);
     console.error(`${name} delay 20 denominator 0: ${result.browsers[name].timing['delay20den0'].fps} fps`);
+    result.browsers[name].timing['delay10999/1000'] = await measureTiming(b, 10999, 0, 4, 1000);
+    console.error(`${name} delay 10999/1000: ${result.browsers[name].timing['delay10999/1000'].fps} fps`);
   } catch (e) {
     result.browsers[name].error = e instanceof Error ? e.message : String(e);
     console.error(`${name}: ${result.browsers[name].error}`);

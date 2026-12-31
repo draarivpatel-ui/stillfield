@@ -308,6 +308,7 @@ for (const [name, launcher] of Object.entries(browsers)) {
     result.browsers[name] = { version: b.version(), timing: {}, plays: {}, pixels: {} };
     result.browsers[name].colourManagement = {
       rawGrey: [128, 128, 128, 255],
+      plain: await browserPixel(b, greyApng()),
       gamma050000: await browserPixel(b, withGamma(50000)),
       gamma100000: await browserPixel(b, withGamma(100000)),
       cicpBt2100Pq: await browserPixel(b, withCicp([9, 16, 0, 1])),

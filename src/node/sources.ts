@@ -114,9 +114,9 @@ export function isUrl(s: string): boolean {
   return /^https?:\/\//i.test(s) || /^file:\/\//i.test(s);
 }
 
-/** True for an http(s) address whose path names a media file rather than a page. */
+/** True for a remote or file address whose path names a media file rather than a page. */
 export function isMediaAddress(s: string): boolean {
-  if (!/^https?:\/\//i.test(s)) return false;
+  if (!/^(?:https?|file):\/\//i.test(s)) return false;
   try {
     return /\.(?:mp4|m4v|mov|mkv|webm|avi|m2ts|mts|ts|mpg|mpeg|mpe|ogv|flv|wmv|gif|png|apng|webp|avif)$/i.test(new URL(s).pathname);
   } catch {

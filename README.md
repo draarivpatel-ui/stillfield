@@ -71,7 +71,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | Option | Meaning |
 | --- | --- |
 | `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
-| `--crop <part>` | Files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
+| `--crop <part>` | Local files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |

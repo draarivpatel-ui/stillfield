@@ -316,10 +316,7 @@ const H264_TRANSFER: Record<string, number> = {
   log100: 9, log: 9, log316: 10, log_sqrt: 10, 'iec61966-2-4': 11, bt1361e: 12, 'iec61966-2-1': 13, 'bt2020-10': 14,
   'bt2020-12': 15, smpte2084: 16, smpte428: 17, 'arib-std-b67': 18,
 };
-const H264_MATRIX: Record<string, number> = {
-  bt709: 1, fcc: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, ycgco: 8, bt2020nc: 9,
-  bt2020c: 10, smpte2085: 11, 'chroma-derived-nc': 12, 'chroma-derived-c': 13, ictcp: 14,
-};
+const H264_MATRIX: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020nc: 9 };
 
 function h264ColorArgs(color: OutputColor): string | null {
   const primaries = H264_PRIMARIES[color.primaries];
@@ -356,7 +353,7 @@ export function fixedOutputColor(info: Probe): OutputColor {
     const kind = sourceMatrix === 'gbr' ? 'RGB video has no YUV matrix' : 'the source named no colour matrix';
     note = `${written} Since ${kind}, ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} as players do.`;
   } else if (!YUV_MATRICES.has(sourceMatrix)) {
-    note = `${written} The source matrix ${sourceMatrix} cannot be written by this encoder path, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
+    note = `${written} The source matrix ${sourceMatrix} is not kept, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
   } else if (!sourcePrimaries || !sourceTransfer || !info.range) {
     note = `${written} Missing colour labels were filled in for the source's matrix and size.`;
   } else {

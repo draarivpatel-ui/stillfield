@@ -67,7 +67,6 @@ function scanTopBox(fd: number, pos: number, limit: number): TopBoxScan {
   return { kind: 'box', box: { type, start: pos, dataStart: pos + headerSize, end } };
 }
 
-
 function readBox(fd: number, pos: number, limit: number): Box | null {
   const scan = scanTopBox(fd, pos, limit);
   return scan.kind === 'box' ? scan.box ?? null : null;
@@ -204,6 +203,53 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
   return { end, namesMedia };
 }
 
+/** True when one data reference entry points outside this file (its self-contained flag is clear). */
+function drefPayloadExternal(buf: Buffer): boolean {
+  if (buf.length < 8) return false;
+  const count = buf.readUInt32BE(4);
+  let pos = 8;
+  for (let i = 0; i < count; i++) {
+    if (pos + 12 > buf.length) return false;
+    const size32 = buf.readUInt32BE(pos);
+    let headerSize = 8;
+    let size: number;
+    if (size32 === 1) {
+      if (pos + 20 > buf.length) return false;
+      const big = buf.readBigUInt64BE(pos + 8);
+      if (big > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+      size = Number(big);
+      headerSize = 16;
+    } else if (size32 === 0) {
+      size = buf.length - pos;
+    } else {
+      size = size32;
+    }
+    if (size < headerSize + 4 || pos + size > buf.length) return false;
+    const full = pos + headerSize;
+    const flags = (buf[full + 1] << 16) | (buf[full + 2] << 8) | buf[full + 3];
+    if ((flags & 1) === 0) return true;
+    pos += size;
+  }
+  return false;
+}
+
+/** Looks for a dref box in the moov/trak/mdia/minf/dinf chain without reading media data. */
+function externalDataReferenceBelow(fd: number, box: Box, depth: number): boolean {
+  if (box.type === 'dref') {
+    const payload = readPayload(fd, box);
+    return payload !== null && drefPayloadExternal(payload);
+  }
+  if (depth >= 5 || !['moov', 'trak', 'mdia', 'minf', 'dinf'].includes(box.type)) return false;
+  const children = readChildren(fd, box.dataStart, box.end);
+  if (!children) return false;
+  return children.some((child) => externalDataReferenceBelow(fd, child, depth + 1));
+}
+
+/** True when any track says its media data is outside this file. */
+function hasExternalDataReference(fd: number, moov: Box | null): boolean {
+  return moov !== null && externalDataReferenceBelow(fd, moov, 0);
+}
+
 function readTrexMediaDefaults(fd: number, moov: Box | null): Map<number, TrexMediaDefault> {
   const out = new Map<number, TrexMediaDefault>();
   if (!moov) return out;
@@ -228,6 +274,7 @@ function readTrexMediaDefaults(fd: number, moov: Box | null): Map<number, TrexMe
 function fragmentMediaPastEnd(fd: number, moofBoxes: Box[], moovBox: Box | null, fileSize: number): boolean {
   if (!moofBoxes.length) return false;
   const trexSizes = readTrexMediaDefaults(fd, moovBox);
+  if (hasExternalDataReference(fd, moovBox)) return false;
   for (const moof of moofBoxes) {
     const use = moofMediaUse(fd, moof, trexSizes);
     if (use?.namesMedia && use.end > fileSize) return true;

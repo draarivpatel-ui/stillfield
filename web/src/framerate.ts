@@ -1031,7 +1031,7 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
  * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
  * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
  * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
- * for nothing whatever it looks like; 'maybe' when no sample table could be read but a top level box declares
+ * for nothing whatever it looks like; 'maybe' when no sample table could be read but a media box declares
  * bytes past the end; null when the file is not a video container or nothing declares missing bytes. A recording
  * stopped at a clean box border is not provably cut and is never called it. 'short' when any part of a WebM
  * or Matroska file declares more bytes than the file has, whether pictures, sound or only an index is missing.
@@ -1054,7 +1054,9 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
       } else if (size === 0) size = blob.size - p;
       if (size < head2) break;
       if (p + size > blob.size) {
-        overflow = true;
+        // A trailing tag or free space box can declare bytes past the end without touching one picture. Only
+        // fragment tables and media data prove that picture bytes can be missing.
+        overflow = type === 'mdat' || type === 'moof';
         break;
       }
       if (type === 'moov') {
@@ -1065,7 +1067,7 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
           const res = sampleMediaEnd(moov);
           if (res) {
             // Only verified self-contained tables prove a cut; an unverified track forbids 'whole', and the
-            // box walk below still answers 'maybe' when a box declares bytes past the end.
+            // box walk below still answers 'maybe' when a media box declares bytes past the end.
             if (res.end > blob.size) return 'cut';
             if (!res.unknown) return 'whole';
           }

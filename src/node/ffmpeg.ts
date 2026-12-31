@@ -318,11 +318,12 @@ export function colorName(value: string, transfer = false): string {
 }
 
 /**
- * ffprobe's colour words checked against ffmpeg's encoder options in 4.4, 6.1 and 8. The encoder
- * takes every primaries word ffprobe prints. Transfer is the one family whose words differ: ffprobe
- * names the standards (bt470m, bt470bg), while ffmpeg 4.4 through 8 name the same curves gamma22 and
- * gamma28. Keep the same word everywhere else; a future word outside these tables is left out rather
- * than passed to a parser that would reject the whole encode.
+ * ffprobe's colour words checked against ffmpeg's encoder in 4.4, 6.1 and 8. The encoder takes every
+ * primaries word ffprobe prints. Transfer is the one family whose spellings differ: ffprobe names the
+ * standards (bt470m, bt470bg), while ffmpeg 4.4 through 8 name the same curves gamma22 and gamma28.
+ * Matrix support is narrower in ffmpeg 8's MPEG-4 encoder, so only the YUV matrices this program can
+ * choose are passed; every other source matrix is normalized before encoding. A future word outside
+ * these tables is left out rather than passed to a parser that would reject the whole encode.
  */
 const ENCODER_PRIMARIES: Record<string, string> = {
   bt709: 'bt709', bt470m: 'bt470m', bt470bg: 'bt470bg', smpte170m: 'smpte170m', smpte240m: 'smpte240m',
@@ -336,10 +337,7 @@ const ENCODER_TRANSFER: Record<string, string> = {
   'bt2020-10': 'bt2020-10', 'bt2020-12': 'bt2020-12', smpte2084: 'smpte2084', smpte428: 'smpte428',
   'arib-std-b67': 'arib-std-b67',
 };
-const ENCODER_MATRIX = new Set([
-  'rgb', 'bt709', 'fcc', 'bt470bg', 'smpte170m', 'smpte240m', 'ycgco', 'ycocg', 'bt2020nc', 'bt2020c',
-  'smpte2085', 'chroma-derived-nc', 'chroma-derived-c', 'ictcp',
-]);
+const ENCODER_MATRIX = new Set(['bt709', 'bt470bg', 'smpte170m', 'bt2020nc']);
 
 const H264_PRIMARIES: Record<string, number> = {
   bt709: 1, bt470m: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, film: 8, bt2020: 9,

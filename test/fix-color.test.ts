@@ -179,12 +179,15 @@ for (const item of cases) {
   });
 }
 
-test('the H.264 matrix table holds only labels the output choice can reach', () => {
+test('the encoder matrix tables hold only labels the output choice can reach', () => {
   const source = readFileSync(new URL('../src/node/ffmpeg.ts', import.meta.url), 'utf8');
   const table = /const H264_MATRIX: Record<string, number> = \{([^}]+)\};/.exec(source);
   assert.ok(table, 'H264_MATRIX table not found');
   const keys = [...table[1].matchAll(/'?([A-Za-z0-9-]+)'?:\s*\d+/g)].map((m) => m[1]).sort();
   assert.deepEqual(keys, ['bt2020nc', 'bt470bg', 'bt709', 'smpte170m']);
+  const passed = /const ENCODER_MATRIX = new Set\(\[([^\]]+)\]\)/.exec(source);
+  assert.ok(passed, 'ENCODER_MATRIX table not found');
+  assert.deepEqual([...passed[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort(), keys);
 });
 
 test('RGB input keeps full range and gets the size based YUV label', () => {

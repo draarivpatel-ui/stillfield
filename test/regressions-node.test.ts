@@ -12,6 +12,7 @@ import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming, mp4Structure } from '../src/node/mp4-timing.ts';
+import { srgbConverter } from '../src/node/pixels.ts';
 import { patchMp4FinalHold } from './vfr-media.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
@@ -814,3 +815,46 @@ test('a fragmented MP4 cut into its first moof is incomplete and --fix writes no
   }
 });
 
+
+test('HDR alpha is composited before bright light is counted', () => {
+  const convert = srgbConverter('smpte2084', 'bt2020', [255, 255, 255]);
+  assert.ok(convert, 'PQ BT.2020 should have an HDR converter');
+  const step = (v: number, alpha: number) => {
+    const shown = convert(new Uint16Array([v, v, v, alpha]), 4);
+    return shown.steps![0];
+  };
+  assert.equal(step(65535, 0), step(0, 0), 'fully hidden pixels are exactly the background');
+  const opaque = step(65535, 65535) - step(0, 65535);
+  const half = step(65535, 32768) - step(0, 32768);
+  assert.ok(half > 0, `half visible light should still count: ${half}`);
+  assert.ok(half < opaque, `half visible light ${half} should count less than opaque light ${opaque}`);
+  const opaqueRgb = convert(new Uint16Array([65535, 65535, 65535]), 3).steps![0];
+  assert.equal(step(65535, 65535), opaqueRgb, 'opaque HDR pixels must keep exactly their old value');
+});
+
+test('invisible HDR pixels do not produce an HDR flash warning', () => {
+  const width = 64;
+  const height = 64;
+  const frames = 24;
+  const raw = join(OUT, 'hdr-alpha.raw');
+  const input = join(OUT, 'hdr-alpha.mkv');
+  const data = Buffer.alloc(width * height * 4 * frames);
+  for (let f = 0; f < frames; f++) {
+    const v = f % 2 ? 240 : 0;
+    for (let p = 0; p < width * height; p++) {
+      const q = (f * width * height + p) * 4;
+      data[q] = v;
+      data[q + 1] = v;
+      data[q + 2] = v;
+      data[q + 3] = 0;
+    }
+  }
+  writeFileSync(raw, data);
+  ff('-f', 'rawvideo', '-pix_fmt', 'rgba', '-video_size', `${width}x${height}`, '-framerate', '30', '-i', raw,
+    '-c:v', 'ffv1', '-pix_fmt', 'gbrap16le', '-color_trc', 'smpte2084', '-color_primaries', 'smpte432', input);
+  const r = runCli([input, '--json']);
+  assert.equal(r.code, 0, r.stderr + r.stdout.slice(0, 400));
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.wcag231, 'pass');
+  assert.ok(!report.reasons.some((x: { code: string }) => x.code === 'hdr-flash'), codes(report));
+});

@@ -445,7 +445,7 @@ export async function* decodeVideo(
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const { info } = opts;
   const fps = info.fps > 0 ? info.fps : 30;
-  const toSrgb = srgbConverter(info.transfer, info.primaries);
+  const toSrgb = srgbConverter(info.transfer, info.primaries, opts.background ?? [255, 255, 255]);
   const channels = info.alpha ? 4 : 3;
   const format = toSrgb ? (info.alpha ? 'rgba64le' : 'rgb48le') : info.alpha ? 'rgba' : 'rgb24';
   // The progress line ends without a line break, so an error printed after it would not be recognised.

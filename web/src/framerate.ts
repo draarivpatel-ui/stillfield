@@ -6,7 +6,7 @@ import { boxes, boxesStrict, child, fourcc, u16, u32, u64, vint, mp4Samples, web
 // or a fragmented MP4 whose fragments are missing, contradictory or cut off); the page then warns that frames may have been missed.
 
 export interface FrameRate {
-  /** Typical frame rate (from the median frame duration). */
+  /** Typical frame rate (from the median frame duration), or 0 when the file gives frame times but no positive frame duration. */
   fps: number;
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate.
    *  Infinity when the file gives no rate, only the times of its frames. */
@@ -456,8 +456,11 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
     })();
 
     // Every sample's decode time, duration and composition offset, in the track's timescale.
-    const samples: { dts: number; duration: number; cto: number }[] = [];
+    // A zero or absent duration means the length of that sample is indeterminate. Its own start can still
+    // be known, but the start of every later sample is unknown until a tfdt gives the decode time again.
+    const samples: { dts: number; duration: number; cto: number; known: boolean }[] = [];
     let dts = 0;
+    let timeKnown = true;
 
     // Initial samples in the movie box, when the file was not written with empty_moov.
     if (stbl) {
@@ -481,7 +484,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
               cttsOffset = more ? u32(moov, cttsPos + 4) | 0 : 0;
               cttsPos += 8;
             }
-            samples.push({ dts, duration: delta, cto: cttsOffset });
+            samples.push({ dts, duration: delta, cto: cttsOffset, known: timeKnown });
             dts += delta;
             cttsLeft--;
           }
@@ -530,6 +533,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
           // so far; the times cannot be trusted. Keep the old behaviour: no rate and a warning.
           if (samples.length && base < dts) return null;
           dts = base;
+          timeKnown = true;
         }
         for (const trunBox of trafChildren.filter((x) => x.type === 'trun')) {
           const trun = readTrun(moof, trunBox);
@@ -537,16 +541,16 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
           if (samples.length + trun.count > MAX_SAMPLES) return null;
           if (trun.offset !== undefined && dataBase !== undefined) offset = dataBase + trun.offset;
           for (let i = 0; i < trun.count; i++) {
-            const dur = trun.durations?.[i] ?? defaultDur;
-            if (!dur) return null; // no duration from trun, tfhd or trex: the time cannot be known
+            const dur = trun.durations?.[i] ?? defaultDur ?? 0;
             const cto = trun.ctos?.[i] ?? 0;
-            samples.push({ dts, duration: dur, cto });
+            samples.push({ dts, duration: dur, cto, known: timeKnown });
             if (index && offset !== undefined) {
               const size = trun.sizes?.[i] ?? tfhd.size ?? trexDefault.size;
               const flags = trun.flags?.[i] ?? (i === 0 ? trun.firstFlags : undefined) ?? tfhd.flags ?? trexDefault.flags;
               index.list.push({ offset, size, key: !(flags & 0x10000), pts: dts + cto });
               offset += size;
             }
+            if (!dur) timeKnown = false;
             dts += dur;
           }
         }
@@ -558,6 +562,8 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
     // keep the old behaviour of no rate and a warning.
     if (!sawVideoTraf) return null;
     if (!samples.length) return null;
+    // A sample after an indeterminate zero duration has no knowable start unless a later tfdt reset the clock.
+    if (samples.some((sample) => !sample.known)) return null;
 
     // Presentation times in display order, as presentationTimes builds them for stts/ctts.
     const pts = new Float64Array(samples.length);
@@ -571,9 +577,8 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
     pts.sort();
 
     const shown = presentationDurations({ pts, finalHold });
-    if (!shown.length) return null;
-    const { typical, fastest } = pace(shown, timescale);
-    const fps = timescale / typical;
+    const timing = shown.length ? pace(shown, timescale) : null;
+    const fps = timing ? timescale / timing.typical : 0;
     // Every fragment was read whole and parsed; the list covers all samples the file declares.
     const frames = frameTimes({ pts, finalHold }, timescale, edit, movieClock);
     // An edit list is written before the fragments exist, so it cannot know how long the video
@@ -583,7 +588,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
     if (edit && Number.isFinite(edit.length) && frames && pts.length - frames.to > 1) return null;
     return {
       fps,
-      maxFps: Math.max(fps, timescale / fastest),
+      maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity,
       frames,
       container: 'mp4',
       ...(index && { samples: index }),

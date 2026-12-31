@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { writeNumberedClip } from './vfr-media.ts';
 import { writeClip } from './helpers.ts';
 import { base as pageBase, browser, dropFile } from './web-page.ts';
-import { dropFirstFragments, numberedClip, packetCount, probeVideo, readNumbers, readerTimes, shiftTfdt } from './frag-media.ts';
+import { dropFirstFragments, numberedClip, packetCount, probeVideo, readNumbers, readerTimes, shiftTfdt, zeroFinalFragmentDuration } from './frag-media.ts';
 
 const FLAGS = 'frag_keyframe+empty_moov+default_base_moof';
 
@@ -82,7 +82,7 @@ test('a saved tail beyond the browser window reports no screening', async (t) =>
   // Keep the init segment and the last 18 fragments of a 310 s stream.
   const full = writeNumberedClip(join(root, 'full.mp4'), 620, 'N*15000', 30000, output);
   const file = join(root, 'tail.mp4');
-  writeFileSync(file, dropFirstFragments(readFileSync(full), 602));
+  writeFileSync(file, zeroFinalFragmentDuration(dropFirstFragments(readFileSync(full), 602)));
   assert.equal((await readerTimes(file))?.frames?.first, 301);
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -161,7 +161,7 @@ test('one late picture alone cannot establish where the player clock starts', as
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const base = numberedClip(join(root, 'base.mp4'), 1, 30, { bf: 0, g: 30, movflags: FLAGS });
   const file = join(root, 'late.mp4');
-  writeFileSync(file, shiftTfdt(readFileSync(base), 1000));
+  writeFileSync(file, zeroFinalFragmentDuration(shiftTfdt(readFileSync(base), 1000)));
   // WebKit moves its clock on a seek but always names the only picture.
   const result = await dropFile(file, undefined, `
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');

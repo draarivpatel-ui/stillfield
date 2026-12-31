@@ -463,7 +463,10 @@ test('finishing a video cancels its presentation callback', async () => {
   const file = await writeClip('pass-single-cut', '.mp4');
   const page = await browser.newPage();
   try {
+    // The page asks for callbacks only where the browser does not name its frames.
     await page.addInitScript(`
+      window.VideoDecoder = undefined;
+      window.VideoFrame = undefined;
       window.__cancelled = 0;
       const ask = HTMLVideoElement.prototype.requestVideoFrameCallback;
       const cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback;

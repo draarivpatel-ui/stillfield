@@ -303,6 +303,23 @@ function writtenColourSentence(actual: Probe): string {
   return `Colour written as ${matrix}, ${primaries}, ${transfer}, ${range}.`;
 }
 
+function requestedColourSentence(color: OutputColor): string {
+  const matrix = color.matrix ? `${colorName(color.matrix)} matrix` : 'no matrix label';
+  const primaries = color.primaries ? `${colorName(color.primaries)} primaries` : 'no primaries label';
+  const transfer = color.transfer ? `${colorName(color.transfer, true)} transfer` : 'no transfer label';
+  const range = color.range === 'pc' ? 'full range' : 'limited range';
+  return `Colour requested as ${matrix}, ${primaries}, ${transfer}, ${range}.`;
+}
+
+/** A report sentence when the written file cannot be probed, so its real labels are unknown. */
+function unverifiedColorNote(color: OutputColor, firstFrameMeanDifference: number | null): string {
+  let explanation = color.explanation;
+  if (firstFrameMeanDifference !== null && firstFrameMeanDifference > 8) {
+    explanation += ` The first decoded frame is an average of ${firstFrameMeanDifference.toFixed(1)} levels away from the frame sent to the encoder, so players can show different brightness.`;
+  }
+  return `${requestedColourSentence(color)} ${explanation} The written colour labels could not be read back after encoding, so the written file's real labels are unknown.`;
+}
+
 /** A report sentence based on the file ffmpeg really wrote, not only on the labels it was asked to write. */
 function verifiedColorNote(color: OutputColor, written: Probe, firstFrameMeanDifference: number | null): string {
   let explanation = color.explanation;
@@ -369,11 +386,17 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
   if (status.frames !== before.media.frames) {
     throw new Error(`Read ${status.frames} frames while filtering ${input}, expected ${before.media.frames} from the initial screen`);
   }
-  const written = probe(out);
+  let written: Probe | null = null;
+  try {
+    written = probe(out);
+  } catch {
+    // A failed read-back is not proof that the encode failed. The copy is screened immediately
+    // afterwards; only this label check is missing.
+  }
   const writtenFirst = firstFrameRgb(out);
   const firstFrameMeanDifference = firstFiltered && writtenFirst ? meanByteDifference(firstFiltered, writtenFirst) : null;
   let timingWarning: string | undefined;
-  if (variableTiming) {
+  if (variableTiming && written) {
     const writtenDuration = written.videoDuration;
     const expectedDuration = status.lastT + finalDuration;
     // The Matroska muxer rounds to milliseconds. Older ffmpeg encoders can drop much more.
@@ -381,7 +404,10 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
       timingWarning = `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
     }
   }
-  return { ...(timingWarning && { timingWarning }), colorNote: verifiedColorNote(color, written, firstFrameMeanDifference) };
+  return {
+    ...(timingWarning && { timingWarning }),
+    colorNote: written ? verifiedColorNote(color, written, firstFrameMeanDifference) : unverifiedColorNote(color, firstFrameMeanDifference),
+  };
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {

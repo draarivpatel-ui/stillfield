@@ -730,6 +730,30 @@ test('--fix reports that the written file was not fully screened when its screen
   assert.doesNotMatch(r.stdout, /screened without a WCAG 2\.3\.1 failure/);
 });
 
+test('--fix survives a failed read-back probe of the written file', { skip: noShell }, async () => {
+  const src = await writeClip('pass-full-2hz', '.mp4');
+  const out = join(OUT, 'fix-probe-readback.mp4');
+  rmSync(out, { force: true });
+  const realProbe = spawnSync('sh', ['-c', 'command -v ffprobe'], { encoding: 'utf8' }).stdout.trim();
+  const state = join(OUT, 'ffprobe-readback-failed-once');
+  rmSync(state, { force: true });
+  const wrapper = join(OUT, 'ffprobe-fails-readback-once.sh');
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+last=""; for a in "$@"; do last="$a"; done
+case "$last" in *stillfield-tmp*) if [ ! -e "${state}" ]; then touch "${state}"; echo "simulated read-back probe failure" >&2; exit 1; fi ;; esac
+exec "${realProbe}" "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
+  const r = runCli([src, '--fix', '--fix-out', out, '--json'], { FFPROBE_PATH: wrapper });
+  assert.equal(r.code, 0, r.stdout.slice(0, 700) + r.stderr);
+  assert.equal(existsSync(out), true, 'the good encode should still become the --fix output');
+  assert.match(r.stdout, /written colour labels could not be read back/);
+  assert.match(r.stdout, /Colour requested as/);
+});
+
 test('--display needs a width and height of at least 1', () => {
   assert.throws(() => parseDisplay('0x0'), /at least 1/);
   assert.throws(() => parseDisplay('640x0'), /at least 1/);

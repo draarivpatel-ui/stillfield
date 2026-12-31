@@ -57,6 +57,8 @@ const GREY: Triple = [20, 20, 20];
 /** The red of sRGB (255, 0, 0) at HDR reference white, in BT.2020 light. */
 const RED: Triple = [0.6274 * HDR_WHITE_NITS, 0.0691 * HDR_WHITE_NITS, 0.0164 * HDR_WHITE_NITS];
 const HDR = { matrix: 'bt2020nc', primaries: 'bt2020' };
+/** The pink of sRGB (225, 59, 125), in Display P3 light. Its red share is 0.75, under the 0.8 of a saturated red. */
+const P3_PINK: Triple = [0.63 * HDR_WHITE_NITS, 0.068 * HDR_WHITE_NITS, 0.202 * HDR_WHITE_NITS];
 
 test('HDR signals become the sRGB colour they stand for', () => {
   const at = (transfer: string, primaries: string, c: Triple) =>
@@ -69,6 +71,7 @@ test('HDR signals become the sRGB colour they stand for', () => {
   near(at('smpte2084', 'bt2020', [1, 1, 1]), [255, 255, 255]);
   near(at('smpte2084', 'bt2020', [0, 0, 0]), [0, 0, 0]);
   near(at('iec61966-2-1', 'smpte432', [0.9175, 0.2003, 0.1386]), [255, 0, 0]); // sRGB red written in Display P3
+  near(at('smpte2084', 'smpte432', P3_PINK.map(pq) as Triple), [225, 59, 125]);
   assert.equal(srgbConverter('bt709', 'bt709'), null);
   assert.equal(srgbConverter('', ''), null);
 });
@@ -84,6 +87,13 @@ test('a saturated red flash in an HDR or wide gamut video fails like the same fl
     assert.equal(rep.red.maxFlashesPerSecond, 4, file);
     assert.equal(rep.wcag231, 'fail', file);
   }
+});
+
+test('a pink flash in a Display P3 HDR video is not read as saturated red', () => {
+  const grey = pq(0.2073 * HDR_WHITE_NITS); // the light of the pink
+  const rep = report(twoColours('pink-p3-pq.mkv', [grey, grey, grey], P3_PINK.map(pq) as Triple, { matrix: 'bt709', primaries: 'smpte432', transfer: 'smpte2084' }));
+  assert.equal(rep.red.maxFlashesPerSecond, 0);
+  assert.equal(rep.wcag231, 'pass');
 });
 
 test('a flash between two HDR greys is measured in light, not in signal steps', () => {

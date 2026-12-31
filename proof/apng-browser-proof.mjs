@@ -150,9 +150,17 @@ async function browserPixel(kind, bytes) {
     await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=16 height=16></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
     await page.waitForTimeout(150);
-    const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
-    const at = (8 * png.width + 8) * 4;
-    return [...png.data.slice(at, at + 4)];
+    let pixel = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
+      const at = (8 * png.width + 8) * 4;
+      pixel = [...png.data.slice(at, at + 4)];
+      // The first headless screenshot can precede the first image paint and show only the white page. Retry rather
+      // than recording that startup artifact as colour management evidence.
+      if (pixel.slice(0, 3).some((v) => v !== 255)) return pixel;
+      await page.waitForTimeout(50);
+    }
+    return pixel;
   } finally {
     await page.close().catch(() => {});
   }

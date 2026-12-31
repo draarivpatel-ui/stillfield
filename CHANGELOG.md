@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Animated PNG (APNG) files are now screened as animations on the command line and web page, including disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. `--fix` refuses APNG input plainly and writes nothing.
+Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. Memory use is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing.
 
 ## 0.7.1
 

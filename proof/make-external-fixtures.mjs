@@ -112,10 +112,13 @@ function imagemagick() {
   throw new Error('ImageMagick is not installed');
 }
 
-function verifyFormat(file, colorType, bitDepth, interlace = 1) {
+function verifyFormat(file, colorType, bitDepth, interlace = 1, paletteDepthMayGrow = false) {
   const bytes = readFileSync(file);
   const h = ihdrOf(bytes);
-  if (h.colorType !== colorType || h.bitDepth !== bitDepth || h.interlace !== interlace) {
+  const depthOk = paletteDepthMayGrow && colorType === 3
+    ? h.bitDepth >= bitDepth && [1, 2, 4, 8].includes(h.bitDepth)
+    : h.bitDepth === bitDepth;
+  if (h.colorType !== colorType || !depthOk || h.interlace !== interlace) {
     throw new Error(`${file}: got colour ${h.colorType}/${h.bitDepth}/interlace ${h.interlace}, wanted ${colorType}/${bitDepth}/${interlace}`);
   }
   return bytes;
@@ -171,8 +174,11 @@ for (let width = 1; width <= 9; width++) {
       '-define', `png:color-type=${colorType}`,
       output,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const png = verifyFormat(output, colorType, bitDepth, 1);
-    addFixture(`imagemagick-${width}x${height}-c${colorType}d${bitDepth}`, png, 'ImageMagick crop and interlace PNG writer');
+    // A crop can use fewer palette entries than its source. ImageMagick may then need a larger legal indexed bit
+    // depth; the uncropped PngSuite files above pin every exact depth, while these crops pin Adam7 edge geometry.
+    const png = verifyFormat(output, colorType, bitDepth, 1, true);
+    const actual = ihdrOf(png);
+    addFixture(`imagemagick-${width}x${height}-c${actual.colorType}d${actual.bitDepth}`, png, 'ImageMagick crop and interlace PNG writer');
   }
 }
 
@@ -184,6 +190,7 @@ for (let filter = 0; filter <= 4; filter++) {
   execFileSync(magick, [
     input,
     '-crop', '13x11+3+2', '+repage',
+    '-interlace', 'None',
     '-define', 'png:bit-depth=8',
     '-define', 'png:color-type=6',
     '-define', `png:compression-filter=${filter}`,

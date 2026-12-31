@@ -355,14 +355,14 @@ function insertAfterFirstIdat(bytes, type, data) {
   throw new Error('IDAT not found');
 }
 
-function corruptChunkData(bytes, wanted, fixCrc) {
+function corruptChunkData(bytes, wanted, fixCrc, dataOffset = 0) {
   let p = 8;
   while (p + 8 <= bytes.length) {
     const len = readUInt(bytes, p);
     const type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
     if (type === wanted && len) {
       const out = Buffer.from(bytes);
-      out[p + 8] ^= 1;
+      out[p + 8 + dataOffset] ^= 1;
       if (!fixCrc) return out;
       const data = Buffer.from(out.slice(p + 8, p + 8 + len));
       const replacement = chunk(type, data);
@@ -396,38 +396,45 @@ function lenientCases() {
     declaredTooLow: declaresOne,
     declaredTooHigh: declaresThree,
     missingIend: good.subarray(0, good.length - 12),
-    brokenFrameData: corruptChunkData(good, 'fdAT', true),
-    badFrameDataCrc: corruptChunkData(good, 'fdAT', false),
+    brokenFrameData: corruptChunkData(good, 'fdAT', true, 4),
+    badFrameDataCrc: corruptChunkData(good, 'fdAT', false, 4),
     badActlCrc: corruptChunkData(good, 'acTL', false),
   };
 }
 
 async function browserAnimationBehaviour(kind, bytes) {
-  const page = await kind.newPage({ viewport: { width: 16, height: 16 } });
-  try {
-    const src = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
-    await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=8 height=8></body>`);
-    await page.waitForFunction(() => document.getElementById('im').complete);
-    await page.waitForTimeout(120);
-    const values = [];
-    const start = Date.now();
-    while (Date.now() - start < 1350) {
-      const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } }));
-      values.push([...png.data.slice(0, 3)].join(','));
-      await page.waitForTimeout(70);
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const page = await kind.newPage({ viewport: { width: 16, height: 16 } });
+    try {
+      const src = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
+      await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=8 height=8></body>`);
+      await page.waitForFunction(() => document.getElementById('im').complete);
+      await page.waitForTimeout(120);
+      const values = [];
+      const start = Date.now();
+      while (Date.now() - start < 1350) {
+        const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } }));
+        values.push([...png.data.slice(0, 3)].join(','));
+        await page.waitForTimeout(70);
+      }
+      let changes = 0;
+      for (let i = 1; i < values.length; i++) if (values[i] !== values[i - 1]) changes++;
+      return { changes, colours: [...new Set(values)].slice(0, 5), samples: values.length };
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } finally {
+      await page.close().catch(() => {});
     }
-    let changes = 0;
-    for (let i = 1; i < values.length; i++) if (values[i] !== values[i - 1]) changes++;
-    return { changes, colours: [...new Set(values)].slice(0, 5), samples: values.length };
-  } finally {
-    await page.close().catch(() => {});
   }
+  throw lastError;
 }
 
 async function leniencyProof(kind) {
   const out = {};
   for (const [name, bytes] of Object.entries(lenientCases())) {
-    out[name] = await browserAnimationBehaviour(kind, bytes);
+    out[name] = await browserAnimationBehaviour(kind, bytes).catch((error) => ({ error: String(error?.message || error) }));
   }
   return out;
 }
@@ -448,9 +455,9 @@ for (const [name, launcher] of Object.entries(browsers)) {
       cicpDisplayP3: await browserPixel(b, withCicp([12, 13, 0, 1])),
     };
     console.error(`${name} colour management: ${JSON.stringify(result.browsers[name].colourManagement)}`);
-    result.browsers[name].pixels = await pixelProof(b);
     result.browsers[name].leniency = await leniencyProof(b);
     console.error(`${name} leniency measured`);
+    result.browsers[name].pixels = await pixelProof(b);
     for (const delay of [0, 1, 5, 10, 20, 100]) {
       result.browsers[name].timing[`delay${delay}`] = await measureTiming(b, delay, 0, 4);
       console.error(`${name} delay ${delay}: ${result.browsers[name].timing[`delay${delay}`].fps} fps`);

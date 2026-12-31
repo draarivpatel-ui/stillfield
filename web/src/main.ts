@@ -724,7 +724,7 @@ function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
     label: 'APNG',
     delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them.',
     truncatedMessage: () => apng.memoryLimited
-      ? `The APNG needs more than 256 MiB of decoded picture memory. Only the first ${apng.frames.length} frames were read, so the file is incomplete.`
+      ? (apng.notes.find((n) => n.includes('decoded picture memory')) ?? 'The APNG needs more decoded picture memory than the page allows, so the file is incomplete.')
       : `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${apng.frames.length} frames were read and later frames may be missing.`,
     damagedMessage: () => damagedApngMessage(apng),
   };
@@ -772,7 +772,7 @@ async function screenAnimation(blob: Blob, name: string, signal: AbortSignal, ki
   const display = displayFor(s.display, animation.width, animation.height, animation.kind);
   const total = animation.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / animation.frames.length);
   const fps = seq.length / total;
-  const baseNotes: string[] = animation.memoryLimited ? [] : [...animation.notes];
+  const baseNotes: string[] = animation.notes.filter((n) => !n.includes('decoded picture memory'));
   if (animation.looping && animation.frames.length > 1) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (animation.delayClamped) baseNotes.push(animation.delayNote);
   if (extraFilesNote) {

@@ -175,9 +175,12 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 5. `--fix` applies an adaptive temporal filter (BT.1702 Annex 4): where a cell has flashed in the last second, output
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
-6. GIF and APNG pictures that fit in 256 MiB are kept in memory. Larger animations are decoded picture by picture and the
-   compressed input is decoded again for each loop, so they usually need less memory but can take longer. Up to four GIFs of one command are screened at the
-   same time and share that memory; APNGs screen one at a time.
+6. APNG decoding has fixed memory limits in both the command line and the web page: the canvas is capped at 16,777,216 pixels
+   and zlib output is capped at the exact scanline bytes of the frame. On the command line, GIF and APNG pictures that fit in
+   256 MiB are kept in memory; larger animations are decoded picture by picture and the compressed input is decoded again for
+   each loop. On the web page, an APNG past the same 256 MiB decoded-picture limit is reported incomplete instead of being
+   materialised without bound. Up to four GIFs of one command are screened at the same time and share that memory; APNGs
+   screen one at a time. Compressed input bytes, frame metadata and analyzer timelines still grow with input length.
 
 ### Proof
 

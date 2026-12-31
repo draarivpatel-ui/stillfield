@@ -158,6 +158,12 @@ test('text, quiet output, JSON and SARIF all say that only the crop was screened
   assert.equal(ps.runs[0].properties.screenedRegions[0].crop.option, '9:16');
 });
 
+test('the README says that crop is for local files', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const row = readme.split('\n').find((line) => line.includes('`--crop <part>`')) ?? '';
+  assert.match(row, /Local files only/);
+});
+
 test('pages, bad rectangles and --fix are refused in plain words', () => {
   const file = inside();
   for (const crop of ['0:16', '1x0+0+0', 'nonsense']) {

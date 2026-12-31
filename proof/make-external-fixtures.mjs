@@ -3,7 +3,7 @@
 import { chromium, firefox, webkit } from 'playwright-core';
 import { decodeApng } from '../src/core/apng.ts';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
 
@@ -217,7 +217,7 @@ for (let filter = 0; filter <= 4; filter++) {
       execFileSync('pngcrush', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     }],
     ['optipng', () => {
-      execFileSync('optipng', ['-quiet', '-force', '-nx', '-i0', '-o1', '-zc9', '-zm8', '-zs0', `-f${filter}`, '-out', output, crop], { stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync('optipng', ['-quiet', '-force', '-clobber', '-nx', '-i0', '-o1', '-zc9', '-zm8', '-zs0', `-f${filter}`, '-out', output, crop], { stdio: ['ignore', 'pipe', 'pipe'] });
     }],
   ];
   let png = null;
@@ -226,6 +226,7 @@ for (let filter = 0; filter <= 4; filter++) {
   const errors = [];
   for (const [name, write] of attempts) {
     try {
+      rmSync(output, { force: true });
       write();
       const candidate = verifyFormat(output, 6, 8, 0);
       rowFilters = scanlineFilters(candidate, 13, 11);

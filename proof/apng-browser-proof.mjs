@@ -150,7 +150,8 @@ async function browserPixel(kind, bytes) {
     await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=16 height=16></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
     const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
-    return readPx(png, 8, 8);
+    const at = (8 * png.width + 8) * 4;
+    return [...png.data.slice(at, at + 4)];
   } finally {
     await page.close().catch(() => {});
   }

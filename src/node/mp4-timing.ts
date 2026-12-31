@@ -181,7 +181,7 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
     const tfhdBuf = readPayload(fd, tfhdBox);
     const tfhd = tfhdBuf ? parseTfhdMedia(tfhdBuf) : null;
     if (!tfhd) return null;
-    const base = tfhd.baseDataOffset ?? (tfhd.defaultBaseIsMoof ? moof.start : previousEnd);
+    const base: number | undefined = tfhd.baseDataOffset ?? (tfhd.defaultBaseIsMoof ? moof.start : previousEnd);
     const defaultSize = tfhd.defaultSampleSize ?? trexSizes.get(tfhd.trackId)?.size;
     let dataEnd: number | undefined = base;
     for (const trunBox of traf) {

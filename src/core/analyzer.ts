@@ -678,13 +678,19 @@ export class FlashAnalyzer {
       }
       lumBefore[y] = lumSum;
       let oldest = Infinity;
-      this.lumBlockRows.fill(0, rowBase, rowBase + bW);
+      let pairLum = 0;
       for (let x = 0; x < gW; x++, i++) {
         const v = L[i];
         lumSum += v;
         const blockX = (x / BLOCK_CELLS) | 0;
         const block = blockRow + blockX;
-        this.lumBlockRows[rowBase + blockX] += v;
+        if ((x & 1) === 0) {
+          pairLum = v;
+        } else {
+          const pair = pairLum + v;
+          this.lumBlockRows[rowBase + blockX] = pair;
+          this.lumBlocks[block] += pair;
+        }
         // A repeated colour cannot start a leg or extend an extreme of brightness or colour, so only the age of what
         // was counted before matters.
         // A hold can empty the red history before its last side has been reset.
@@ -802,7 +808,11 @@ export class FlashAnalyzer {
         if (redCount[i] && red.expire(i, times, cutoff)) oldest = Math.min(oldest, red.oldest(i));
         red.move(block, redBefore, redCount[i]);
       }
-      for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
+      if ((gW & 1) !== 0) {
+        const blockX = (gW - 1) >> 1;
+        this.lumBlockRows[rowBase + blockX] = pairLum;
+        this.lumBlocks[blockRow + blockX] += pairLum;
+      }
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;

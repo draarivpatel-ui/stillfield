@@ -226,6 +226,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   fps, when the file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a
   warning too. The command line reads every frame with its own timestamps.
 - `--fix` does not write APNG yet. Screening one works, but `--fix` refuses it with nothing written.
+- PNG colour metadata is not colour managed. APNG samples are treated as sRGB numbers whether or not gAMA, iCCP or cICP says otherwise; browser measurements in the proof showed Chromium and WebKit applying gAMA, so nonstandard colour metadata can change what a browser shows.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
   over enough of the frame to fail if shown full screen, and asks for a screen at the size it is shown.
 - When Stillfield samples (pages, the web page), under 20 fps fast flashing can fall between samples; the report

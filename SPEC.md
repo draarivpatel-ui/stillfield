@@ -278,8 +278,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   hundredths at about 45 a second, not raised).
 - **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. The reader checks the
   PNG signature, chunk CRCs, acTL before the first image data, increasing sequence numbers, frame bounds and the
-  declared frame count. It reads every colour type and bit depth of PNG, PLTE and tRNS, both interlace methods and
-  Adam7 interlacing. gAMA, sRGB and cICP are treated exactly as they are for still PNG input: the numeric samples
+  declared frame count. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
+  data. gAMA, iCCP, sRGB and cICP are treated exactly as they are for still PNG input: the numeric samples
   are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
   frame only when the first fcTL comes before IDAT, as the PNG third edition specifies; otherwise it is skipped.
   Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib

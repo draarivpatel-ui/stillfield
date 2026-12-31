@@ -1,6 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
-import { mp4HasFragments, mp4LastSampleTiming } from './mp4-timing.ts';
+import { mp4LastSampleTiming, mp4Structure } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
@@ -223,6 +223,10 @@ export interface DecodeStatus {
   lastEnd: number | null;
   /** A fragmented MP4 can state the frame count of only the fragments that were read. */
   fragmentedMp4?: boolean;
+  /** The fragmented MP4's top level box structure ends inside the file. */
+  truncatedMp4?: boolean;
+  /** Every top level box of the fragmented MP4 ends inside the file. */
+  mp4StructureComplete?: boolean;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -411,8 +415,13 @@ export async function* decodeVideo(
   if (startError && index === 0) throw notStarted(startError);
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
-  if (info.movDuration !== undefined && status.lastEnd === null && mp4HasFragments(file)) {
-    status.fragmentedMp4 = true;
+  if (info.movDuration !== undefined) {
+    const structure = mp4Structure(file);
+    if (structure.fragmented) {
+      if (status.lastEnd === null) status.fragmentedMp4 = true;
+      if (structure.complete) status.mp4StructureComplete = true;
+      else status.truncatedMp4 = true;
+    }
   }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample

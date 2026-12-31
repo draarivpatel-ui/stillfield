@@ -50,6 +50,37 @@ function readBox(fd: number, pos: number, limit: number): Box | null {
   return { type, dataStart: pos + headerSize, end: pos + size };
 }
 
+export interface Mp4Structure {
+  fragmented: boolean;
+  complete: boolean;
+}
+
+/** The top level MP4 box structure: whether fragments are present and whether every box ends inside the file. */
+export function mp4Structure(file: string): Mp4Structure {
+  let fd: number;
+  try {
+    fd = openSync(file, 'r');
+  } catch {
+    return { fragmented: false, complete: false };
+  }
+  let fragmented = false;
+  try {
+    const fileSize = fstatSync(fd).size;
+    let pos = 0;
+    while (pos < fileSize) {
+      const box = readBox(fd, pos, fileSize);
+      if (!box) return { fragmented, complete: false };
+      if (box.type === 'moof') fragmented = true;
+      pos = box.end;
+    }
+    return { fragmented, complete: true };
+  } catch {
+    return { fragmented, complete: false };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** True when a readable top level fragment box is present, even if a later box is cut off. */
 export function mp4HasFragments(file: string): boolean {
   let fd: number;

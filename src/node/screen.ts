@@ -137,6 +137,13 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
     });
   }
+  if (st?.truncatedMp4) {
+    out.push({
+      code: 'incomplete',
+      level: 'warn',
+      message: 'The fragmented MP4 ends inside a box, so the file is cut short or damaged; frames after that point were not screened.',
+    });
+  }
   if (st && st.errors.length) {
     out.push({
       code: 'incomplete',
@@ -155,8 +162,10 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     const missingFrames = exp.frames !== null ? exp.frames - frames : 0;
     // Without each frame's own duration (ffmpeg before 6.0), a long held last frame looks like a gap; then reading
     // every stated frame counts as no gap. A fragmented MP4 can state only the frames of the fragments read,
-    // so its count is not used as proof that the end was reached.
-    const allFrames = ownEnd === null && !st?.fragmentedMp4 && exp.frames !== null && frames >= exp.frames;
+    // so its count is proof only when the box structure is complete. Then a missing piece would have had to end
+    // exactly at a box border, which the file itself cannot disprove.
+    const frameCountProof = exp.frames !== null && frames >= exp.frames;
+    const allFrames = ownEnd === null && frameCountProof && (!st?.fragmentedMp4 || !!st?.mp4StructureComplete);
     // The frame count is used only when the length is unknown: an edit list (a stream copy cut) hides frames
     // that the count still includes.
     if ((!allFrames && missingS > 0.5) || (exp.duration === null && exp.frames !== null && missingFrames > Math.max(2, 0.5 * src.fps))) {

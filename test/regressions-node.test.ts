@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
 import { screenMany } from '../src/node/screen-many.ts';
-import { screen } from '../src/node/screen.ts';
+import { coverageReasons, screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
@@ -332,6 +332,51 @@ test('a fragmented MP4 cut mid fragment still gets the length check (its frame c
   const rep = JSON.parse(runCli([cut, '--json']).stdout);
   assert.equal(rep.complete, false);
   assert.ok(rep.reasons.some((x: { message: string }) => /Decoding stopped early/.test(x.message)), JSON.stringify(rep.reasons));
+});
+
+
+test('a fragmented MP4 that ends inside a box is incomplete even when the shown video track is whole', () => {
+  const input = join(OUT, 'frag-two-track-structure.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30',
+    '-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=30',
+    '-frames:v', '96', '-map', '0:v', '-map', '1:v',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '1000000', input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
+
+  const buf = readFileSync(input);
+  let pos = 0;
+  let lastMdat: { start: number; end: number } | null = null;
+  while (pos + 8 <= buf.length) {
+    const size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (size < 8 || pos + size > buf.length) break;
+    if (type === 'mdat') lastMdat = { start: pos, end: pos + size };
+    pos += size;
+  }
+  assert.ok(lastMdat, 'the fragmented file should have an mdat box');
+  const cut = join(OUT, 'frag-two-track-structure-cut.mp4');
+  const cutAt = Math.floor((lastMdat.start + 8 + lastMdat.end) / 2);
+  writeFileSync(cut, buf.subarray(0, cutAt));
+  assert.equal(mp4LastSampleTiming(cut), null, 'the cut file should fail MP4 box completeness');
+
+  const r = runCli([cut, '--display', '64x64', '--json']);
+  assert.equal(r.code, 2, r.stdout.slice(0, 300) + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, false, codes(rep));
+  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box/.test(x.message)), JSON.stringify(rep.reasons));
+});
+
+test('a complete fragmented MP4 box structure lets the frame count answer an unknown final hold', () => {
+  const source = (status: object) => ({
+    fps: 30,
+    expected: { duration: 5, frames: 90, capped: false },
+    status: { frames: 90, lastT: 2.9667, lastEnd: null, exitCode: 0, errors: [], fragmentedMp4: true, ...status },
+  });
+  const complete = coverageReasons(source({ mp4StructureComplete: true }) as never, 90, 2.9667);
+  assert.ok(!complete.some((x) => x.code === 'incomplete'), JSON.stringify(complete));
+  const unproven = coverageReasons(source({}) as never, 90, 2.9667);
+  assert.ok(unproven.some((x) => x.code === 'incomplete'), 'without box structure the frame count is no proof');
 });
 
 test('--fix-out that names the input by another spelling or link is refused, input untouched', async () => {

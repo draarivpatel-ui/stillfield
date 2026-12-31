@@ -96,9 +96,7 @@ const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(
 function fileRateNote(rate: FrameRate | null | undefined, readFrom = true): string {
   if (!rate) return '';
   const where = rate.container === 'mp4' ? 'MP4' : 'WebM';
-  const at = rate.frames?.at;
-  const unknown = at !== undefined && at.length > 0 && rate.frames?.holdEnd === at[at.length - 1];
-  const lastLengthUnknown = unknown ? ', last picture length unknown' : '';
+  const lastLengthUnknown = rate.frames?.lastHoldUnknown ? ', last picture length unknown' : '';
   if (!(rate.fps > 0)) return ` (frame times read from the ${where} file, which gives no frame rate${lastLengthUnknown})`;
   return ` (frame rate ${rate.fps.toFixed(3)} fps${readFrom ? `, read from the ${where} file` : ''}${lastLengthUnknown})`;
 }

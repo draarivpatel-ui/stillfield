@@ -32,6 +32,8 @@ export interface FrameTimes {
   end?: number;
   /** When the last frame's own sample ends before edit-list clipping, if the file says so. */
   holdEnd?: number;
+  /** True when the file does not say how long the last picture is held. */
+  lastHoldUnknown: boolean;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -218,7 +220,7 @@ function frameTimes({ pts, finalHold }: { pts: Float64Array; finalHold: number }
   while (to > from && pts[to - 1] >= end) to--;
   const at = pts.map((t) => (t - start) / timescale + delay);
   const last = pts.length ? (pts[pts.length - 1] + finalHold - start) / timescale + delay : 0;
-  return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last, holdEnd: last };
+  return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last, holdEnd: last, lastHoldUnknown: finalHold === 0 };
 }
 
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */

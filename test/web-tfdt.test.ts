@@ -21,7 +21,7 @@ test('a saved part of a fragmented stream reads as the browser shows it, and a f
   // so the first tfdt is 2 s and no edit list compensates (empty_moov writes none).
   const base = numberedClip(join(root, 'base.mp4'), 180, 30, { bf: 0, g: 30, movflags: FLAGS });
   const file = join(root, 'saved.mp4');
-  writeFileSync(file, zeroFinalFragmentDuration(dropFirstFragments(readFileSync(base), 2)));
+  writeFileSync(file, dropFirstFragments(readFileSync(base), 2));
   const total = packetCount(file);
 
   // The reader's first and last frame times must equal what the browser shows, or the page would
@@ -37,7 +37,6 @@ test('a saved part of a fragmented stream reads as the browser shows it, and a f
   const r = await readNumbers(file);
   assert.equal(r.error, '', 'the page errored on the file');
   assert.equal(new Set(r.numbers).size, total, `only ${new Set(r.numbers).size} of ${total} frames looked at`);
-  assert.match(r.notes, /last picture length unknown/);
 
   // The same cut applied to a clip that flashes at 4 Hz: it fails in the page.
   const flashBase = join(root, 'flash-base.mp4');
@@ -76,6 +75,18 @@ const output = [
   '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', '1', '-x264-params', 'scenecut=0',
   '-pix_fmt', 'yuv420p', '-video_track_timescale', '30000', '-movflags', FLAGS,
 ];
+
+test('the page notes when the length of the last picture is unknown', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-unknown-hold-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const full = writeNumberedClip(join(root, 'full.mp4'), 8, 'N*15000', 30000, output);
+  const file = join(root, 'unknown-last.mp4');
+  writeFileSync(file, zeroFinalFragmentDuration(readFileSync(full)));
+  const r = await readNumbers(file);
+  assert.equal(r.error, '', 'the page errored on the file');
+  assert.equal(new Set(r.numbers).size, packetCount(file), 'every picture should still be read');
+  assert.match(r.notes, /last picture length unknown/);
+});
 
 test('a saved tail beyond the browser window reports no screening', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-late-'));

@@ -94,6 +94,94 @@ export function writeVariableRateClip(root: string): string {
   return file;
 }
 
+
+interface Mp4BoxPart {
+  type: string;
+  start: number;
+  end: number;
+}
+
+function mp4Parts(b: Buffer, start: number, end: number): Mp4BoxPart[] {
+  const out: Mp4BoxPart[] = [];
+  for (let p = start; p + 8 <= end;) {
+    const size = b.readUInt32BE(p);
+    const type = b.toString('latin1', p + 4, p + 8);
+    if (size < 8 || p + size > end) throw new Error(`bad MP4 box ${type}`);
+    out.push({ type, start: p, end: p + size });
+    p += size;
+  }
+  return out;
+}
+
+function mp4Part(b: Buffer, type: string, start: number, end: number): Mp4BoxPart {
+  const found = mp4Parts(b, start, end).find((x) => x.type === type);
+  if (!found) throw new Error(`no ${type} box`);
+  return found;
+}
+
+/**
+ * Give the last sample of a small nonfragmented MP4 the intended hold, then make the media,
+ * track, movie and edit-list durations agree with the sample table. ffmpeg 7.1 can write zero
+ * for that last duration even when its setts input asked for a hold; depending on that would
+ * make these tests measure the muxer instead of Stillfield.
+ */
+export function patchMp4FinalHold(file: string, holdSeconds: number): void {
+  const b = readFileSync(file);
+  const top = mp4Parts(b, 0, b.length);
+  const moov = top.find((x) => x.type === 'moov');
+  if (!moov) throw new Error('no moov box');
+  const mvhd = mp4Part(b, 'mvhd', moov.start + 8, moov.end);
+  const trak = mp4Part(b, 'trak', moov.start + 8, moov.end);
+  const tkhd = mp4Part(b, 'tkhd', trak.start + 8, trak.end);
+  const edts = mp4Parts(b, trak.start + 8, trak.end).find((x) => x.type === 'edts');
+  const elst = edts ? mp4Parts(b, edts.start + 8, edts.end).find((x) => x.type === 'elst') : undefined;
+  const mdia = mp4Part(b, 'mdia', trak.start + 8, trak.end);
+  const mdhd = mp4Part(b, 'mdhd', mdia.start + 8, mdia.end);
+  const minf = mp4Part(b, 'minf', mdia.start + 8, mdia.end);
+  const stbl = mp4Part(b, 'stbl', minf.start + 8, minf.end);
+  const stts = mp4Part(b, 'stts', stbl.start + 8, stbl.end);
+  for (const box of [mvhd, tkhd, mdhd]) {
+    if (b[box.start + 8] !== 0) throw new Error(`${box.type} version ${b[box.start + 8]} is not patched`);
+  }
+
+  const mediaClock = b.readUInt32BE(mdhd.start + 20);
+  const movieClock = b.readUInt32BE(mvhd.start + 20);
+  const holdTicks = Math.round(holdSeconds * mediaClock);
+  const count = b.readUInt32BE(stts.start + 12);
+  if (!count || stts.start + 16 + count * 8 > stts.end) throw new Error('bad stts entries');
+  let mediaTicks = 0;
+  for (let i = 0; i < count; i++) {
+    const at = stts.start + 16 + i * 8;
+    const samples = b.readUInt32BE(at);
+    if (i + 1 === count) {
+      if (samples !== 1) throw new Error('last stts entry covers more than one sample');
+      b.writeUInt32BE(holdTicks, at + 4);
+      mediaTicks += holdTicks;
+    } else {
+      mediaTicks += samples * b.readUInt32BE(at + 4);
+    }
+  }
+  b.writeUInt32BE(mediaTicks, mdhd.start + 24);
+
+  const mediaMovieTicks = Math.ceil((mediaTicks * movieClock) / mediaClock);
+  let leadingEmpty = 0;
+  if (elst) {
+    if (b[elst.start + 8] !== 0) throw new Error(`elst version ${b[elst.start + 8]} is not patched`);
+    const edits = b.readUInt32BE(elst.start + 12);
+    if (elst.start + 16 + edits * 12 > elst.end) throw new Error('bad elst entries');
+    for (let i = 0; i < edits; i++) {
+      const at = elst.start + 16 + i * 12;
+      const mediaTime = b.readInt32BE(at + 4);
+      if (mediaTime < 0) leadingEmpty += b.readUInt32BE(at);
+      else b.writeUInt32BE(mediaMovieTicks, at);
+    }
+  }
+  const movieTicks = leadingEmpty + mediaMovieTicks;
+  b.writeUInt32BE(movieTicks, mvhd.start + 24);
+  b.writeUInt32BE(movieTicks, tkhd.start + 28);
+  writeFileSync(file, b);
+}
+
 /** A steady gray 30 fps clip with one 133 ms hold and no shorter hold. */
 export function writeLongFreezeClip(root: string): string {
   const file = join(root, 'freeze.mp4');

@@ -12,6 +12,7 @@ import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming, mp4Structure } from '../src/node/mp4-timing.ts';
+import { patchMp4FinalHold } from './vfr-media.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
 
@@ -268,6 +269,7 @@ for (const tc of unusualStartCases) {
       ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '8', '-vf', 'setpts=5/TB+N+floor(N/2)*8',
         ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
         '-bsf:v', "setts=duration='if(eq(N\\,7)\\,DURATION*60\\,DURATION)'", input);
+      patchMp4FinalHold(input, 2);
     } else {
       ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '30', '-vf', 'setpts=N+floor(N/5)*15',
         ...passthroughArgs(), '-c:v', 'libx264', '-g', '10', '-bf', '0', '-pix_fmt', 'yuv420p',

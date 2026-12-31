@@ -90,6 +90,44 @@ export function dropFirstFragments(b: Buffer, n: number): Buffer {
   return Buffer.concat([b.subarray(0, boxes[moov].end), ...groups.slice(n)]);
 }
 
+/** The file with the last fragment's default sample duration patched to zero, as ffmpeg 7.1 writes it. */
+export function zeroFinalFragmentDuration(b: Buffer): Buffer {
+  const out = Buffer.from(b);
+  const moofs = topBoxes(out).filter((x) => x.type === 'moof');
+  assert.ok(moofs.length, 'no moof box');
+  const moof = moofs[moofs.length - 1];
+  let patched = 0;
+  let p = moof.start + 8;
+  while (p + 8 <= moof.end) {
+    const size = out.readUInt32BE(p);
+    const type = out.toString('latin1', p + 4, p + 8);
+    if (size < 8 || p + size > moof.end) break;
+    if (type === 'traf') {
+      let q = p + 8;
+      while (q + 8 <= p + size) {
+        const s2 = out.readUInt32BE(q);
+        const t2 = out.toString('latin1', q + 4, q + 8);
+        if (s2 < 8 || q + s2 > p + size) break;
+        if (t2 === 'tfhd') {
+          const flags = (out[q + 9] << 16) | (out[q + 10] << 8) | out[q + 11];
+          let r = q + 16;
+          if (flags & 0x000001) r += 8;
+          if (flags & 0x000002) r += 4;
+          if (flags & 0x000008) {
+            assert.ok(r + 4 <= q + s2, 'short tfhd default duration');
+            out.writeUInt32BE(0, r);
+            patched++;
+          }
+        }
+        q += s2;
+      }
+    }
+    p += size;
+  }
+  assert.ok(patched > 0, 'no tfhd default duration found to patch');
+  return out;
+}
+
 /** The file with every tfdt value shifted by `seconds` on the track's own clock. */
 export function shiftTfdt(b: Buffer, seconds: number): Buffer {
   const out = Buffer.from(b);

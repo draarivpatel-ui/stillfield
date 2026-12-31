@@ -110,7 +110,7 @@ jobs:
 
 If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers, and the job says so.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
+Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. In changed file mode PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
@@ -175,7 +175,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 5. `--fix` applies an adaptive temporal filter (BT.1702 Annex 4): where a cell has flashed in the last second, output
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
-6. GIF and APNG pictures that fit in 256 MiB together are kept in memory. Larger animations are decoded picture by picture and the
+6. GIF and APNG pictures that fit in 256 MiB are kept in memory. Larger animations are decoded picture by picture and the
    compressed input is decoded again for each loop, so they usually need less memory but can take longer. Up to four GIFs of one command are screened at the
    same time and share that memory; APNGs screen one at a time.
 

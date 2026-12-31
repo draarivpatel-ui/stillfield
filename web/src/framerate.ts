@@ -1031,9 +1031,10 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
  * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
  * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
  * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
- * for nothing whatever it looks like; 'maybe' when no sample table could be read but a media box declares
- * bytes past the end; null when the file is not a video container or nothing declares missing bytes. A recording
- * stopped at a clean box border is not provably cut and is never called it. 'short' when any part of a WebM
+ * for nothing whatever it looks like; 'maybe' when no sample table could be read but a box declares bytes past
+ * the end, apart from trailing free space or an ID3v1 tag; null when the file is not a video container or
+ * nothing declares missing bytes. A recording stopped at a clean box border is not provably cut and is never
+ * called it. 'short' when any part of a WebM
  * or Matroska file declares more bytes than the file has, whether pictures, sound or only an index is missing.
  */
 export async function cutShort(blob: Blob): Promise<CutShort> {
@@ -1054,9 +1055,10 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
       } else if (size === 0) size = blob.size - p;
       if (size < head2) break;
       if (p + size > blob.size) {
-        // A trailing tag or free space box can declare bytes past the end without touching one picture. Only
-        // fragment tables and media data prove that picture bytes can be missing.
-        overflow = type === 'mdat' || type === 'moof';
+        // Only free space and an ID3v1 tail are known harmless without knowing what followed them. Every
+        // other truncated box can be container structure or media metadata, so it keeps the uncertain answer.
+        const id3v1 = h[0] === 0x54 && h[1] === 0x41 && h[2] === 0x47; // TAG
+        overflow = type !== 'free' && type !== 'skip' && !id3v1;
         break;
       }
       if (type === 'moov') {
@@ -1067,7 +1069,8 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
           const res = sampleMediaEnd(moov);
           if (res) {
             // Only verified self-contained tables prove a cut; an unverified track forbids 'whole', and the
-            // box walk below still answers 'maybe' when a media box declares bytes past the end.
+            // box walk below still answers 'maybe' when a box other than free space or an ID3v1 tag
+            // declares bytes past the end.
             if (res.end > blob.size) return 'cut';
             if (!res.unknown) return 'whole';
           }

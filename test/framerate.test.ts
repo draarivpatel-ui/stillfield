@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { OUT } from './helpers.ts';
+import { OUT, lastMdat } from './helpers.ts';
 import { passthroughArgs } from '../src/node/ffmpeg.ts';
 import { cutShort, detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
@@ -62,25 +62,6 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
     assert.equal(await cutShort(new Blob([data, more])), 'whole');
   }
 });
-
-function lastMdat(buf: Buffer): { start: number; end: number } | null {
-  let pos = 0;
-  let last: { start: number; end: number } | null = null;
-  while (pos + 8 <= buf.length) {
-    let size = buf.readUInt32BE(pos);
-    const type = buf.toString('latin1', pos + 4, pos + 8);
-    let head = 8;
-    if (size === 1) {
-      if (pos + 16 > buf.length) break;
-      size = Number(buf.readBigUInt64BE(pos + 8));
-      head = 16;
-    } else if (size === 0) size = buf.length - pos;
-    if (size < head || pos + size > buf.length) break;
-    if (type === 'mdat') last = { start: pos, end: pos + size };
-    pos += size;
-  }
-  return last;
-}
 
 test('the cut check runs on fragmented MP4, and a clean box border is not called a cut', async () => {
   const frag = make('rate-frag-cut.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
@@ -724,6 +705,29 @@ const fragFile = (o: {
   const moov = cutBox('moov', mvhd, trak, mvex);
   return Buffer.concat([ftyp, moov, ...(o.extraTopLevel ?? []), ...o.moofs]);
 };
+
+test('fragmented MP4: a cut in a metadata box between fragments still warns', async () => {
+  // The complete file shape has one fragment, then the metadata box, then another fragment. Cutting
+  // inside the metadata box removes everything after it; only free space and an ID3v1 tag are known
+  // harmless enough to stay silent.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 1)));
+  const before = fragFile({ trexDur: 40, moofs: [moof] });
+  const cutInside = (type: string) => {
+    const full = cutBox(type, Buffer.alloc(20));
+    const withFollowing = Buffer.concat([before, full, moof]);
+    return withFollowing.subarray(0, before.length + 12);
+  };
+  for (const type of ['emsg', 'styp']) {
+    assert.equal(await cutShort(new Blob([cutInside(type)])), 'maybe', `${type} between fragments must keep the uncertain warning`);
+  }
+  assert.equal(await cutShort(new Blob([cutInside('zzzz')])), 'maybe', 'an unknown box keeps the uncertain warning');
+  for (const type of ['free', 'skip']) {
+    assert.equal(await cutShort(new Blob([cutInside(type)])), null, `${type} is only free space`);
+  }
+  const id3 = Buffer.alloc(128);
+  id3.write('TAG', 0, 3, 'latin1');
+  assert.equal(await cutShort(new Blob([Buffer.concat([before, id3])])), null, 'an ID3v1 tail is not box structure');
+});
 
 test('fragmented MP4: trex default duration gives every frame the same time step', async () => {
   // trex says every sample lasts 40 ticks on a 1000 ticks/s clock: 25 fps.

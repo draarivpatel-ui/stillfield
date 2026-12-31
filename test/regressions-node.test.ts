@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OUT, runCli, writeClip } from './helpers.ts';
+import { OUT, lastMdat, runCli, writeClip } from './helpers.ts';
 import { screenMany } from '../src/node/screen-many.ts';
 import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
@@ -24,19 +24,6 @@ const ff = (...a: string[]) => {
 const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
-
-const lastMdat = (buf: Buffer): { start: number; end: number } | null => {
-  let pos = 0;
-  let last: { start: number; end: number } | null = null;
-  while (pos + 8 <= buf.length) {
-    const size = buf.readUInt32BE(pos);
-    const type = buf.toString('latin1', pos + 4, pos + 8);
-    if (size < 8 || pos + size > buf.length) break;
-    if (type === 'mdat') last = { start: pos, end: pos + size };
-    pos += size;
-  }
-  return last;
-};
 
 test('--red-floor changes detection of dark red flashes in a video', () => {
   const raw = join(OUT, 'dark-red.rgb');
@@ -415,6 +402,17 @@ test('a fragmented MP4 with external data references is not named as missing its
   const externalFile = join(OUT, 'frag-dref-external.mp4');
   writeFileSync(externalFile, external);
   assert.equal(mp4Structure(externalFile).complete, true, 'bytes in another file cannot prove this file is cut');
+
+  // QuickTime gives an alis entry the same version and flags shape, but this proof accepts only url
+  // and urn entries. Another entry type proves nothing in either direction, so the local cut proof runs.
+  for (const flag of [1, 0]) {
+    const alias = Buffer.from(buf.subarray(0, moof.end));
+    alias.write('alis', url, 4, 'latin1');
+    alias[url + 7] = flag;
+    const aliasFile = join(OUT, `frag-dref-alis-${flag}.mp4`);
+    writeFileSync(aliasFile, alias);
+    assert.equal(mp4Structure(aliasFile).complete, false, `alis flag ${flag}: another reference type must not suppress the local proof`);
+  }
 });
 
 test('truncated delayed and fragmented MP4s at 50, 90 and 99 percent still end as incomplete', () => {

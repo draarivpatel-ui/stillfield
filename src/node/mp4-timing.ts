@@ -268,7 +268,7 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
   return moofMediaUseParts(moof, trexSizes, (start, end) => readChildren(fd, start, end), (box) => readPayload(fd, box));
 }
 
-/** True when one data reference entry points outside this file (its self-contained flag is clear). */
+/** True when a url or urn data reference entry points outside this file. Other entry types prove nothing. */
 function drefPayloadExternal(buf: Buffer): boolean {
   if (buf.length < 8) return false;
   const count = buf.readUInt32BE(4);
@@ -290,9 +290,12 @@ function drefPayloadExternal(buf: Buffer): boolean {
       size = size32;
     }
     if (size < headerSize + 4 || pos + size > buf.length) return false;
-    const full = pos + headerSize;
-    const flags = (buf[full + 1] << 16) | (buf[full + 2] << 8) | buf[full + 3];
-    if ((flags & 1) === 0) return true;
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (type === 'url ' || type === 'urn ') {
+      const full = pos + headerSize;
+      const flags = (buf[full + 1] << 16) | (buf[full + 2] << 8) | buf[full + 3];
+      if ((flags & 1) === 0) return true;
+    }
     pos += size;
   }
   return false;

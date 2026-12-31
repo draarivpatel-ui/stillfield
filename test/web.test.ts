@@ -6,7 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import type { Page } from 'playwright-core';
-import { OUT, writeClip } from './helpers.ts';
+import { OUT, lastMdat, writeClip } from './helpers.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -161,25 +161,6 @@ test('a video that plays but whose frame times cannot be read is never a pass', 
   assert.match(d.reasons, /frame rate could not be read from the file/);
   assert.doesNotMatch(d.reasons, /cut short/);
 });
-
-function lastMdat(buf: Buffer): { start: number; end: number } | null {
-  let pos = 0;
-  let last: { start: number; end: number } | null = null;
-  while (pos + 8 <= buf.length) {
-    let size = buf.readUInt32BE(pos);
-    const type = buf.toString('latin1', pos + 4, pos + 8);
-    let head = 8;
-    if (size === 1) {
-      if (pos + 16 > buf.length) break;
-      size = Number(buf.readBigUInt64BE(pos + 8));
-      head = 16;
-    } else if (size === 0) size = buf.length - pos;
-    if (size < head || pos + size > buf.length) break;
-    if (type === 'mdat') last = { start: pos, end: pos + size };
-    pos += size;
-  }
-  return last;
-}
 
 test('a fragmented MP4 cut mid-fragment warns that it may be cut short', async () => {
   // The moov is readable but the last fragment is truncated, so the frame times cannot be read.

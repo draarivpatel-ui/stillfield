@@ -463,7 +463,10 @@ test('finishing a video cancels its presentation callback', async () => {
   const file = await writeClip('pass-single-cut', '.mp4');
   const page = await browser.newPage();
   try {
+    // The page asks for callbacks only where the browser does not name its frames.
     await page.addInitScript(`
+      window.VideoDecoder = undefined;
+      window.VideoFrame = undefined;
       window.__cancelled = 0;
       const ask = HTMLVideoElement.prototype.requestVideoFrameCallback;
       const cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback;
@@ -765,6 +768,35 @@ for (const [label, fault] of [
     assert.doesNotMatch(r.reasons, /not read|could not be checked/);
   });
 }
+
+test('the first picture is read before the page asks for frame callbacks', async (t) => {
+  // WebKit in a hidden tab ended the first seek with the last picture still up, but only while a callback was pending.
+  // Nothing comes before the first picture, so the check of repeated pictures cannot find that.
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-first-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const r = await read(writeNumberedClip(join(root, 'first.mp4'), 40, 'N*40', 1000, plain(1000)), `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    let pending = false;
+    const frameCallback = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      pending = true;
+      return frameCallback.call(this, callback);
+    };
+    const draw = OffscreenCanvasRenderingContext2D.prototype.drawImage;
+    OffscreenCanvasRenderingContext2D.prototype.drawImage = function (source, ...rest) {
+      if (source instanceof HTMLVideoElement && this.canvas.width > 16 && !window.__read.length && pending) {
+        const old = new OffscreenCanvas(this.canvas.width, this.canvas.height);
+        old.getContext('2d').fillStyle = '#fff';
+        old.getContext('2d').fillRect(0, 0, old.width, old.height);
+        return draw.call(this, old, 0, 0);
+      }
+      return draw.call(this, source, ...rest);
+    };
+  `);
+  assert.match(r.notes, /seeking to each frame at its own time/);
+  assert.deepEqual(r.numbers.slice(0, 5), [0, 1, 2, 3, 4]);
+});
 
 test('WebCodecs stops before the frame at 300 seconds and reports the limit', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-limit-'));

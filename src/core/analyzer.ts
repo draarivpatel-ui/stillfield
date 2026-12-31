@@ -42,7 +42,7 @@ export const FIELD_H = 256;
 /** Analysis cell size in CSS px, and block size in cells for the area search. */
 export const CELL_CSS = 2;
 const BLOCK_CELLS = 2;
-/** Mean measurement positions move by three blocks, 12 CSS px at the reference scale. */
+/** Mean measurement positions move by three blocks, 12 CSS px at the reference scale, and end at the far edge. */
 const MEAN_STEP_BLOCKS = 3;
 /** Transition history kept per cell. Rates above RING / 2 flashes per second are reported as minimums. */
 const RING = 16;
@@ -259,6 +259,9 @@ class MeanScale {
   readonly xW: number;
   readonly yH: number;
   readonly nWin: number;
+  /** Left and upper positions, ending flush with the right and lower edges. */
+  private readonly xs: Int32Array;
+  private readonly ys: Int32Array;
   private readonly bW: number;
   private readonly bH: number;
   /** Number of analysis cells in each window (edge blocks can be partial). */
@@ -278,9 +281,15 @@ class MeanScale {
     this.bH = bH;
     this.wb = Math.min(wb, bW);
     this.hb = Math.min(hb, bH);
-    this.xW = ((bW - this.wb) / MEAN_STEP_BLOCKS | 0) + 1;
-    this.yH = ((bH - this.hb) / MEAN_STEP_BLOCKS | 0) + 1;
+    const maxX = bW - this.wb;
+    const maxY = bH - this.hb;
+    this.xW = Math.ceil(maxX / MEAN_STEP_BLOCKS) + 1;
+    this.yH = Math.ceil(maxY / MEAN_STEP_BLOCKS) + 1;
     this.nWin = this.xW * this.yH;
+    this.xs = new Int32Array(this.xW);
+    this.ys = new Int32Array(this.yH);
+    for (let px = 0; px < this.xW; px++) this.xs[px] = Math.min(px * MEAN_STEP_BLOCKS, maxX);
+    for (let py = 0; py < this.yH; py++) this.ys[py] = Math.min(py * MEAN_STEP_BLOCKS, maxY);
     this.den = new Float64Array(this.nWin);
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
@@ -294,13 +303,14 @@ class MeanScale {
     const iw = bW + 1;
     const integral = new Float64Array(iw * (bH + 1));
     fillIntegral(blockCells, bW, bH, integral);
-    const step = MEAN_STEP_BLOCKS;
     let i = 0;
-    for (let py = 0, y0 = 0; py < this.yH; py++, y0 += step) {
+    for (let py = 0; py < this.yH; py++) {
+      const y0 = this.ys[py];
       const y1 = y0 + this.hb;
       const row0 = y0 * iw;
       const row1 = y1 * iw;
-      for (let px = 0, x0 = 0; px < this.xW; px++, x0 += step, i++) {
+      for (let px = 0; px < this.xW; px++, i++) {
+        const x0 = this.xs[px];
         const x1 = x0 + this.wb;
         this.den[i] = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
       }
@@ -336,9 +346,9 @@ class MeanScale {
   step(integral: Float64Array, integralW: number, dirtyPrefix: Int32Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     const cutoff = time - 1 + EPS;
     const { anchor: A, ext: E, prev: P, dir: D, counted: C, den } = this;
-    const step = MEAN_STEP_BLOCKS;
     let i = 0;
-    for (let py = 0, y0 = 0; py < this.yH; py++, y0 += step) {
+    for (let py = 0; py < this.yH; py++) {
+      const y0 = this.ys[py];
       const y1 = y0 + this.hb;
       const row0 = y0 * integralW;
       const row1 = y1 * integralW;
@@ -350,7 +360,8 @@ class MeanScale {
         }
         continue;
       }
-      for (let px = 0, x0 = 0; px < this.xW; px++, x0 += step, i++) {
+      for (let px = 0; px < this.xW; px++, i++) {
+        const x0 = this.xs[px];
         const x1 = x0 + this.wb;
         let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
@@ -1219,15 +1230,18 @@ export class FlashAnalyzer {
     const windows: WorstWindow[] = [];
     const hasGeneralFlashFailure = this.general.segments.some((s) => s.level === 'fail' && s.code === 'general-flash');
     const fieldMean = hasGeneralFlashFailure ? this.fieldMeanSummary() : undefined;
+    const screenedOnly = this.opts.sampled || this.extra.some((r) => COVERAGE_CODES.includes(r.code));
     const fieldMeanSentence = (m: FieldMeanMeasurement): string => {
-      const label = this.windowLabel();
+      const label = this.fieldMeanSize();
+      const point = screenedOnly ? 'At some point in the pictures screened,' : 'At some point';
+      const end = screenedOnly ? ' in the pictures screened' : '';
       if (m === 'field') {
-        return ` Measured as a whole in the frames screened, the mean luminance of at least one ${label} gets lighter and darker over the same thresholds. The result does not change.`;
+        return ` ${point} at least one whole field of ${label} flashed as a whole. This does not change the result.`;
       }
       if (m === 'quarter') {
-        return ` Measured as a whole in the frames screened, the mean luminance of a quarter of at least one ${label} gets lighter and darker over the same thresholds. No measured whole ${label} mean does. The result does not change.`;
+        return ` ${point} a quarter of a field of ${label} flashed as a whole, but no whole field did. This does not change the result.`;
       }
-      return ` Measured as a whole in the frames screened, neither the mean luminance of a measured ${label} nor of a quarter of one gets lighter and darker over the same thresholds. The failure above is measured point by point inside the search window. The result does not change.`;
+      return ` No whole field of ${label}, and no quarter of one, flashed as a whole${end}. The flashes are counted in smaller parts of the picture. This does not change the result.`;
     };
     const describe = (s: Segment): string => {
       const fl = fmtRate(s.peakRate, s.rateIsMinimum);
@@ -1424,6 +1438,14 @@ export class FlashAnalyzer {
   private windowLabel(): string {
     if (this.opts.areaRule === 'frame') return 'frame';
     return `${FIELD_W} x ${FIELD_H} CSS px field`;
+  }
+
+  /** Size named in the measurement-only sentence: the reference field, or the smaller picture when it clamps the window. */
+  private fieldMeanSize(): string {
+    const w = this.opts.areaRule === 'frame' ? this.windowCss.width : Math.min(FIELD_W, this.windowCss.width);
+    const h = this.opts.areaRule === 'frame' ? this.windowCss.height : Math.min(FIELD_H, this.windowCss.height);
+    const dim = (v: number): string => (Number.isInteger(v) ? String(v) : String(round(v, 2)));
+    return `${dim(w)} x ${dim(h)} CSS px`;
   }
 }
 

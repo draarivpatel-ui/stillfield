@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-A general flash failure now also says whether the mean luminance of a whole search field or a quarter of one flashes over the same thresholds. The fact is measurement only and does not change the result.
+A general flash failure now also says whether a whole search field or a quarter of one flashed as a whole. The fact is measurement only and does not change the result.
 HDR video labelled Display P3 is now converted from Display P3. It was read as BT.2020, so a flashing pink could count as saturated red.
 Reduced flash videos now keep the colour labels of SDR sources when the encoder path can keep them. When it does not keep a source matrix, even an SDR one, or converts an HDR or wide gamut source to sRGB, the note says so. Missing labels are written explicitly, with BT.709 chosen for HD and BT.601 for SD as players do.
 The web page warns when an MP4 or MOV has more than 1,000,000 samples and is sampled instead of being read frame by frame.

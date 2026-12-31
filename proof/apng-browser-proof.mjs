@@ -187,21 +187,59 @@ async function pixelProof(kind) {
   return out;
 }
 
+function apngStructure(bytes) {
+  const info = { bitDepth: bytes[24], colorType: bytes[25], interlace: bytes[28], frames: [], firstFctlBeforeIdat: false, idat: 0, fdat: 0 };
+  let p = 8;
+  let seenIdat = false;
+  while (p + 12 <= bytes.length) {
+    const len = readUInt(bytes, p);
+    const type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
+    const d = p + 8;
+    if (type === 'fcTL') {
+      if (!seenIdat && !info.frames.length) info.firstFctlBeforeIdat = true;
+      info.frames.push({
+        seq: readUInt(bytes, d), width: readUInt(bytes, d + 4), height: readUInt(bytes, d + 8),
+        x: readUInt(bytes, d + 12), y: readUInt(bytes, d + 16), delayNum: (bytes[d + 20] << 8) | bytes[d + 21],
+        delayDen: (bytes[d + 22] << 8) | bytes[d + 23], dispose: bytes[d + 24], blend: bytes[d + 25],
+      });
+    } else if (type === 'IDAT') {
+      seenIdat = true;
+      info.idat++;
+    } else if (type === 'fdAT') {
+      info.fdat++;
+    }
+    p += 12 + len;
+  }
+  return info;
+}
+
 async function writerProof() {
   const out = {};
   if (existsSync('proof-files/ffmpeg.png')) {
     const bytes = new Uint8Array(readFileSync('proof-files/ffmpeg.png'));
     const decoded = await decodeApng(bytes);
-    let ffmpeg = { frames: decoded.frames.length, first: [...decoded.frames[0].slice(0, 4)], second: [...decoded.frames[1].slice(0, 4)] };
+    let ffmpeg = { frames: decoded.frames.length, first: [...decoded.frames[0].slice(0, 4)], second: [...decoded.frames[1].slice(0, 4)], structure: apngStructure(bytes) };
     try {
       const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', 'proof-files/ffmpeg.png', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 << 20 });
       const size = decoded.width * decoded.height * 4;
       const count = Math.floor(raw.length / size);
       let mismatches = 0;
+      const perFrame = [];
+      const ffmpegFirstPixels = [];
+      let firstDiff = null;
       for (let i = 0; i < Math.min(count, decoded.frames.length); i++) {
-        for (let p = 0; p < size; p++) if (raw[i * size + p] !== decoded.frames[i][p]) mismatches++;
+        let frameMismatches = 0;
+        ffmpegFirstPixels.push([...raw.slice(i * size, i * size + 4)]);
+        for (let p = 0; p < size; p++) {
+          if (raw[i * size + p] !== decoded.frames[i][p]) {
+            mismatches++;
+            frameMismatches++;
+            firstDiff ??= { frame: i, byte: p % size, ffmpeg: raw[i * size + p], ours: decoded.frames[i][p] };
+          }
+        }
+        perFrame.push(frameMismatches);
       }
-      ffmpeg = { ...ffmpeg, ffmpegDecodedFrames: count, mismatches };
+      ffmpeg = { ...ffmpeg, ffmpegDecodedFrames: count, rawBytes: raw.length, mismatches, perFrame, ffmpegFirstPixels, firstDiff };
     } catch (e) {
       ffmpeg.error = e instanceof Error ? e.message : String(e);
     }

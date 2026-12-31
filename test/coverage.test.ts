@@ -66,7 +66,7 @@ test('a truncated Matroska file (no frame count, length in a tag) is caught too'
 test('an animated PNG written by ffmpeg is screened, never passed by mistake', () => {
   const apng = join(OUT, 'strobe.png');
   // 10 Hz black and white for 1 s, looping
-  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128', '-t', '1', '-plays', '0', '-f', 'apng', apng);
+  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '1', '-plays', '0', '-f', 'apng', apng);
   assert.ok(isApng(readFileSync(apng)));
   const r = runCli([apng, '--json']);
   assert.equal(r.code, 1, r.stdout + r.stderr);
@@ -315,7 +315,7 @@ test('good files are not flagged: a path containing "corrupt", a stream copy cut
 
 test('an .apng file is screened like an animated .png', () => {
   const apng = join(OUT, 'strobe2.apng');
-  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128', '-t', '0.5', '-plays', '0', '-f', 'apng', apng);
+  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '0.5', '-plays', '0', '-f', 'apng', apng);
   const r = runCli([apng, '-q']);
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL/);

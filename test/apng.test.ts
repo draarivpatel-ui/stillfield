@@ -310,6 +310,33 @@ test('a transparent APNG passing over white is screened again over black', async
   assert.ok(rep.media.notes.some((n: string) => n.includes('#000000')));
 });
 
+test('known red flash rates are measured in small and large APNGs', () => {
+  const grey: [number, number, number, number] = [127, 127, 127, 255];
+  for (const rate of [2, 3, 4]) {
+    for (const [label, width, height] of [['small', 100, 100], ['large', 400, 300]] as const) {
+      const file = join(OUT, `red-${rate}hz-${label}.png`);
+      writeFileSync(file, makeApngRgba(width, height, [
+        { width, height, data: solid(width, height, red), delayNum: 1, delayDen: rate * 2 },
+        { width, height, data: solid(width, height, grey), delayNum: 1, delayDen: rate * 2 },
+      ]));
+      const r = runCli([file, '--json']);
+      assert.notEqual(r.code, 2, `${rate} Hz ${label}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.code, label === 'large' ? 1 : 0, `${rate} Hz ${label}: exit ${r.code}`);
+      const rep = JSON.parse(r.stdout);
+      assert.ok(Math.abs(rep.red.maxFlashesPerSecond - rate) < 0.1, `${rate} Hz ${label}: got ${rep.red.maxFlashesPerSecond}`);
+      assert.equal(rep.media.kind, 'apng');
+      if (label === 'large') {
+        assert.equal(rep.wcag231, 'fail');
+        assert.ok(rep.red.maxAreaRatio >= 1, `large area ratio ${rep.red.maxAreaRatio}`);
+        assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'red-flash'));
+      } else {
+        assert.equal(rep.wcag231, 'pass');
+        assert.ok(rep.red.maxAreaRatio < 1, `small area ratio ${rep.red.maxAreaRatio}`);
+      }
+    }
+  }
+});
+
 test('--fix refuses an APNG plainly and writes nothing', () => {
   const file = join(OUT, 'fix-refused.png');
   writeFileSync(file, makeApngRgba(4, 4, [{ width: 4, height: 4, data: solid(4, 4, red) }]));

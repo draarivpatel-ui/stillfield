@@ -35,7 +35,9 @@ jobs:
           npm run typecheck:web
           node --test test/apng.test.ts test/apng-playback.test.ts
       - name: Measure browsers and compare pixels
-        run: node proof/apng-browser-proof.mjs | tee proof-browser.json
+        run: |
+          set -o pipefail
+          node proof/apng-browser-proof.mjs | tee proof-browser.json
 
   regression:
     runs-on: ubuntu-24.04
@@ -56,7 +58,9 @@ jobs:
       - run: cd base && npm ci --no-audit --no-fund
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Compare 30 healthy files with v0.7.1
-        run: node proof/regression.mjs | tee regression.json
+        run: |
+          set -o pipefail
+          node proof/regression.mjs | tee regression.json
 
   suite:
     name: tests ${{ matrix.part }}/8

@@ -187,6 +187,10 @@ async function pixelProof(kind) {
   return out;
 }
 
+function readUInt(bytes, p) {
+  return ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
+}
+
 function apngStructure(bytes) {
   const info = { bitDepth: bytes[24], colorType: bytes[25], interlace: bytes[28], frames: [], firstFctlBeforeIdat: false, idat: 0, fdat: 0 };
   let p = 8;

@@ -428,4 +428,5 @@ test('a transparent GIF that flashes only on a dark background fails in the page
   const passRes = await dropFile(stickerFile);
   assert.deepEqual(passRes.errors, []);
   assert.equal(passRes.verdict, 'Pass', passRes.reasons);
+  assert.match(passRes.mediaLine, /Transparent pixels were screened over white and over #000000\./);
 });

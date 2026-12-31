@@ -427,3 +427,31 @@ test('--fix reduces a transparent GIF that only flashes on dark backgrounds', { 
   assert.ok(res.before.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
   assert.equal(res.after.wcag231, 'pass');
 });
+
+test('transparent GIF passing both screens mentions both white and #000000 in media notes', () => {
+  const file = join(OUT, 'transparent-both-pass.gif');
+  writeFileSync(
+    file,
+    makeGif(16, 16, [
+      { color: 3, delay: 20, disposal: 2 },
+      { color: 3, delay: 20, transparent: true },
+    ]),
+  );
+  const r = runCli([file, '--display', '200x200', '--json']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.wcag231, 'pass');
+  assert.ok(
+    rep.media.notes.includes('Transparent pixels were screened over white and over #000000.'),
+    rep.media.notes.join(' | '),
+  );
+
+  // Explicit --background skips the second screen and must not mention #000000.
+  const rBg = runCli([file, '--display', '200x200', '--background', 'ffffff', '--json']);
+  assert.equal(rBg.code, 0, rBg.stdout + rBg.stderr);
+  const repBg = JSON.parse(rBg.stdout);
+  assert.ok(
+    !repBg.media.notes.some((n: string) => n.includes('#000000')),
+    repBg.media.notes.join(' | '),
+  );
+});

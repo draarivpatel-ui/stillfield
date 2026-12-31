@@ -162,14 +162,37 @@ test('a video that plays but whose frame times cannot be read is never a pass', 
   assert.doesNotMatch(d.reasons, /cut short/);
 });
 
+function lastMdat(buf: Buffer): { start: number; end: number } | null {
+  let pos = 0;
+  let last: { start: number; end: number } | null = null;
+  while (pos + 8 <= buf.length) {
+    let size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    let head = 8;
+    if (size === 1) {
+      if (pos + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(pos + 8));
+      head = 16;
+    } else if (size === 0) size = buf.length - pos;
+    if (size < head || pos + size > buf.length) break;
+    if (type === 'mdat') last = { start: pos, end: pos + size };
+    pos += size;
+  }
+  return last;
+}
+
 test('a fragmented MP4 cut mid-fragment warns that it may be cut short', async () => {
   // The moov is readable but the last fragment is truncated, so the frame times cannot be read.
   const frag = join(OUT, 'pass-frag.mp4');
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', await writeClip('pass-full-2hz', '.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', frag], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const data = await readFile(frag);
+  const mdat = lastMdat(data);
+  assert.ok(mdat, 'the fragmented file should have an mdat box');
+  const cutAt = mdat.start + 8 + Math.floor((mdat.end - mdat.start - 8) / 2);
+  assert.ok(cutAt > mdat.start + 8 && cutAt < mdat.end, 'the cut should be inside the media data');
   const cut = join(OUT, 'pass-frag-cut.mp4');
-  await writeFile(cut, data.subarray(0, data.length - 7));
+  await writeFile(cut, data.subarray(0, cutAt));
   const d = await dropFile(cut);
   assert.equal(d.verdict, 'Warning', d.reasons);
   assert.match(d.reasons, /cut short/);

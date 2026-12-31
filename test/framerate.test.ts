@@ -63,6 +63,25 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
   }
 });
 
+function lastMdat(buf: Buffer): { start: number; end: number } | null {
+  let pos = 0;
+  let last: { start: number; end: number } | null = null;
+  while (pos + 8 <= buf.length) {
+    let size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    let head = 8;
+    if (size === 1) {
+      if (pos + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(pos + 8));
+      head = 16;
+    } else if (size === 0) size = buf.length - pos;
+    if (size < head || pos + size > buf.length) break;
+    if (type === 'mdat') last = { start: pos, end: pos + size };
+    pos += size;
+  }
+  return last;
+}
+
 test('the cut check runs on fragmented MP4, and a clean box border is not called a cut', async () => {
   const frag = make('rate-frag-cut.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
   const data = Buffer.from(await (await openAsBlob(frag)).arrayBuffer());
@@ -71,9 +90,18 @@ test('the cut check runs on fragmented MP4, and a clean box border is not called
   assert.ok(rate && Math.abs(rate.fps - 30) < 0.01, `fps: ${rate?.fps}`);
   // A fragmented recording stopped at a clean box border is not provably cut.
   assert.equal(await cutShort(new Blob([data])), null);
-  // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
+  // A free space box after the last fragment says nothing about pictures, even when its size is wrong.
+  const free = Buffer.alloc(8);
+  free.writeUInt32BE(100, 0);
+  free.write('free', 4, 4, 'latin1');
+  assert.equal(await cutShort(new Blob([data, free])), null);
+  // Cut inside media data: the mdat header declares bytes past the end, but with no readable sample table
   // the answer is 'maybe', never a proven cut.
-  const cut = data.subarray(0, data.length - 7);
+  const mdat = lastMdat(data);
+  assert.ok(mdat, 'the fragmented file should have an mdat box');
+  const cutAt = mdat.start + 8 + Math.floor((mdat.end - mdat.start - 8) / 2);
+  assert.ok(cutAt > mdat.start + 8 && cutAt < mdat.end, 'the cut should be inside the media data');
+  const cut = data.subarray(0, cutAt);
   assert.equal(await cutShort(new Blob([cut])), 'maybe');
 });
 

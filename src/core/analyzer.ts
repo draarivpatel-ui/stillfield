@@ -269,6 +269,8 @@ class MeanScale {
   private readonly anchor: Float32Array;
   private readonly ext: Float32Array;
   private readonly prev: Float32Array;
+  /** Last exact window sum, so a row marked dirty elsewhere need not restart the curve arithmetic. */
+  private readonly raw: Float64Array;
   private readonly dir: Int8Array;
   private readonly counted: Uint8Array;
   private readonly ring: Int32Array;
@@ -294,6 +296,8 @@ class MeanScale {
     this.anchor = new Float32Array(this.nWin);
     this.ext = new Float32Array(this.nWin);
     this.prev = new Float32Array(this.nWin);
+    this.raw = new Float64Array(this.nWin);
+    this.raw.fill(NaN);
     this.dir = new Int8Array(this.nWin);
     this.counted = new Uint8Array(this.nWin);
     this.ring = new Int32Array(this.nWin * RING);
@@ -365,6 +369,11 @@ class MeanScale {
         const x1 = x0 + this.wb;
         let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
+        if (sum === this.raw[i]) {
+          if (c > this.peakCount) this.peakCount = c;
+          continue;
+        }
+        this.raw[i] = sum;
         const v = sum / den[i];
         if (frame === 0) {
           A[i] = v;

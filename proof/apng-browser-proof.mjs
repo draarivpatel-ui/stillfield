@@ -132,6 +132,9 @@ async function measureTiming(kind, delayMs, plays, seconds) {
 function frameSpec(color, extra = {}) {
   return { width: 8, height: 8, delayNum: 1000, data: solid(8, 8, color), ...extra };
 }
+function partSpec(width, height, color, extra = {}) {
+  return { width, height, delayNum: 1000, data: solid(width, height, color), ...extra };
+}
 function pixelCases() {
   const blue = [0, 0, 255, 255];
   const red = [255, 0, 0, 255];
@@ -140,16 +143,16 @@ function pixelCases() {
   return {
     opaque: makeApngRgba(8, 8, [frameSpec(blue), frameSpec(green)]),
     blendOver: makeApngRgba(8, 8, [frameSpec(blue), frameSpec([255, 0, 0, 128], { blendOp: 1 })]),
-    blendSourceTransparent: makeApngRgba(8, 8, [frameSpec(blue), { ...frameSpec(clear), width: 4, height: 4, blendOp: 0 }]),
+    blendSourceTransparent: makeApngRgba(8, 8, [frameSpec(blue), partSpec(4, 4, clear, { blendOp: 0 })]),
     disposeBackground: makeApngRgba(8, 8, [
       frameSpec(blue),
-      { ...frameSpec(red), width: 4, height: 4, x: 2, y: 2, disposeOp: 1 },
-      { ...frameSpec(green), width: 2, height: 2, x: 6, y: 6 },
+      partSpec(4, 4, red, { x: 2, y: 2, disposeOp: 1 }),
+      partSpec(2, 2, green, { x: 6, y: 6 }),
     ]),
     disposePrevious: makeApngRgba(8, 8, [
       frameSpec(blue),
-      { ...frameSpec(red), width: 4, height: 4, x: 2, y: 2, disposeOp: 2 },
-      { ...frameSpec(green), width: 2, height: 2, x: 6, y: 6 },
+      partSpec(4, 4, red, { x: 2, y: 2, disposeOp: 2 }),
+      partSpec(2, 2, green, { x: 6, y: 6 }),
     ]),
   };
 }

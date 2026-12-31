@@ -197,21 +197,24 @@ for (let width = 1; width <= 9; width++) {
 for (let filter = 0; filter <= 4; filter++) {
   const input = join(WORK, 'basi6a08.png');
   const output = join(WORK, `filter-${filter}.png`);
+  const crop = join(WORK, `filter-${filter}-crop.png`);
   execFileSync(magick, [
     input,
     '-crop', '13x11+3+2', '+repage',
     '-interlace', 'None',
     '-define', 'png:bit-depth=8',
     '-define', 'png:color-type=6',
-    '-quality', `9${filter}`,
-    output,
+    crop,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // pngcrush's user filter control is exact (0 none, 1 Sub, 2 Up, 3 Average, 4 Paeth). ImageMagick's zero
+  // compression-filter value means "use the default", not filter zero, so it cannot be used for this matrix.
+  execFileSync('pngcrush', ['-q', '-force', '-noreduce', '-brute', '-f', String(filter), crop, output], { stdio: ['ignore', 'pipe', 'pipe'] });
   const png = verifyFormat(output, 6, 8, 0);
   const filters = scanlineFilters(png, 13, 11);
   if (!filters.length || filters.some((f) => f !== filter)) {
-    throw new Error(`ImageMagick compression-filter ${filter} wrote row filters ${filters.join(',')}`);
+    throw new Error(`pngcrush filter ${filter} wrote row filters ${filters.join(',')}`);
   }
-  addFixture(`imagemagick-filter${filter}-13x11`, png, `ImageMagick forced PNG filter ${filter}`);
+  addFixture(`pngcrush-filter${filter}-13x11`, png, `pngcrush forced PNG filter ${filter}`);
 }
 
 async function renderWith(launcher, batch) {

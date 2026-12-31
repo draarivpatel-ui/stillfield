@@ -179,7 +179,7 @@ test('independent interlaced writer files match the three browser consensus exac
   for (const fixture of externalApngFixtures) {
     formats.add(`${fixture.colorType}/${fixture.bitDepth}`);
     if (fixture.width <= 9 && fixture.height <= 9) small.add(`${fixture.width}x${fixture.height}`);
-    if (fixture.name.startsWith('imagemagick-filter')) filters.add(Number(fixture.name.slice('imagemagick-filter'.length, 'imagemagick-filter'.length + 1)));
+    if (fixture.name.startsWith('pngcrush-filter')) filters.add(Number(fixture.name.slice('pngcrush-filter'.length, 'pngcrush-filter'.length + 1)));
     const apng = await decodeApng(new Uint8Array(Buffer.from(fixture.apng, 'base64')));
     assert.equal(apng.damagedFrames, 0, fixture.name);
     assert.equal(apng.truncated, false, fixture.name);

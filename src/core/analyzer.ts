@@ -658,11 +658,21 @@ export class FlashAnalyzer {
     const genCount = gen.count;
     const redCount = red.count;
     this.extendThrough(prevT, time);
+    const pixelRows = this.resampler.unchangedRows;
+    let rebuildBlockRow = true;
     let lumSum = 0;
     for (let y = 0, i = 0; y < gH; y++) {
       const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
       const rowBase = y * bW;
-      if (y % BLOCK_CELLS === 0) this.lumBlocks.fill(0, blockRow, blockRow + bW);
+      if (y % BLOCK_CELLS === 0) {
+        rebuildBlockRow = true;
+        if (pixelRows) {
+          let still = true;
+          for (let yy = y, end = Math.min(gH, y + BLOCK_CELLS); yy < end; yy++) if (!pixelRows[yy]) still = false;
+          rebuildBlockRow = !still;
+        }
+        if (rebuildBlockRow) this.lumBlocks.fill(0, blockRow, blockRow + bW);
+      }
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
       // is added cell by cell all the same, unless the sum starts from the same number as in the preceding frame.
       if (unchangedRows && unchangedRows[y] && !(oldestInRow[y] < f && times[oldestInRow[y]] <= cutoff)) {
@@ -673,7 +683,7 @@ export class FlashAnalyzer {
           lumBefore[y] = lumSum;
           for (const end = i + gW; i < end; i++) lumSum += L[i];
         }
-        for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
+        if (rebuildBlockRow) for (let bx = 0; bx < bW; bx++) this.lumBlocks[blockRow + bx] += this.lumBlockRows[rowBase + bx];
         continue;
       }
       lumBefore[y] = lumSum;
@@ -686,7 +696,7 @@ export class FlashAnalyzer {
         const block = blockRow + blockX;
         if ((x & 1) === 0) {
           pairLum = v;
-        } else {
+        } else if (rebuildBlockRow) {
           const pair = pairLum + v;
           this.lumBlockRows[rowBase + blockX] = pair;
           this.lumBlocks[block] += pair;
@@ -808,7 +818,7 @@ export class FlashAnalyzer {
         if (redCount[i] && red.expire(i, times, cutoff)) oldest = Math.min(oldest, red.oldest(i));
         red.move(block, redBefore, redCount[i]);
       }
-      if ((gW & 1) !== 0) {
+      if ((gW & 1) !== 0 && rebuildBlockRow) {
         const blockX = (gW - 1) >> 1;
         this.lumBlockRows[rowBase + blockX] = pairLum;
         this.lumBlocks[blockRow + blockX] += pairLum;

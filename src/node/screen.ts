@@ -141,7 +141,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     out.push({
       code: 'incomplete',
       level: 'warn',
-      message: 'The file ends inside a box and is cut short.',
+      message: 'The end of this video file is missing, so pictures after the last one read can be missing too.',
     });
   }
   if (st && st.errors.length) {

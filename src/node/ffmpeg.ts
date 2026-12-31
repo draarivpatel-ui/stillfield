@@ -223,7 +223,7 @@ export interface DecodeStatus {
   lastEnd: number | null;
   /** A fragmented MP4 can state the frame count of only the fragments that were read. */
   fragmentedMp4?: boolean;
-  /** The MP4 file ends inside a top level box. */
+  /** The fragmented MP4 file ends inside a top level box. */
   truncatedMp4?: boolean;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
@@ -416,8 +416,10 @@ export async function* decodeVideo(
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   if (info.movDuration !== undefined) {
     const structure = mp4Structure(file);
-    if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
-    if (!structure.complete) status.truncatedMp4 = true;
+    if (structure.fragmented) {
+      if (status.lastEnd === null) status.fragmentedMp4 = true;
+      if (!structure.complete) status.truncatedMp4 = true;
+    }
   }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample

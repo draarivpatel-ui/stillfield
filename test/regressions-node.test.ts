@@ -368,7 +368,7 @@ test('a fragmented MP4 that ends inside a box is incomplete even when the shown 
   assert.equal(r.code, 2, r.stdout.slice(0, 300) + r.stderr);
   const rep = JSON.parse(r.stdout);
   assert.equal(rep.complete, false, codes(rep));
-  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box and is cut short/.test(x.message)), JSON.stringify(rep.reasons));
+  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /end of this video file is missing/.test(x.message)), JSON.stringify(rep.reasons));
 });
 
 
@@ -431,7 +431,7 @@ test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', 
 });
 
 
-test('a cut in sound after the last picture is incomplete in fragmented and ordinary MP4', () => {
+test('a sound cut after the last picture is incomplete only in a fragmented MP4', () => {
   const videoEnd = (file: string): number => {
     const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file], { encoding: 'utf8' });
     assert.equal(p.status, 0, p.stderr);
@@ -467,10 +467,17 @@ test('a cut in sound after the last picture is incomplete in fragmented and ordi
     make(input, movflags);
     cutAfterPicture(input, cut);
     const r = runCli([cut, '--display', '64x64', '--json']);
-    assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
     const rep = JSON.parse(r.stdout);
-    assert.equal(rep.complete, false, `${label}: ${codes(rep)}`);
-    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box and is cut short/.test(x.message)), `${label}: ${JSON.stringify(rep.reasons)}`);
+    if (label === 'fragmented') {
+      assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+      assert.equal(rep.complete, false, `${label}: ${codes(rep)}`);
+      assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /end of this video file is missing/.test(x.message)), `${label}: ${JSON.stringify(rep.reasons)}`);
+    } else {
+      assert.equal(r.code, 0, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+      assert.equal(rep.complete, true, `${label}: ${codes(rep)}`);
+      assert.equal(rep.media.frames, 90, `${label}: all pictures should be read`);
+      assert.ok(!rep.reasons.some((x: { code: string }) => x.code === 'incomplete'), `${label}: ${JSON.stringify(rep.reasons)}`);
+    }
   }
 });
 

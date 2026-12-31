@@ -114,6 +114,23 @@ export function isUrl(s: string): boolean {
   return /^https?:\/\//i.test(s) || /^file:\/\//i.test(s);
 }
 
+/** True for an http(s) address whose path names a media file rather than a page. */
+export function isMediaAddress(s: string): boolean {
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    return /\.(?:mp4|m4v|mov|mkv|webm|avi|m2ts|mts|ts|mpg|mpeg|mpe|ogv|flv|wmv|gif|png|apng|webp|avif)$/i.test(new URL(s).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** Why --crop refuses an input that is not a local media file. */
+export function cropInputError(input: string): string {
+  return isMediaAddress(input)
+    ? '--crop works on local video, GIF and PNG files, not media addresses. Download the file and screen that.'
+    : '--crop works on video, GIF and PNG files, not pages';
+}
+
 const IMAGE_EXT = new Set(['.png', '.apng']);
 
 /** Without Git LFS, a checkout has a small text file in the place of each large one. */
@@ -131,7 +148,7 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   const display = opts.display ?? 'auto';
   if (!isUrl(input)) refuseLfsPointer(input);
   if (isUrl(input) || /\.html?$/i.test(input)) {
-    if (opts.crop) throw new Error('--crop works on video, GIF and PNG files, not pages');
+    if (opts.crop) throw new Error(cropInputError(input));
     const { openUrl } = await import('./url.ts');
     return openUrl(input, opts);
   }

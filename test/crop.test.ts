@@ -178,4 +178,8 @@ test('pages, bad rectangles and --fix are refused in plain words', () => {
     assert.equal(r.code, 2);
     assert.match(r.stderr, /--crop works on video, GIF and PNG files, not pages/);
   }
+  const media = runCli(['https://example.com/clip.mp4', '--crop', '9:16']);
+  assert.equal(media.code, 2);
+  assert.match(media.stderr, /not media addresses/);
+  assert.doesNotMatch(media.stderr, /not pages/);
 });

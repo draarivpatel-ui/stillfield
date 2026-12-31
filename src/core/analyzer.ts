@@ -508,6 +508,7 @@ class MeanScale {
         if (dsum !== 0) {
           const sum = sums[i] + dsum;
           sums[i] = sum;
+          this.raw[i] = sum;
           const v = sum / den[i];
           if (frame === 0) {
             A[i] = v;
@@ -1047,10 +1048,9 @@ export class FlashAnalyzer {
     const frameIndex = f;
     if (this.meanField) {
       if (frameIndex === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
-        const dirtyRows = this.meanDirtyRows;
         const dirtyPrefix = this.meanDirtyPrefix;
         dirtyPrefix[0] = 0;
-        for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = dirtyPrefix[by] + dirtyRows[by];
+        for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = by + 1;
         fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
         this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
         if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);

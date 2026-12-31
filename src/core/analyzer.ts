@@ -755,8 +755,8 @@ export class FlashAnalyzer {
         if ((x & 1) === 0) {
           pairLum = v;
         } else if (rebuildBlockRow) {
-          const pair = pairLum + v;
           if (unchanged === null || unchanged[i - 1] !== 1 || unchanged[i] !== 1) {
+            const pair = pairLum + v;
             this.lumBlockRows[rowBase + blockX] = pair;
             if (this.meanDirtyCols[blockX] === 0) {
               this.meanDirtyCols[blockX] = 1;

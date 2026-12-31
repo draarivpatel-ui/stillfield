@@ -149,6 +149,7 @@ async function browserPixel(kind, bytes) {
     const src = `data:image/png;base64,${bytes.toString('base64')}`;
     await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=16 height=16></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
+    await page.waitForTimeout(150);
     const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
     const at = (8 * png.width + 8) * 4;
     return [...png.data.slice(at, at + 4)];
@@ -256,12 +257,12 @@ function apngStructure(bytes) {
 
 async function writerProof() {
   const out = {};
-  if (existsSync('proof-files/ffmpeg.png')) {
-    const bytes = new Uint8Array(readFileSync('proof-files/ffmpeg.png'));
-    const decoded = await decodeApng(bytes);
-    let ffmpeg = { frames: decoded.frames.length, first: [...decoded.frames[0].slice(0, 4)], second: [...decoded.frames[1].slice(0, 4)], structure: apngStructure(bytes) };
+  async function compareFfmpegFile(file, background) {
+    const bytes = new Uint8Array(readFileSync(file));
+    const decoded = await decodeApng(bytes, { background });
+    const out = { frames: decoded.frames.length, first: [...decoded.frames[0].slice(0, 4)], second: [...decoded.frames[1].slice(0, 4)], structure: apngStructure(bytes) };
     try {
-      const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', 'proof-files/ffmpeg.png', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 << 20 });
+      const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 << 20 });
       const size = decoded.width * decoded.height * 4;
       const count = Math.floor(raw.length / size);
       let mismatches = 0;
@@ -280,11 +281,17 @@ async function writerProof() {
         }
         perFrame.push(frameMismatches);
       }
-      ffmpeg = { ...ffmpeg, ffmpegDecodedFrames: count, rawBytes: raw.length, mismatches, perFrame, ffmpegFirstPixels, firstDiff };
+      return { ...out, ffmpegDecodedFrames: count, rawBytes: raw.length, mismatches, perFrame, ffmpegFirstPixels, firstDiff };
     } catch (e) {
-      ffmpeg.error = e instanceof Error ? e.message : String(e);
+      return { ...out, error: e instanceof Error ? e.message : String(e) };
     }
-    out.ffmpeg = ffmpeg;
+  }
+  if (existsSync('proof-files/ffmpeg.png')) {
+    out.ffmpeg = await compareFfmpegFile('proof-files/ffmpeg.png');
+    out.ffmpegBlackBackground = await compareFfmpegFile('proof-files/ffmpeg.png', [0, 0, 0]);
+  }
+  if (existsSync('proof-files/ffmpeg-noise.png')) {
+    out.ffmpegNoise = await compareFfmpegFile('proof-files/ffmpeg-noise.png');
   }
   if (existsSync('proof-files/pillow.png')) {
     const bytes = new Uint8Array(readFileSync('proof-files/pillow.png'));

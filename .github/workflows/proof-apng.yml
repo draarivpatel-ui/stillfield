@@ -29,6 +29,7 @@ jobs:
           mkdir -p proof-files
           python3 proof/make-pillow.py
           ffmpeg -v error -y -f lavfi -i 'color=c=black:s=64x64:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128' -t 1 -plays 1 -f apng proof-files/ffmpeg.png
+        ffmpeg -v error -y -f lavfi -i 'color=c=black:s=64x64:r=20,noise=alls=80:allf=t+u' -t 1 -plays 1 -f apng proof-files/ffmpeg-noise.png
       - name: Typecheck and run APNG tests
         run: |
           npm run typecheck

@@ -9,6 +9,7 @@ export interface Mp4SampleTiming {
 
 interface Box {
   type: string;
+  start: number;
   dataStart: number;
   end: number;
 }
@@ -63,7 +64,7 @@ function scanTopBox(fd: number, pos: number, limit: number): TopBoxScan {
   if (size < headerSize) return { kind: 'unknown' };
   const end = pos + size;
   if (end > limit) return { kind: 'truncated', type };
-  return { kind: 'box', box: { type, dataStart: pos + headerSize, end } };
+  return { kind: 'box', box: { type, start: pos, dataStart: pos + headerSize, end } };
 }
 
 
@@ -125,6 +126,10 @@ interface TrackSampleState {
   dts: number;
   maxPts: number;
   maxPtsDur: number;
+  /** Duration of the last sample in decode order, even when that duration is zero. */
+  decodeLastDur: number;
+  /** Samples whose presentation start is inside a simple edit list; null when the edit list is too complex to prove. */
+  visibleSamples: number | null;
   hasCto: boolean;
 }
 
@@ -156,10 +161,83 @@ function parseCtts(buf: Buffer): { count: number; offset: number }[] | null {
   return entries;
 }
 
+interface EditRange {
+  start: number;
+  end: number;
+}
+
+/** How many equally spaced presentation starts fall inside [start, end). All times are in media ticks. */
+function countVisible(dts: number, duration: number, offset: number, count: number, edit: EditRange | null): number {
+  if (!edit || count <= 0) return 0;
+  if (duration === 0) {
+    const pts = dts + offset;
+    return pts >= edit.start && pts < edit.end ? count : 0;
+  }
+  const first = dts + offset;
+  const from = Math.max(0, Math.ceil((edit.start - first) / duration));
+  const to = Math.min(count, Math.ceil((edit.end - first) / duration));
+  return Math.max(0, to - from);
+}
+
+function readU64(buf: Buffer, pos: number): number | null {
+  if (pos + 8 > buf.length) return null;
+  const v = buf.readBigUInt64BE(pos);
+  return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+}
+
+function readI64(buf: Buffer, pos: number): number | null {
+  if (pos + 8 > buf.length) return null;
+  const v = buf.readBigInt64BE(pos);
+  return v >= BigInt(-Number.MAX_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+}
+
+/**
+ * The media range shown by a simple edit list: empty lead-in entries may come first, then exactly one normal speed
+ * entry. Anything else (multiple media entries, reverse or paused edits) returns null, which disables count based
+ * proof rather than guessing.
+ */
+function readSimpleEditRange(fd: number, trakChildren: Box[], timescale: number, movieClock: number): EditRange | null {
+  const edtsBox = trakChildren.find((b) => b.type === 'edts');
+  if (!edtsBox) return { start: 0, end: Infinity };
+  const edts = readChildren(fd, edtsBox.dataStart, edtsBox.end);
+  if (!edts) return null;
+  const elstBox = edts.find((b) => b.type === 'elst');
+  if (!elstBox) return { start: 0, end: Infinity };
+  const elst = readPayload(fd, elstBox);
+  if (!elst || elst.length < 8 || movieClock <= 0) return null;
+  const version = elst[0];
+  if (version !== 0 && version !== 1) return null;
+  const count = elst.readUInt32BE(4);
+  let pos = 8;
+  let mediaStart: number | null = null;
+  let mediaLength = 0;
+  for (let i = 0; i < count; i++) {
+    const segmentDuration = version === 1 ? readU64(elst, pos) : pos + 4 <= elst.length ? elst.readUInt32BE(pos) : null;
+    if (segmentDuration === null) return null;
+    pos += version === 1 ? 8 : 4;
+    const mediaTime = version === 1 ? readI64(elst, pos) : pos + 4 <= elst.length ? elst.readInt32BE(pos) : null;
+    if (mediaTime === null) return null;
+    pos += version === 1 ? 8 : 4;
+    if (pos + 4 > elst.length) return null;
+    const rate = elst.readUInt32BE(pos);
+    pos += 4;
+    if (mediaTime === -1) {
+      if (mediaStart !== null) return null;
+      continue;
+    }
+    if (mediaStart !== null || rate !== 0x00010000 || mediaTime < 0) return null;
+    mediaStart = mediaTime;
+    mediaLength = segmentDuration === 0 ? Infinity : ((segmentDuration + 1) / movieClock) * timescale;
+  }
+  if (mediaStart === null) return null;
+  return { start: mediaStart, end: mediaStart + mediaLength };
+}
+
 function applyStblTiming(
   stts: { count: number; duration: number }[],
   ctts: { count: number; offset: number }[] | null,
   state: TrackSampleState,
+  edit: EditRange | null,
 ): void {
   if (!ctts || ctts.length === 0) {
     for (const e of stts) {
@@ -169,8 +247,10 @@ function applyStblTiming(
         state.maxPts = lastPts;
         state.maxPtsDur = e.duration;
       }
+      state.visibleSamples = state.visibleSamples === null ? null : state.visibleSamples + countVisible(state.dts, e.duration, 0, e.count, edit);
       state.dts += e.count * e.duration;
       state.samples += e.count;
+      state.decodeLastDur = e.duration;
     }
     return;
   }
@@ -197,8 +277,10 @@ function applyStblTiming(
       state.maxPts = lastPts;
       state.maxPtsDur = dur;
     }
+    state.visibleSamples = state.visibleSamples === null ? null : state.visibleSamples + countVisible(state.dts, dur, offset, step, edit);
     state.dts += step * dur;
     state.samples += step;
+    state.decodeLastDur = dur;
     sRem -= step;
     if (ci < ctts.length) cRem -= step;
   }
@@ -210,7 +292,7 @@ interface ParsedTrack {
   state: TrackSampleState;
 }
 
-function parseVideoTrack(fd: number, trak: Box, targetTrackId?: number): ParsedTrack | null | 'skip' {
+function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefined, movieClock: number): ParsedTrack | null | 'skip' {
   const children = readChildren(fd, trak.dataStart, trak.end);
   if (!children) return null;
   const tkhdBox = children.find((b) => b.type === 'tkhd');
@@ -264,8 +346,17 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId?: number): ParsedT
     if (!ctts) return null;
   }
 
-  const state: TrackSampleState = { samples: 0, dts: 0, maxPts: -Infinity, maxPtsDur: 0, hasCto: false };
-  applyStblTiming(stts, ctts, state);
+  const edit = readSimpleEditRange(fd, children, timescale, movieClock);
+  const state: TrackSampleState = {
+    samples: 0,
+    dts: 0,
+    maxPts: -Infinity,
+    maxPtsDur: 0,
+    decodeLastDur: 0,
+    visibleSamples: edit ? 0 : null,
+    hasCto: false,
+  };
+  applyStblTiming(stts, ctts, state, edit);
   return { trackId, timescale, state };
 }
 
@@ -326,6 +417,7 @@ function applyMoof(
         }
         state.dts += sampleCount * defaultDur;
         state.samples += sampleCount;
+        state.decodeLastDur = defaultDur;
         continue;
       }
       for (let i = 0; i < sampleCount; i++) {
@@ -342,13 +434,19 @@ function applyMoof(
         }
         state.dts += dur;
         state.samples++;
+        state.decodeLastDur = dur;
       }
     }
   }
   return true;
 }
 
-export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4SampleTiming | null {
+interface ParsedMp4Track {
+  track: ParsedTrack;
+  fragmented: boolean;
+}
+
+function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | null {
   let fd: number;
   try {
     fd = openSync(file, 'r');
@@ -372,6 +470,17 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     const moovChildren = readChildren(fd, moovBox.dataStart, moovBox.end);
     if (!moovChildren) return null;
 
+    let movieClock = 0;
+    const mvhdBox = moovChildren.find((b) => b.type === 'mvhd');
+    if (mvhdBox) {
+      const mvhd = readPayload(fd, mvhdBox);
+      if (mvhd && mvhd.length >= 16) {
+        const mvhdVer = mvhd[0];
+        const clockOff = mvhdVer === 1 ? 20 : 12;
+        if (mvhd.length >= clockOff + 4) movieClock = mvhd.readUInt32BE(clockOff);
+      }
+    }
+
     const trexDefaults = new Map<number, number>();
     const mvexBox = moovChildren.find((b) => b.type === 'mvex');
     if (mvexBox) {
@@ -388,7 +497,7 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     let track: ParsedTrack | null = null;
     for (const child of moovChildren) {
       if (child.type !== 'trak') continue;
-      const parsed = parseVideoTrack(fd, child, targetTrackId);
+      const parsed = parseVideoTrack(fd, child, targetTrackId, movieClock);
       if (parsed === null) return null;
       if (parsed === 'skip') continue;
       track = parsed;
@@ -400,14 +509,42 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     for (const moof of moofBoxes) {
       if (!applyMoof(fd, moof, track.trackId, trexDefaultDur, track.state)) return null;
     }
-    if (track.state.samples <= 0 || track.state.maxPtsDur <= 0) return null;
-    return {
-      samples: track.state.samples,
-      lastDuration: track.state.maxPtsDur / track.timescale,
-    };
+    return { track, fragmented: moofBoxes.length > 0 };
   } catch {
     return null;
   } finally {
     closeSync(fd);
   }
+}
+
+export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4SampleTiming | null {
+  const parsed = readMp4Track(file, targetTrackId);
+  if (!parsed || parsed.track.state.samples <= 0 || parsed.track.state.maxPtsDur <= 0) return null;
+  return {
+    samples: parsed.track.state.samples,
+    lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
+  };
+}
+
+export interface Mp4SampleCoverage {
+  samples: number;
+  /** Samples shown after a simple edit list, or null when edits or fragments make that count unproven. */
+  visibleSamples: number | null;
+  /** Duration of the sample with the latest presentation time. */
+  lastDuration: number;
+  /** Duration of the final sample in decode order. ffmpeg 7.1 writes zero here when it does not know it. */
+  decodeLastDuration: number;
+  fragmented: boolean;
+}
+
+export function mp4VideoSampleCoverage(file: string, targetTrackId?: number): Mp4SampleCoverage | null {
+  const parsed = readMp4Track(file, targetTrackId);
+  if (!parsed || parsed.track.state.samples <= 0) return null;
+  return {
+    samples: parsed.track.state.samples,
+    visibleSamples: parsed.fragmented ? null : parsed.track.state.visibleSamples,
+    lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
+    decodeLastDuration: parsed.track.state.decodeLastDur / parsed.track.timescale,
+    fragmented: parsed.fragmented,
+  };
 }

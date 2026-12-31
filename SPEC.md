@@ -237,9 +237,16 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   over frame rate) and with ffmpeg's error messages. The end of what was read is the last frame's timestamp plus
   its own duration (ffmpeg 6.0 and newer report it; otherwise one average frame), so a variable frame rate file
   that holds its last frame for seconds is not short; when every stated frame was read there is no gap. Anything
-  more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
-  fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
-  exactly at a fragment boundary cannot be told from a complete shorter file.
+  more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. ffmpeg
+  7.1 can write a file whose last picture has a stated length of zero, and ffmpeg does not pass that picture
+  through when the frame times are kept: the picture never reaches the screen. When the sample table shows exactly one
+  shown picture more than ffmpeg read and the last picture in decode order has a zero length, the screen is
+  incomplete and the report says why. Edit lists, a first picture before the start and pictures hidden by either
+  are counted out before the comparison, so a healthy file is not named. A fragmented MP4 without a total length
+  (no `mehd` box) states only the length of the fragments present. A fragment table names the bytes of its media;
+  when they reach past the end of the file the end is missing, however cleanly decoding stops. Only a cut at the
+  exact end of a fragment's media, before the first byte of the next fragment, cannot be told from a complete
+  shorter file.
   The picture is screened as a screen shows it:
   - With `--crop`, decoding first normalises rotation and pixel shape, cuts the rectangle exactly (odd positions and
     sizes included), and scales only that part to the display size.

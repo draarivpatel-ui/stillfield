@@ -390,6 +390,33 @@ test('a fragmented MP4 cut after a moof and before its mdat header is incomplete
   }
 });
 
+test('a fragmented MP4 with external data references is not named as missing its end', () => {
+  const input = join(OUT, 'frag-dref-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '1', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_every_frame+empty_moov+default_base_moof', input);
+  const buf = readFileSync(input);
+  const boxes = scanTopBoxes(buf);
+  const moof = boxes.filter((x) => x.type === 'moof').at(-1);
+  assert.ok(moof, 'the fragmented file should have a moof box');
+
+  const cut = join(OUT, 'frag-dref-cut.mp4');
+  writeFileSync(cut, buf.subarray(0, moof.end));
+  assert.equal(mp4Structure(cut).complete, false, 'the local cut control should prove media bytes missing');
+
+  const external = Buffer.from(buf.subarray(0, moof.end));
+  const dref = external.indexOf(Buffer.from('dref', 'latin1'));
+  assert.notEqual(dref, -1, 'the fragmented file should have a data reference table');
+  const url = external.indexOf(Buffer.from('url ', 'latin1'), dref);
+  assert.notEqual(url, -1, 'the data reference table should have a url entry');
+  assert.ok(url >= 4 && external.readUInt32BE(url - 4) >= 12, 'the url entry should have room for its flags');
+  assert.equal(external[url + 7], 1, 'the writer should mark its data reference self-contained');
+  external[url + 7] = 0;
+  const externalFile = join(OUT, 'frag-dref-external.mp4');
+  writeFileSync(externalFile, external);
+  assert.equal(mp4Structure(externalFile).complete, true, 'bytes in another file cannot prove this file is cut');
+});
+
 test('truncated delayed and fragmented MP4s at 50, 90 and 99 percent still end as incomplete', () => {
   const longBase = join(OUT, 'trunc-unusual-base.mp4');
   ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-t', '6', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', longBase);

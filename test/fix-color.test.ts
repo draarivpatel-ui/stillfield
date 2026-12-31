@@ -30,11 +30,11 @@ function pattern(width: number, height: number): string {
     `drawbox=x=${Math.round(width * 0.55)}:y=${Math.round(height * 0.2)}:w=${Math.round(width * 0.32)}:h=${Math.round(height * 0.48)}:c=0xc83c50:t=fill`;
 }
 
-const H264_TEST_PRIMARIES: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020: 9 };
+const H264_TEST_PRIMARIES: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, smpte240m: 7, bt2020: 9 };
 const H264_TEST_TRANSFER: Record<string, number> = {
-  bt709: 1, bt470bg: 5, smpte170m: 6, 'iec61966-2-1': 13, smpte2084: 16, 'arib-std-b67': 18,
+  bt709: 1, bt470bg: 5, smpte170m: 6, smpte240m: 7, 'iec61966-2-1': 13, smpte2084: 16, 'arib-std-b67': 18,
 };
-const H264_TEST_MATRIX: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020nc: 9 };
+const H264_TEST_MATRIX: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, smpte240m: 7, bt2020nc: 9 };
 
 function h264TestColorArgs(color: {
   matrix: string;
@@ -136,6 +136,11 @@ const cases = [
     color: { matrix: 'bt709', range: 'pc' as const }, expect: { matrix: 'bt709', primaries: 'bt709', transfer: 'bt709', range: 'pc' },
   },
   {
+    name: 'SMPTE 240M matrix is not kept', width: 640, height: 360, input: 'fix-color-smpte240m.mp4',
+    color: { matrix: 'smpte240m' },
+    expect: { matrix: 'smpte170m', primaries: 'smpte240m', transfer: 'smpte240m', range: 'tv', note: /source matrix smpte240m is not kept/ },
+  },
+  {
     name: '10 bit BT.709', width: 640, height: 360, input: 'fix-color-10bit.mkv',
     color: { matrix: 'bt709', pixFmt: 'yuv420p10le', codec: 'ffv1', codecArgs: [] },
     expect: { matrix: 'bt709', primaries: 'bt709', transfer: 'bt709', range: 'tv' },
@@ -172,6 +177,14 @@ for (const item of cases) {
     }
   });
 }
+
+test('the H.264 matrix table holds only labels the output choice can reach', () => {
+  const source = readFileSync(new URL('../src/node/ffmpeg.ts', import.meta.url), 'utf8');
+  const table = /const H264_MATRIX: Record<string, number> = \{([^}]+)\};/.exec(source);
+  assert.ok(table, 'H264_MATRIX table not found');
+  const keys = [...table[1].matchAll(/'?([A-Za-z0-9-]+)'?:\s*\d+/g)].map((m) => m[1]).sort();
+  assert.deepEqual(keys, ['bt2020nc', 'bt470bg', 'bt709', 'smpte170m']);
+});
 
 test('RGB input keeps full range and gets the size based YUV label', () => {
   const input = join(OUT, 'fix-color-rgb.mkv');

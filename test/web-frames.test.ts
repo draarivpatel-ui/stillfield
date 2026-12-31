@@ -500,7 +500,29 @@ test('without the name of each frame the page goes by the frame rate, as before'
 
 import { spawnSync } from 'node:child_process';
 import { openAsBlob } from 'node:fs';
-import { detectFrameRate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate } from '../web/src/framerate.ts';
+
+test('bytes after the last picture of a fragmented MP4 are not called cut short', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-frag-tail-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'tail-base.mp4'), 30, 'N*40', 1000,
+    [...plain(1000), '-movflags', 'frag_every_frame+empty_moov+default_base_moof']);
+  const data = readFileSync(file);
+  const wrongFree = Buffer.alloc(8);
+  wrongFree.writeUInt32BE(100, 0);
+  wrongFree.write('free', 4, 4, 'latin1');
+  const tails: [string, Buffer][] = [
+    ['id3', Buffer.concat([Buffer.from('TAG', 'latin1'), Buffer.alloc(125)])],
+    ['free', wrongFree],
+  ];
+  for (const [name, tail] of tails) {
+    const tailed = join(root, `tail-${name}.mp4`);
+    writeFileSync(tailed, Buffer.concat([data, tail]));
+    assert.equal(await cutShort(await openAsBlob(tailed)), null, `${name}: the container should make no cut claim`);
+    const r = await read(tailed);
+    assert.doesNotMatch(r.reasons, /cut short/, `${name}: the page should say nothing about a cut`);
+  }
+});
 
 test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list does not cut frames after the first fragment', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frag-test-'));

@@ -319,7 +319,7 @@ export function mp4Rate(moov: Uint8Array, collect = false, preferredTrack?: numb
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), videoTracks: choice.count, trackCertain: choice.certain };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
   }
   return null;
 }
@@ -646,8 +646,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       container: 'mp4',
       ...(index && { samples: index }),
       ...(stbl ? mp4Color(moov, stbl) : {}),
-      videoTracks: choice.count,
-      trackCertain: choice.certain,
+      ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
     };
   }
   return null;

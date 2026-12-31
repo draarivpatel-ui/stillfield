@@ -439,12 +439,14 @@ test('a cut in sound after the last picture is incomplete in fragmented and ordi
     return Math.max(0, ...packets.map((x) => Number(x.pos) + Number(x.size)));
   };
   const make = (file: string, movflags: string) => {
-    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30',
-      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4.4',
-      '-frames:v', '90', '-map', '0:v', '-map', '1:a',
+    const video = join(OUT, 'sound-tail-video-only.mp4');
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90',
       '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
-      '-video_track_timescale', '30000', '-max_interleave_delta', '100000', '-c:a', 'aac', '-b:a', '96k',
-      '-movflags', movflags, ...(movflags.includes('frag') ? ['-frag_duration', '1000000'] : []), file);
+      '-video_track_timescale', '30000', video);
+    ff('-i', video, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4.4',
+      '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k',
+      '-max_interleave_delta', '100000', '-movflags', movflags,
+      ...(movflags.includes('frag') ? ['-frag_duration', '1000000'] : []), file);
     assert.equal(JSON.parse(runCli([file, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
   };
   const cutAfterPicture = (source: string, out: string) => {

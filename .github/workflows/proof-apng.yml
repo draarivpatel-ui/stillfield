@@ -8,7 +8,7 @@ concurrency:
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,4 +18,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck && npm run typecheck:web
+      - name: Install proof tools and browsers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-pip
+          python3 -m pip install --user pillow
+          npx playwright-core install --with-deps chromium firefox webkit
+      - name: Make independent writer files
+        run: |
+          mkdir -p proof-files
+          python3 proof/make-pillow.py
+          ffmpeg -v error -y -f lavfi -i 'color=c=black:s=64x64:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128' -t 1 -plays 1 -f apng proof-files/ffmpeg.png
+      - name: Typecheck and run APNG tests
+        run: |
+          npm run typecheck
+          npm run typecheck:web
+          node --test test/apng.test.ts test/apng-playback.test.ts
+      - name: Measure browsers and compare pixels
+        run: node proof/apng-browser-proof.mjs | tee proof-browser.json

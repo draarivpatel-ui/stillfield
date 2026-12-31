@@ -6,7 +6,7 @@ import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
-import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
+import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, fixedOutputColor, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
@@ -235,11 +235,17 @@ export async function fix(
   if (existsSync(tmp)) throw new Error(`temporary file ${tmp} already exists`);
   try {
     for (let i = 0; i < maxTries; i++) {
+      let colorNote: string | undefined;
       if (isGif) await fixGif(input, tmp, before, tau, fixOpts);
-      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, fixOpts.background);
+      else {
+        const written = await fixVideo(input, tmp, before, tau, variableTiming, fixOpts.background);
+        timingWarning = written.timingWarning;
+        colorNote = written.colorNote;
+      }
       // screen the written file, at the same display size and rules as the input
       after = await screen(tmp, { ...fixOpts, display: before.settings.display });
       after.media.source = out;
+      if (colorNote) after.media.notes.push(colorNote);
       tries.push({ tau, wcag231: after.wcag231, verdict: after.verdict });
       // a written file that could not be screened in full is not retried: a stronger filter would not help
       if (after.wcag231 === 'pass' || !after.complete) break;
@@ -268,8 +274,9 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
-async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean, background?: [number, number, number]): Promise<string | undefined> {
+async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean, background?: [number, number, number]): Promise<{ timingWarning?: string; colorNote: string }> {
   const info = probe(input);
+  const color = fixedOutputColor(info);
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
   const w = Math.max(2, Math.round((info.width * k) / 2) * 2);
@@ -292,6 +299,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
       audioFrom: info.hasAudio ? input : undefined,
       audioCodec: info.audioCodec,
       audioCodecs: info.audioCodecs,
+      color,
     });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   let finalDuration: number;
@@ -309,14 +317,16 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
   if (status.frames !== before.media.frames) {
     throw new Error(`Read ${status.frames} frames while filtering ${input}, expected ${before.media.frames} from the initial screen`);
   }
+  let timingWarning: string | undefined;
   if (variableTiming) {
     const writtenDuration = probe(out).videoDuration;
     const expectedDuration = status.lastT + finalDuration;
     // The Matroska muxer rounds to milliseconds. Older ffmpeg encoders can drop much more.
     if (writtenDuration !== null && writtenDuration + 0.001 < expectedDuration) {
-      return `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
+      timingWarning = `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
     }
   }
+  return { ...(timingWarning && { timingWarning }), colorNote: color.note };
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {

@@ -353,6 +353,15 @@ between the effectiveness of protection, and image blur". Stillfield's `--fix` i
 - elsewhere the output is the input.
 The output is encoded, decoded again from the file and screened again. If it still fails, tau doubles (up to 3
 tries). The report shows before and after. It never says the output is safe; it says what the screen found.
+
+The video output is labelled so a player reads its colours the way they were written. For SDR video whose primaries
+are not wide gamut, the matrix, primaries, transfer and range of the source are kept, and the RGB to YUV conversion
+uses the same matrix and range. Missing labels are filled in as in section 6: BT.709 for HD and BT.601 below,
+limited range unless the source says full. RGB video has no YUV matrix; the matrix is chosen by size in the same way,
+and full range is kept. HDR and wide gamut video is still the sRGB picture described in section 6, so the output is
+labelled BT.709 with sRGB transfer and the report says it does not keep HDR transfer or wider primaries. The report
+of the written file names the labels written.
+
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
 not be read in full or is a single frame GIF, writes to a temporary file of its own next to the output and moves it

@@ -63,15 +63,17 @@ test('a truncated Matroska file (no frame count, length in a tag) is caught too'
   assert.equal(JSON.parse(r.stdout).complete, false);
 });
 
-test('an animated PNG is refused, never passed', () => {
+test('an animated PNG written by ffmpeg is screened, never passed by mistake', () => {
   const apng = join(OUT, 'strobe.png');
   // 10 Hz black and white for 1 s, looping
-  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '1', '-plays', '0', '-f', 'apng', apng);
+  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128', '-t', '1', '-plays', '0', '-f', 'apng', apng);
   assert.ok(isApng(readFileSync(apng)));
   const r = runCli([apng, '--json']);
-  assert.equal(r.code, 2);
-  assert.match(r.stderr, /animated PNG/);
-  // and inside a PNG folder
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.wcag231, 'fail');
+  assert.equal(rep.media.kind, 'apng');
+  // inside a PNG folder it is still refused, because one frame of a folder cannot be an animation of its own
   const dir = join(OUT, 'apng-folder');
   mkdirSync(dir, { recursive: true });
   copyFileSync(apng, join(dir, 'frame0.png'));
@@ -311,10 +313,10 @@ test('good files are not flagged: a path containing "corrupt", a stream copy cut
   assert.equal(c.complete, true, codes(c));
 });
 
-test('an .apng file is refused like an animated .png', () => {
+test('an .apng file is screened like an animated .png', () => {
   const apng = join(OUT, 'strobe2.apng');
-  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '0.5', '-plays', '0', '-f', 'apng', apng);
+  ff('-f', 'lavfi', '-i', 'color=c=black:s=400x300:r=20,geq=lum=if(mod(N\,2)\,235\,16):cb=128:cr=128', '-t', '0.5', '-plays', '0', '-f', 'apng', apng);
   const r = runCli([apng, '-q']);
-  assert.equal(r.code, 2);
-  assert.match(r.stderr, /animated PNG/);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL/);
 });

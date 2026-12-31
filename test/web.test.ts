@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import omggif from 'omggif';
 import type { Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
+import { makeApngRgba, solid } from './apng-media.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -109,6 +110,39 @@ test('a failing MP4 dropped on the page fails, and nothing is played', async () 
 test('a passing MP4 passes and a looping failing GIF fails', async () => {
   assert.equal((await dropFile(await writeClip('pass-full-2hz', '.mp4'))).verdict, 'Pass');
   assert.equal((await dropFile(await writeClip('fail-red-4hz', '.gif'))).verdict, 'Fail');
+});
+
+
+test('a looping failing APNG dropped on the page fails without being played', async () => {
+  const file = join(OUT, 'web-failing.png');
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }));
+  await writeFile(file, makeApngRgba(200, 200, frames));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Fail', r.reasons);
+  assert.equal(r.played, false);
+  assert.match(r.mediaLine, /looping/i);
+});
+
+test('a transparent APNG that flashes only on a dark background fails in the page', async () => {
+  const file = join(OUT, 'web-transparent-dark-fail.png');
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [0, 0, 0, 0] : [255, 255, 255, 255]),
+    delayNum: 100,
+  }));
+  await writeFile(file, makeApngRgba(200, 200, frames));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Fail', r.reasons);
+  assert.match(r.reasons, /dark background \(#000000\)/i);
+  assert.doesNotMatch(r.reasons, /--background/);
 });
 
 test('the page passes its own screen while showing a failing result', async () => {

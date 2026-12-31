@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -12,7 +12,7 @@ import { ToolMissingError } from './node/ffmpeg.ts';
 import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { parseCrop } from './node/crop.ts';
-import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
+import { isApng, isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
 Screens video, GIFs, animated PNGs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
@@ -231,9 +231,18 @@ async function main(argv: string[]): Promise<number> {
       let report: Report;
       if (!screened) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
+        let animatedPng = false;
+        if (/\.a?png$/i.test(input) && existsSync(input)) {
+          try {
+            animatedPng = isApng(readFileSync(input));
+          } catch {
+            animatedPng = false;
+          }
+        }
         if (
           /^file:\/\//i.test(input) ||
-          /\.(?:html?|a?png|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          /\.(?:html?|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          (/\.a?png$/i.test(input) && !animatedPng) ||
           statSync(input).isDirectory()
         ) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');

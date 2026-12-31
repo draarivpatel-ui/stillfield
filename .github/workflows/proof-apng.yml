@@ -1,0 +1,21 @@
+name: proof-apng
+on:
+  push:
+    branches: [proof/still-apng-1]
+concurrency:
+  group: proof-apng-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: proof/still-apng-1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm run typecheck:web

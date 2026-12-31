@@ -1,7 +1,7 @@
 // APNG decoding: frame control, disposal, blending, PNG colour formats, damage and looping.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeApng, loopApngFrames, FlashAnalyzer } from '../src/core/index.ts';
 import { OUT, runCli } from './helpers.ts';
@@ -289,6 +289,16 @@ test('a transparent APNG passing over white is screened again over black', async
   assert.equal(rep.wcag231, 'fail');
   assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
   assert.ok(rep.media.notes.some((n: string) => n.includes('#000000')));
+});
+
+test('--fix refuses an APNG plainly and writes nothing', () => {
+  const file = join(OUT, 'fix-refused.png');
+  writeFileSync(file, makeApngRgba(4, 4, [{ width: 4, height: 4, data: solid(4, 4, red) }]));
+  const out = join(OUT, 'fix-refused.reduced.png');
+  const r = runCli([file, '--fix', '--fix-out', out]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /cannot write a reduced flash APNG/);
+  assert.equal(existsSync(out), false);
 });
 
 test('a static PNG still uses the PNG sequence path', async () => {

@@ -33,6 +33,15 @@ jobs:
           ffmpeg -v error -y -f lavfi -i 'color=c=black:s=64x64:r=20,noise=alls=80:allf=t+u' -t 1 -plays 1 -f apng proof-files/ffmpeg-noise.png
       - name: Make and verify external interlaced fixtures
         run: node proof/make-external-fixtures.mjs
+      - name: Upload external fixture proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apng-external-${{ github.run_id }}
+          path: |
+            proof-files/external-fixtures-proof.json
+            test/apng-external-media.ts
+          if-no-files-found: warn
       - name: Typecheck and run APNG tests
         run: |
           npm run typecheck
@@ -56,7 +65,6 @@ jobs:
           if-no-files-found: warn
 
   regression:
-    needs: proof
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20

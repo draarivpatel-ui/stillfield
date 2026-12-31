@@ -192,6 +192,7 @@ async function browserPixels(kind, bytes, frames) {
     const src = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
     await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=8 height=8></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
+    await page.waitForTimeout(150);
     const start = Date.now();
     const out = [];
     for (let i = 0; i < frames; i++) {

@@ -275,7 +275,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const W = v.videoWidth;
     const H = v.videoHeight;
-    if (!W || !H) throw new Error('The file has no video picture.');
+    if (!W || !H) throw new Error('This browser shows no picture for this file. Either it cannot decode the video, or the file holds only sound. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.');
     // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
     // only a new callback inside the frame sought after this seek is proof that the frame came up.
     const frameCallbackVideo = v as HTMLVideoElement & {

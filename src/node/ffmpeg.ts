@@ -377,10 +377,12 @@ export function fixedOutputColor(info: Probe, opts: { out?: string; x264?: boole
   const sourceFullRange = info.range === 'pc' || /^yuvj/.test(info.pixFmt);
   let range: 'tv' | 'pc' = sourceFullRange ? 'pc' : 'tv';
   const x264 = opts.x264 ?? hasX264Encoder();
-  // A MOV holds no range in its nclc colour atom, and unlike H.264 the MPEG-4 Part 2 bitstream carries none.
-  // Writing full range there makes every reader guess limited range and stretches the contrast. Write limited
-  // range instead: the labels are truthful and the displayed levels stay the same.
-  const fullRangeLimitedForMov = sourceFullRange && !x264 && !!opts.out?.toLowerCase().endsWith('.mov');
+  // MOV and M4V hold no range in their nclc colour atom, and unlike H.264 the MPEG-4 Part 2 bitstream carries
+  // none. Writing full range there makes every reader guess limited range and stretches the contrast. Write
+  // limited range instead: the labels are truthful and the displayed levels stay the same.
+  const movFamily = /\.(?:mov|m4v)$/i.test(opts.out ?? '');
+  const movKind = opts.out?.toLowerCase().endsWith('.m4v') ? 'M4V' : 'MOV';
+  const fullRangeLimitedForMov = sourceFullRange && !x264 && movFamily;
   if (fullRangeLimitedForMov) range = 'tv';
   const hd = Math.min(info.width, info.height) >= 720;
   const sourceMatrix = namedColor(info.matrix);
@@ -414,7 +416,7 @@ export function fixedOutputColor(info: Probe, opts: { out?: string; x264?: boole
     explanation = fullRangeLimitedForMov ? `The other labels match the source.` : `The labels match the source.`;
   }
   if (fullRangeLimitedForMov) {
-    explanation += " The source is full range, but this encoder and MOV container cannot label full range in a way players can read, so the copy's pixel values are limited range to keep the displayed levels even though the container carries no range label.";
+    explanation += ` The source is full range, but this encoder and ${movKind} container cannot label full range in a way players can read, so the copy's pixel values are limited range to keep the displayed levels even though the container carries no range label.`;
   }
   if (omitted.length) {
     explanation += ` The ${omitted.join(' and ')} ${omitted.length === 1 ? 'was' : 'were'} left out because this ffmpeg has no encoder option word for ${omitted.length === 1 ? 'it' : 'them'}.`;

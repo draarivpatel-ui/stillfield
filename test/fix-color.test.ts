@@ -237,7 +237,7 @@ function naturalFirst(file: string, out: string): Buffer {
   return readFileSync(out);
 }
 
-test('a full range MOV written by the fallback encoder keeps its levels and says limited range', { skip: noShell }, () => {
+test('a full range MOV or M4V written by the fallback encoder keeps its levels and says limited range', { skip: noShell }, () => {
   const input = join(OUT, 'fix-color-full-mov-input.mkv');
   ff(['-f', 'lavfi', '-i', 'color=0x181818:s=64x64:r=30:d=1',
     '-vf', 'scale=out_color_matrix=bt709:out_range=pc,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=pc,format=yuv420p',
@@ -247,17 +247,19 @@ test('a full range MOV written by the fallback encoder keeps its levels and says
   const wrapper = join(OUT, 'ffmpeg-no-x264.sh');
   writeFileSync(wrapper, `#!/bin/sh\nif [ "$2" = "-encoders" ]; then "${real}" "$@" | grep -v libx264; else exec "${real}" "$@"; fi\n`);
   chmodSync(wrapper, 0o755);
-  const out = join(OUT, 'fix-color-full-fallback.mov');
-  const run = runCli([input, '--fix', '--fix-out', out, '--json'], { FFMPEG_PATH: wrapper }, 90_000);
-  assert.equal(run.code, 0, run.stderr);
-  const report = JSON.parse(run.stdout);
-  const stream = probed(out);
-  assert.equal(stream.codec_name, 'mpeg4');
-  assert.equal(stream.color_range, undefined, JSON.stringify(stream));
-  const source = naturalFirst(input, join(OUT, 'fix-color-full-source.rgb'));
-  const reduced = naturalFirst(out, join(OUT, 'fix-color-full-reduced.rgb'));
-  assert.ok(Math.abs(reduced[0] - source[0]) < 5, `red channel ${source[0]} became ${reduced[0]}`);
-  const notes = report.after.media.notes.join(' | ');
-  assert.ok(report.after.media.notes.some((n: string) => /Colour written as .*no range label/.test(n)), notes);
-  assert.ok(report.after.media.notes.some((n: string) => /pixel values are limited range/.test(n)), notes);
+  for (const ext of ['mov', 'm4v']) {
+    const out = join(OUT, `fix-color-full-fallback.${ext}`);
+    const run = runCli([input, '--fix', '--fix-out', out, '--json'], { FFMPEG_PATH: wrapper }, 90_000);
+    assert.equal(run.code, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    const stream = probed(out);
+    assert.equal(stream.codec_name, 'mpeg4');
+    assert.equal(stream.color_range, undefined, JSON.stringify(stream));
+    const source = naturalFirst(input, join(OUT, `fix-color-full-source-${ext}.rgb`));
+    const reduced = naturalFirst(out, join(OUT, `fix-color-full-reduced-${ext}.rgb`));
+    assert.ok(Math.abs(reduced[0] - source[0]) < 5, `${ext}: red channel ${source[0]} became ${reduced[0]}`);
+    const notes = report.after.media.notes.join(' | ');
+    assert.ok(report.after.media.notes.some((n: string) => /Colour written as .*no range label/.test(n)), notes);
+    assert.ok(report.after.media.notes.some((n: string) => /pixel values are limited range/.test(n)), notes);
+  }
 });

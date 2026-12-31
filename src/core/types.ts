@@ -117,19 +117,11 @@ export interface ChannelSummary {
   failSeconds: number;
 }
 
-/** Measurement-only answer for a general flash failure: does the mean luminance of a large part of the field flash too? */
-export interface FieldMeanMeasurement {
-  /** `field`: a whole search window reached the flash rate; `quarter`: only a quarter of one did; `none`: neither did. */
-  outcome: 'field' | 'quarter' | 'none';
-  /** Highest flashes per second reached by the mean luminance at the outcome scale, or the higher of the two when `outcome` is `none`. */
-  maxFlashesPerSecond: number;
-  /** True when the true rate may be higher (the transition history was full). */
-  rateIsMinimum: boolean;
-  /** Time of that peak, seconds, or null when no mean luminance transition was measured. */
-  peakTime: number | null;
-  /** Search window or quarter window where the peak happened, CSS px, or null when there was no transition. */
-  region: Rect | null;
-}
+/**
+ * Measurement-only answer for a general flash failure: `field` when the mean luminance of a whole search window
+ * reached the flash rate, `quarter` when only that of a quarter of one did, `none` when neither did.
+ */
+export type FieldMeanMeasurement = 'field' | 'quarter' | 'none';
 
 export interface Timeline {
   t: number[];

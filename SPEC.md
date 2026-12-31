@@ -407,9 +407,9 @@ once).
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
 level, message, start, end, peak), `failSeconds` (time over either threshold, counting overlaps once),
 `general` and `red` summaries (max flashes per second, max area over the limit
-in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (whether a whole search
-window mean, only a quarter window mean, or neither reached the same flash rate, with the peak rate, time and
-rectangle; section 5 step 7), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
+in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (`field`, `quarter` or
+`none`: whether a whole search window mean, only a quarter window mean, or neither reached the same flash rate;
+section 5 step 7), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { CLIPS, generateClip, FlashAnalyzer, ReducedFlashFilter } from '../src/core/index.ts';
 import type { AnalyzerOptions, ClipSpec, Report } from '../src/core/index.ts';
 
-function run(spec: ClipSpec, extra: Partial<AnalyzerOptions> = {}): Report {
+function run(spec: ClipSpec, extra: Partial<AnalyzerOptions> = {}, measureFieldMean = true): Report {
   const a = new FlashAnalyzer({
     width: spec.width,
     height: spec.height,
@@ -13,7 +13,7 @@ function run(spec: ClipSpec, extra: Partial<AnalyzerOptions> = {}): Report {
     displayHeight: spec.displayHeight,
     fps: spec.fps,
     ...extra,
-  });
+  }, measureFieldMean);
   for (const fr of generateClip(spec)) a.push(fr.data, fr.t);
   return a.finish();
 }
@@ -45,6 +45,57 @@ function runFrames(frames: { data: Uint8Array; t: number }[], o: Partial<Analyze
   for (const f of frames) a.push(f.data, f.t);
   return a.finish();
 }
+
+test('field mean measurement: field, quarter and detail only outcomes', () => {
+  const full = run(clip('fail-full-4hz'));
+  assert.equal(full.fieldMean, 'field');
+  const fullReason = full.reasons.find((x) => x.code === 'general-flash');
+  assert.match(fullReason!.message, /mean luminance of at least one 341 x 256 CSS px field/);
+  assert.match(fullReason!.message, /The result does not change\./);
+
+  // 172 x 128 CSS px is a quarter of a field and just over the area limit. Black to grey 90 is a luminance
+  // change just over 0.1, so the whole field mean moves by only about 0.026 while the quarter mean crosses 0.1.
+  const quarterClip: ClipSpec = {
+    ...clip('fail-full-4hz'),
+    name: 'quarter-field-threshold',
+    regions: [{ x: 100, y: 100, w: 172, h: 128, kind: 'square', a: [0, 0, 0], b: [90, 90, 90], rate: 4 }],
+  };
+  const quarter = run(quarterClip);
+  assert.equal(quarter.wcag231, 'fail');
+  assert.equal(quarter.fieldMean, 'quarter');
+  const quarterReason = quarter.reasons.find((x) => x.code === 'general-flash');
+  assert.match(quarterReason!.message, /mean luminance of a quarter of at least one/);
+  assert.match(quarterReason!.message, /No measured whole/);
+
+  const pan = run(clip('char-pan-stripes'));
+  assert.equal(pan.wcag231, 'fail');
+  assert.equal(pan.fieldMean, 'none');
+  const panReason = pan.reasons.find((x) => x.code === 'general-flash');
+  assert.match(panReason!.message, /measured point by point/);
+});
+
+test('field mean measurement is not added to passes or red only failures', () => {
+  assert.equal(run(clip('pass-full-2hz')).fieldMean, undefined);
+  const red = run(clip('fail-red-4hz'));
+  assert.equal(red.wcag231, 'fail');
+  assert.equal(red.fieldMean, undefined);
+  assert.ok(!red.reasons.some((x) => x.message.includes('The result does not change.')));
+});
+
+test('field mean measurement changes no other part of the report', () => {
+  const stripFact = (r: Report): Report => ({
+    ...r,
+    fieldMean: undefined,
+    reasons: r.reasons.map((x) => ({ ...x, message: x.message.split(' Measured as a whole')[0] })),
+  });
+  for (const name of ['fail-full-4hz', 'borderline-area-over', 'fail-counterphase', 'char-pan-stripes', 'fail-red-4hz', 'pass-full-2hz']) {
+    const spec = clip(name);
+    const measured = run(spec);
+    const unmeasured = run(spec, {}, false);
+    assert.equal(unmeasured.fieldMean, undefined);
+    assert.deepEqual(stripFact(measured), stripFact(unmeasured), name);
+  }
+});
 
 test('6 transitions in one second is at the limit, 7 fails', () => {
   // 10 fps: toggles on frames 1..6 then hold: transitions at 0.1 .. 0.6 s

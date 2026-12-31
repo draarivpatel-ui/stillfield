@@ -257,9 +257,6 @@ class MeanScale {
   private readonly head: Uint8Array;
   private readonly count: Uint8Array;
   peakCount = 0;
-  peakTime = 0;
-  peakX = 0;
-  peakY = 0;
 
   constructor(bW: number, bH: number, wb: number, hb: number, blockCells: Int32Array) {
     this.bW = bW;
@@ -390,12 +387,7 @@ class MeanScale {
         }
       }
       P[i] = v;
-      if (c > this.peakCount) {
-        this.peakCount = c;
-        this.peakTime = time;
-        this.peakX = i % this.xW;
-        this.peakY = (i / this.xW) | 0;
-      }
+      if (c > this.peakCount) this.peakCount = c;
     }
   }
 }
@@ -1138,41 +1130,14 @@ export class FlashAnalyzer {
     }
   }
 
-  /** Rectangle of one mean measurement window in CSS px. */
-  private meanRect(scale: MeanScale, bx: number, by: number): Rect {
-    const bw = this.cellCssW * BLOCK_CELLS;
-    const bh = this.cellCssH * BLOCK_CELLS;
-    const x = bx * bw;
-    const y = by * bh;
-    return {
-      x: Math.round(x),
-      y: Math.round(y),
-      width: Math.round(Math.min(this.opts.displayWidth - x, scale.wb * bw)),
-      height: Math.round(Math.min(this.opts.displayHeight - y, scale.hb * bh)),
-    };
-  }
-
   /** The measurement-only answer added to a general flash failure. */
   private fieldMeanSummary(): FieldMeanMeasurement | undefined {
     const field = this.meanField;
     const quarter = this.meanQuarter;
     if (!this.frame || !field || !quarter) return undefined;
-    const fieldCount = field.peakCount;
-    const quarterCount = quarter.peakCount;
-    const outcome: FieldMeanMeasurement['outcome'] =
-      fieldCount >= FAIL_TRANSITIONS ? 'field' : quarterCount >= FAIL_TRANSITIONS ? 'quarter' : 'none';
-    const scale =
-      outcome === 'field' ? field
-        : outcome === 'quarter' ? quarter
-          : quarterCount > fieldCount ? quarter : field;
-    const count = scale.peakCount;
-    return {
-      outcome,
-      maxFlashesPerSecond: count / 2,
-      rateIsMinimum: count >= RING,
-      peakTime: count ? round(scale.peakTime, 3) : null,
-      region: count ? this.meanRect(scale, scale.peakX, scale.peakY) : null,
-    };
+    if (field.peakCount >= FAIL_TRANSITIONS) return 'field';
+    if (quarter.peakCount >= FAIL_TRANSITIONS) return 'quarter';
+    return 'none';
   }
 
   /** End time in seconds includes the last frame hold. Estimate it when the decoder has no duration. */
@@ -1192,14 +1157,12 @@ export class FlashAnalyzer {
     const hasGeneralFlashFailure = this.general.segments.some((s) => s.level === 'fail' && s.code === 'general-flash');
     const fieldMean = hasGeneralFlashFailure ? this.fieldMeanSummary() : undefined;
     const fieldMeanSentence = (m: FieldMeanMeasurement): string => {
-      const n = m.maxFlashesPerSecond;
-      const rate = `${Number.isInteger(n) ? String(n) : n.toFixed(1)}${m.rateIsMinimum ? ' or more' : ''}`;
       const label = this.windowLabel();
-      if (m.outcome === 'field') {
-        return ` Measured as a whole in the frames screened, the mean luminance of at least one ${label} gets lighter and darker over the same thresholds, up to ${rate} a second. The result does not change.`;
+      if (m === 'field') {
+        return ` Measured as a whole in the frames screened, the mean luminance of at least one ${label} gets lighter and darker over the same thresholds. The result does not change.`;
       }
-      if (m.outcome === 'quarter') {
-        return ` Measured as a whole in the frames screened, the mean luminance of a quarter of at least one ${label} gets lighter and darker over the same thresholds, up to ${rate} a second; no measured whole ${label} mean does. The result does not change.`;
+      if (m === 'quarter') {
+        return ` Measured as a whole in the frames screened, the mean luminance of a quarter of at least one ${label} gets lighter and darker over the same thresholds. No measured whole ${label} mean does. The result does not change.`;
       }
       return ` Measured as a whole in the frames screened, neither the mean luminance of a measured ${label} nor of a quarter of one gets lighter and darker over the same thresholds. The failure above is measured point by point inside the search window. The result does not change.`;
     };

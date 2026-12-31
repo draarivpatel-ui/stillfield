@@ -232,6 +232,7 @@ interface AlphaAnimation {
   /** False when it plays exactly once. */
   looping: boolean;
   delayClamped: boolean;
+  delayNote: string;
   truncated: boolean;
   truncatedMessage: (frameCount: number) => string;
   damagedMessage: (damagedFrames: number, frameCount: number) => string;
@@ -264,7 +265,7 @@ function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptio
     notes.push(`${animation.label} plays once (${total.toFixed(2)} s).`);
   }
   if (animation.delayClamped) {
-    notes.push('Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them. Other players may show them faster.');
+    notes.push(animation.delayNote);
   }
   if (crop) notes.push(cropNote(crop));
   const reasons: Reason[] = [];
@@ -342,6 +343,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     plays,
     looping: playback.loopCount !== null,
     delayClamped: playback.delayClamped,
+    delayNote: 'Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.',
     truncated: playback.truncated,
     truncatedMessage: (frameCount) => `The GIF does not end with its trailer, so it was probably cut short; ${frameCount} frames were read and later frames may be missing.`,
     damagedMessage: damagedGifCountMessage,
@@ -362,6 +364,7 @@ async function openApng(file: string, bytes: Uint8Array, display: DisplaySpec, o
     plays: playback.numPlays,
     looping: playback.numPlays !== 1,
     delayClamped: playback.delayClamped,
+    delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them. Other players may show them faster.',
     truncated: playback.truncated,
     truncatedMessage: (frameCount) => `The APNG does not end with IEND or does not hold its declared frames, so it was probably cut short or damaged; ${frameCount} frames were read and later frames may be missing.`,
     damagedMessage: damagedApngCountMessage,

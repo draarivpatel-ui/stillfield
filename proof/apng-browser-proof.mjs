@@ -1,5 +1,6 @@
 // Proof-only browser measurement and pixel comparison for APNG. Not part of the package test suite.
 import { chromium, firefox, webkit } from 'playwright-core';
+import { PNG } from 'pngjs';
 import { decodeApng } from '../src/core/apng.ts';
 import { makeApngRgba, solid } from '../test/apng-media.ts';
 import zlib from 'node:zlib';
@@ -104,26 +105,16 @@ async function measureTiming(kind, delayMs, plays, seconds) {
   const page = await kind.newPage({ viewport: { width: 32, height: 32 } });
   try {
     const src = 'data:image/png;base64,' + clockApng(delayMs, plays).toString('base64');
-    await page.setContent(`<body style="margin:0"><img id=im src="${src}" width=16 height=16><canvas id=c width=16 height=16></canvas></body>`);
+    await page.setContent(`<body style="margin:0"><img id=im src="${src}" width=16 height=16></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
-    const raw = await page.evaluate(async (seconds) => {
-      const img = document.getElementById('im');
-      const canvas = document.getElementById('c');
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      const out = [];
-      const start = performance.now();
-      await new Promise((resolve) => {
-        const sample = (t) => {
-          ctx.clearRect(0, 0, 16, 16);
-          ctx.drawImage(img, 0, 0, 16, 16);
-          out.push([t - start, ctx.getImageData(8, 8, 1, 1).data[0]]);
-          if (t - start < seconds * 1000) requestAnimationFrame(sample); else resolve();
-        };
-        requestAnimationFrame(sample);
-      });
-      return out;
-    }, seconds);
-    return analyse(raw);
+    await page.waitForTimeout(200);
+    const samples = [];
+    const start = Date.now();
+    while (Date.now() - start < seconds * 1000) {
+      const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 16, height: 16 } }));
+      samples.push([Date.now() - start, png.data[(8 * 16 + 8) * 4]]);
+    }
+    return analyse(samples);
   } finally {
     await page.close();
   }
@@ -161,25 +152,17 @@ async function browserPixels(kind, bytes, frames) {
   const page = await kind.newPage({ viewport: { width: 32, height: 32 } });
   try {
     const src = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
-    await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=8 height=8><canvas id=c width=8 height=8></canvas></body>`);
+    await page.setContent(`<body style="margin:0;background:white"><img id=im src="${src}" width=8 height=8></body>`);
     await page.waitForFunction(() => document.getElementById('im').complete);
-    return await page.evaluate(async (frames) => {
-      const img = document.getElementById('im');
-      const canvas = document.getElementById('c');
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (img.decode) await img.decode().catch(() => undefined);
-      const start = performance.now();
-      const out = [];
-      for (let i = 0; i < frames; i++) {
-        const target = i * 1000 + 500;
-        while (performance.now() - start < target) await new Promise((r) => setTimeout(r, 20));
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, 8, 8);
-        ctx.drawImage(img, 0, 0, 8, 8);
-        out.push([...ctx.getImageData(0, 0, 8, 8).data]);
-      }
-      return out;
-    }, frames);
+    const start = Date.now();
+    const out = [];
+    for (let i = 0; i < frames; i++) {
+      const target = i * 1000 + 500;
+      while (Date.now() - start < target) await page.waitForTimeout(20);
+      const png = PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } }));
+      out.push([...png.data]);
+    }
+    return out;
   } finally {
     await page.close();
   }

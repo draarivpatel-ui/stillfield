@@ -314,7 +314,6 @@ for (const tc of unusualStartCases) {
 
 test('an MP4 whose final picture has zero length is incomplete when ffmpeg passes times through', () => {
   const raw = join(OUT, 'last-zero-flash.gray');
-  const base = join(OUT, 'last-zero-flash-base.mp4');
   const input = join(OUT, 'last-zero-flash.mp4');
   const width = 64;
   const height = 64;
@@ -327,22 +326,14 @@ test('an MP4 whose final picture has zero length is incomplete when ffmpeg passe
   }
   writeFileSync(raw, pixels);
   // Uneven presentation times make ffmpeg's passthrough decode drop a final packet whose length is zero.
-  // The bitstream filter first gives that packet a distinct nonzero length, so the sample table can be
-  // patched to the exact shape ffmpeg 7.1 writes: 75 samples, the last one zero long.
+  // The bitstream filter first gives that packet a distinct nonzero length; patching it to zero with the
+  // durations made to agree gives the exact sample-table shape ffmpeg 7.1 writes when it does not know it.
   ff('-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${width}x${height}`, '-r', '30', '-i', raw,
     '-vf', 'setpts=PTS+if(gte(N\\,37)\\,0.05/TB\\,0)', ...passthroughArgs(),
     '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p',
     '-video_track_timescale', '90000',
-    '-bsf:v', "setts=duration='if(eq(N\\,74)\\,DURATION*2\\,DURATION)'", base);
-  const buf = readFileSync(base);
-  const sttsType = buf.indexOf('stts', 0, 'latin1');
-  assert.ok(sttsType >= 0, 'no stts box in the test file');
-  const entryCount = buf.readUInt32BE(sttsType + 8);
-  const entriesAt = sttsType + 12;
-  const lastCount = buf.readUInt32BE(entriesAt + (entryCount - 1) * 8);
-  assert.equal(lastCount, 1, 'the final sample should have its own stts entry before it is patched');
-  buf.writeUInt32BE(0, entriesAt + (entryCount - 1) * 8 + 4);
-  writeFileSync(input, buf);
+    '-bsf:v', "setts=duration='if(eq(N\\,74)\\,DURATION*2\\,DURATION)'", input);
+  patchMp4FinalHold(input, 0);
 
   const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', input], { encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);

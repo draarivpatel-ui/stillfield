@@ -161,23 +161,26 @@ interface MoofMediaUse {
   namesMedia: boolean;
 }
 
+type ChildrenReader = (start: number, end: number) => Box[] | null;
+type PayloadReader = (box: Box) => Buffer | null;
+
 /**
  * The highest byte end named by the media samples of one movie fragment. Data offsets are signed positions relative
  * to the fragment base; when a run has none, its data follows the run before it in the same track fragment.
  */
-function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDefault>): MoofMediaUse | null {
-  const children = readChildren(fd, moof.dataStart, moof.end);
+function moofMediaUseParts(moof: Box, trexSizes: Map<number, TrexMediaDefault>, childBoxes: ChildrenReader, payloadBytes: PayloadReader): MoofMediaUse | null {
+  const children = childBoxes(moof.dataStart, moof.end);
   if (!children) return null;
   let previousEnd: number | undefined = moof.start;
   let end = 0;
   let namesMedia = false;
   for (const child of children) {
     if (child.type !== 'traf') continue;
-    const traf = readChildren(fd, child.dataStart, child.end);
+    const traf = childBoxes(child.dataStart, child.end);
     if (!traf) return null;
     const tfhdBox = traf.find((b) => b.type === 'tfhd');
     if (!tfhdBox) return null;
-    const tfhdBuf = readPayload(fd, tfhdBox);
+    const tfhdBuf = payloadBytes(tfhdBox);
     const tfhd = tfhdBuf ? parseTfhdMedia(tfhdBuf) : null;
     if (!tfhd) return null;
     const base: number | undefined = tfhd.baseDataOffset ?? (tfhd.defaultBaseIsMoof ? moof.start : previousEnd);
@@ -185,7 +188,7 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
     let dataEnd: number | undefined = base;
     for (const trunBox of traf) {
       if (trunBox.type !== 'trun') continue;
-      const trunBuf = readPayload(fd, trunBox);
+      const trunBuf = payloadBytes(trunBox);
       const trun = trunBuf ? parseTrunMedia(trunBuf, defaultSize) : null;
       if (!trun || base === undefined || dataEnd === undefined) return null;
       const start: number = trun.dataOffset !== undefined ? base + trun.dataOffset : dataEnd;
@@ -201,6 +204,68 @@ function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDef
     previousEnd = dataEnd;
   }
   return { end, namesMedia };
+}
+
+/** Read a child box header from a buffer. Positions are relative to the buffer, not the file. */
+function scanBufferBox(buf: Buffer, pos: number, limit: number): Box | null {
+  if (limit - pos < 8) return null;
+  const size32 = buf.readUInt32BE(pos);
+  const type = buf.toString('latin1', pos + 4, pos + 8);
+  let headerSize = 8;
+  let size: number;
+  if (size32 === 1) {
+    if (limit - pos < 16) return null;
+    const big = buf.readBigUInt64BE(pos + 8);
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    size = Number(big);
+    headerSize = 16;
+  } else if (size32 === 0) {
+    size = limit - pos;
+  } else {
+    size = size32;
+  }
+  if (size < headerSize) return null;
+  const end = pos + size;
+  if (end > limit) return null;
+  return { type, start: pos, dataStart: pos + headerSize, end };
+}
+
+function bufferChildren(buf: Buffer, start: number, end: number): Box[] | null {
+  const boxes: Box[] = [];
+  let pos = start;
+  while (pos < end) {
+    const box = scanBufferBox(buf, pos, end);
+    if (!box) return null;
+    boxes.push(box);
+    pos = box.end;
+  }
+  return boxes;
+}
+
+function bufferPayload(buf: Buffer, box: Box): Buffer | null {
+  const len = box.end - box.dataStart;
+  if (len < 0 || len > MAX_LEAF_BYTES || box.dataStart < 0 || box.end > buf.length) return null;
+  return buf.subarray(box.dataStart, box.end);
+}
+
+/**
+ * The media bytes of one fragment, with the whole fragment table read at once when it is small enough. A larger
+ * one still uses the leaf reads below; no fragment is skipped.
+ */
+function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDefault>): MoofMediaUse | null {
+  const len = moof.end - moof.dataStart;
+  if (len >= 0 && len <= MAX_LEAF_BYTES) {
+    const buf = Buffer.allocUnsafe(len);
+    if (!readExact(fd, buf, moof.dataStart, len)) return null;
+    const memoryMoof: Box = { type: moof.type, start: moof.start, dataStart: 0, end: len };
+    return moofMediaUseParts(
+      memoryMoof,
+      trexSizes,
+      (start, end) => bufferChildren(buf, start, end),
+      (box) => bufferPayload(buf, box),
+    );
+  }
+  return moofMediaUseParts(moof, trexSizes, (start, end) => readChildren(fd, start, end), (box) => readPayload(fd, box));
 }
 
 /** True when one data reference entry points outside this file (its self-contained flag is clear). */

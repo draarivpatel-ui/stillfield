@@ -33,7 +33,7 @@ export interface ApngDecodeState {
 
 /**
  * Pixels of the whole canvas above which a few compressed bytes can ask for too much RGBA and scanline memory.
- * This lower cap keeps a whole decode pass below the fixed memory budget documented with APNG_FRAME_CACHE_BYTES.
+ * This cap keeps one decoding pass to a bounded few hundred MiB, independent of the animation's frame count.
  */
 const MAX_CANVAS_PIXELS = 1 << 24;
 

@@ -223,7 +223,7 @@ export interface DecodeStatus {
   lastEnd: number | null;
   /** A fragmented MP4 can state the frame count of only the fragments that were read. */
   fragmentedMp4?: boolean;
-  /** The fragmented MP4's top level box structure ends inside the file. */
+  /** The MP4 file ends inside a top level box. */
   truncatedMp4?: boolean;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;

@@ -180,7 +180,7 @@ blinking detail does not trigger it.
    Stillfield follows the mean relative luminance of each search window as a whole. The mean is taken over the
    linear luminance of the analysis cells inside the window. Two sizes are measured: the same rounded search
    window of step 5, and a quarter of it (half its width and half its height, each rounded up to whole blocks).
-   Positions move in steps of one block, 4 CSS px at the reference scale. Each mean curve uses the peak and valley
+   Positions move in steps of two blocks, 8 CSS px at the reference scale. Each mean curve uses the peak and valley
    rule of step 2 without change: opposing changes of 0.1 or more whose darker end is under 0.8, and 7 or more
    transitions in one second is more than three flashes. The quarter size is measured because a uniform flash just
    over the normative area limit can fill a quarter of a field while moving the mean of the whole field by less

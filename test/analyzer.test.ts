@@ -53,12 +53,12 @@ test('field mean measurement: field, quarter and detail only outcomes', () => {
   assert.match(fullReason!.message, /mean luminance of at least one 341 x 256 CSS px field/);
   assert.match(fullReason!.message, /The result does not change\./);
 
-  // 172 x 128 CSS px is a quarter of a field and just over the area limit. Black to grey 90 is a luminance
-  // change just over 0.1, so the whole field mean moves by only about 0.026 while the quarter mean crosses 0.1.
+  // 172 x 128 CSS px is a quarter of a field and just over the area limit. The whole field mean moves by only
+  // about 0.054 while the quarter mean crosses 0.1.
   const quarterClip: ClipSpec = {
     ...clip('fail-full-4hz'),
     name: 'quarter-field-threshold',
-    regions: [{ x: 100, y: 100, w: 172, h: 128, kind: 'square', a: [0, 0, 0], b: [90, 90, 90], rate: 4 }],
+    regions: [{ x: 100, y: 100, w: 172, h: 128, kind: 'square', a: [0, 0, 0], b: [128, 128, 128], rate: 4 }],
   };
   const quarter = run(quarterClip);
   assert.equal(quarter.wcag231, 'fail');

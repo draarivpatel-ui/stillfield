@@ -42,6 +42,8 @@ export const FIELD_H = 256;
 /** Analysis cell size in CSS px, and block size in cells for the area search. */
 export const CELL_CSS = 2;
 const BLOCK_CELLS = 2;
+/** Mean measurement positions move by two blocks, 8 CSS px at the reference scale. */
+const MEAN_STEP_BLOCKS = 2;
 /** Transition history kept per cell. Rates above RING / 2 flashes per second are reported as minimums. */
 const RING = 16;
 const EPS = 1e-6;
@@ -263,8 +265,8 @@ class MeanScale {
     this.bH = bH;
     this.wb = Math.min(wb, bW);
     this.hb = Math.min(hb, bH);
-    this.xW = bW - this.wb + 1;
-    this.yH = bH - this.hb + 1;
+    this.xW = ((bW - this.wb) / MEAN_STEP_BLOCKS | 0) + 1;
+    this.yH = ((bH - this.hb) / MEAN_STEP_BLOCKS | 0) + 1;
     this.nWin = this.xW * this.yH;
     this.rows = new Float64Array(this.xW * bH);
     this.sums = new Float64Array(this.nWin);
@@ -280,27 +282,28 @@ class MeanScale {
     this.fillSums(blockCells, this.den);
   }
 
-  /** Sums the block values in every window position, first across each row and then down each column. */
+  /** Sums the block values in every measured window position, first across each row and then down each column. */
   private fillSums(src: ArrayLike<number>, out: Float64Array): void {
     const { bW, bH, wb, hb, xW, yH, rows } = this;
+    const step = MEAN_STEP_BLOCKS;
     for (let y = 0; y < bH; y++) {
       const base = y * bW;
       const ro = y * xW;
       let sum = 0;
       for (let x = 0; x < wb; x++) sum += src[base + x];
       rows[ro] = sum;
-      for (let x = 1; x < xW; x++) {
-        sum += src[base + x + wb - 1] - src[base + x - 1];
-        rows[ro + x] = sum;
+      for (let x = step, p = 1; p < xW; x += step, p++) {
+        for (let k = 0; k < step; k++) sum += src[base + x + wb - 1 - k] - src[base + x - 1 - k];
+        rows[ro + p] = sum;
       }
     }
     for (let x = 0; x < xW; x++) {
       let sum = 0;
       for (let y = 0; y < hb; y++) sum += rows[y * xW + x];
       out[x] = sum;
-      for (let y = 1; y < yH; y++) {
-        sum += rows[(y + hb - 1) * xW + x] - rows[(y - 1) * xW + x];
-        out[y * xW + x] = sum;
+      for (let y = step, p = 1; p < yH; y += step, p++) {
+        for (let k = 0; k < step; k++) sum += rows[(y + hb - 1 - k) * xW + x] - rows[(y - 1 - k) * xW + x];
+        out[p * xW + x] = sum;
       }
     }
   }

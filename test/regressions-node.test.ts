@@ -787,3 +787,30 @@ test('an error that ffmpeg prints right after its progress line is not lost', { 
     assert.equal(strip(report.reasons), strip(expected.reasons));
   }
 });
+
+test('a fragmented MP4 cut into its first moof is incomplete and --fix writes nothing', () => {
+  const input = join(OUT, 'first-moof-cut-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '60',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-movflags', 'frag_keyframe', input);
+  assert.equal(mp4Structure(input).complete, true, 'the whole fragmented file should be complete');
+  const buf = readFileSync(input);
+  const moof = scanTopBoxes(buf).find((x) => x.type === 'moof');
+  assert.ok(moof, 'the fragmented file should have a moof box');
+  for (const bytes of [8, 16]) {
+    const cut = join(OUT, `first-moof-cut-${bytes}.mp4`);
+    writeFileSync(cut, buf.subarray(0, moof.start + bytes));
+    assert.equal(mp4Structure(cut).complete, false, `${bytes} bytes of the first moof must not pass as complete`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `${bytes} bytes: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, false);
+    if (bytes === 8) {
+      const fixed = join(OUT, 'first-moof-cut.reduced.mp4');
+      rmSync(fixed, { force: true });
+      const repair = runCli([cut, '--display', '64x64', '--fix', '--fix-out', fixed, '--json']);
+      assert.equal(repair.code, 2, repair.stdout.slice(0, 300) + repair.stderr);
+      assert.equal(existsSync(fixed), false, 'an incomplete input must not produce a fixed copy');
+    }
+  }
+});
+

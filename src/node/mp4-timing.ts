@@ -368,6 +368,9 @@ export function mp4Structure(file: string): Mp4Structure {
       const scan = scanTopBox(fd, pos, fileSize);
       if (scan.kind === 'unknown') break;
       if (scan.kind === 'truncated') {
+        // Even the header of a first moof proves that the file is fragmented. Waiting for a whole
+        // moof before believing that would miss exactly the partial fragment it names.
+        if (scan.type === 'moof') fragmented = true;
         return { fragmented, complete: !TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '') };
       }
       const box = scan.box;

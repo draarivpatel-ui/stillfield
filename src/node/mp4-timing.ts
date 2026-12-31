@@ -120,11 +120,6 @@ export function mp4Structure(file: string): Mp4Structure {
   }
 }
 
-/** True when a readable top level fragment box is present, even if a later box is cut off. */
-export function mp4HasFragments(file: string): boolean {
-  return mp4Structure(file).fragmented;
-}
-
 function readChildren(fd: number, start: number, end: number): Box[] | null {
   const boxes: Box[] = [];
   let pos = start;

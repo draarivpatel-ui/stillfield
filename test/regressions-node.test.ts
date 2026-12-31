@@ -11,7 +11,7 @@ import { screenMany } from '../src/node/screen-many.ts';
 import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
-import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
+import { mp4LastSampleTiming, mp4Structure } from '../src/node/mp4-timing.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
 
@@ -372,6 +372,42 @@ test('a fragmented MP4 that ends inside a box is incomplete even when the shown 
 });
 
 
+test('only a known fragmented MP4 box header proves that the file ends inside a box', () => {
+  const input = join(OUT, 'frag-box-proof-clean.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_keyframe+empty_moov', input);
+  const buf = readFileSync(input);
+  const withTail = (name: string, tail: Buffer) => {
+    const file = join(OUT, `frag-box-proof-${name}.mp4`);
+    writeFileSync(file, Buffer.concat([buf, tail]));
+    return mp4Structure(file);
+  };
+  const shortBox = (type: string, size = 100) => {
+    const tail = Buffer.alloc(9);
+    tail.writeUInt32BE(size, 0);
+    tail.write(type, 4, 4, 'latin1');
+    return tail;
+  };
+
+  for (const type of ['moof', 'mdat', 'sidx', 'styp', 'emsg', 'prft', 'mfra', 'free', 'skip', 'uuid']) {
+    assert.equal(withTail(`cut-${type}`, shortBox(type)).complete, false, `${type} should prove a cut`);
+  }
+  const large = Buffer.alloc(17);
+  large.writeUInt32BE(1, 0);
+  large.write('mdat', 4, 4, 'latin1');
+  large.writeBigUInt64BE(100n, 8);
+  assert.equal(withTail('cut-large-mdat', large).complete, false, 'a 64 bit mdat size should prove a cut');
+
+  assert.equal(withTail('unknown-type', shortBox('zzzz')).complete, true, 'an unknown type should say nothing');
+  const small = Buffer.alloc(9);
+  small.writeUInt32BE(4, 0);
+  small.write('mdat', 4, 4, 'latin1');
+  assert.equal(withTail('small-size', small).complete, true, 'a size smaller than its header should say nothing');
+  assert.equal(withTail('four-zero', Buffer.alloc(4)).complete, true, 'fewer than 8 bytes should say nothing');
+  assert.equal(withTail('zero-512', Buffer.alloc(512)).complete, true, 'a size zero box reaches the end');
+});
+
 test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', () => {
   const input = join(OUT, 'frag-tail-clean.mp4');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '60',
@@ -386,12 +422,53 @@ test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', 
     ['appended text', Buffer.from('a note appended by a tool', 'latin1')],
   ];
   for (const [name, tail] of endings) {
-    assert.equal(tail.length, name === 'an ID3v1 tag' ? 128 : tail.length);
     const file = join(OUT, `frag-tail-${tail.length}-${name.includes('text') ? 'text' : name.includes('ID3') ? 'id3' : 'zero'}.mp4`);
     writeFileSync(file, Buffer.concat([buf, tail]));
     const r = runCli([file, '--display', '64x64', '--json']);
     assert.equal(r.code, 0, `${name}: ${r.stdout.slice(0, 300)}${r.stderr}`);
     assert.equal(JSON.parse(r.stdout).complete, true, `${name}: ${codes(JSON.parse(r.stdout))}`);
+  }
+});
+
+
+test('a cut in sound after the last picture is incomplete in fragmented and ordinary MP4', () => {
+  const videoEnd = (file: string): number => {
+    const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file], { encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    const packets = (JSON.parse(p.stdout).packets ?? []) as { pos?: string; size?: string }[];
+    return Math.max(0, ...packets.map((x) => Number(x.pos) + Number(x.size)));
+  };
+  const make = (file: string, movflags: string) => {
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4.4',
+      '-frames:v', '90', '-map', '0:v', '-map', '1:a',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+      '-video_track_timescale', '30000', '-max_interleave_delta', '100000', '-c:a', 'aac', '-b:a', '96k',
+      '-movflags', movflags, ...(movflags.includes('frag') ? ['-frag_duration', '1000000'] : []), file);
+    assert.equal(JSON.parse(runCli([file, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
+  };
+  const cutAfterPicture = (source: string, out: string) => {
+    const buf = readFileSync(source);
+    const last = lastMdat(buf);
+    assert.ok(last, 'the file should have an mdat box');
+    const pictureEnd = videoEnd(source);
+    const firstSoundOnlyByte = Math.max(pictureEnd, last.start + 8);
+    const cutAt = Math.floor((firstSoundOnlyByte + last.end) / 2);
+    assert.ok(cutAt > pictureEnd && cutAt > last.start + 8 && cutAt < last.end,
+      `no room after the last picture inside the final mdat: picture ${pictureEnd}, mdat ${last.start}..${last.end}`);
+    writeFileSync(out, buf.subarray(0, cutAt));
+  };
+
+  for (const [label, movflags] of [['fragmented', 'frag_keyframe+empty_moov'], ['ordinary', '+faststart']] as const) {
+    const input = join(OUT, `sound-tail-${label}.mp4`);
+    const cut = join(OUT, `sound-tail-${label}-cut.mp4`);
+    make(input, movflags);
+    cutAfterPicture(input, cut);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    const rep = JSON.parse(r.stdout);
+    assert.equal(rep.complete, false, `${label}: ${codes(rep)}`);
+    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /ends inside a box and is cut short/.test(x.message)), `${label}: ${JSON.stringify(rep.reasons)}`);
   }
 });
 

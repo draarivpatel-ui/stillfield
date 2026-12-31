@@ -141,7 +141,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     out.push({
       code: 'incomplete',
       level: 'warn',
-      message: 'The fragmented MP4 ends inside a box and is cut short.',
+      message: 'The file ends inside a box and is cut short.',
     });
   }
   if (st && st.errors.length) {

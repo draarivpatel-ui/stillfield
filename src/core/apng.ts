@@ -462,9 +462,13 @@ export class ApngDecoder {
         if (sequence !== expectedSequence) throw new Error('the APNG sequence numbers are damaged or out of order');
         expectedSequence++;
         finish();
+        const firstControl = !sawAnimationControl;
         const ctl = parseControl(chunk.data);
         if (!ctl.width || !ctl.height || ctl.x + ctl.width > this.width || ctl.y + ctl.height > this.height) {
           throw new Error('an APNG frame is empty or reaches outside the PNG canvas');
+        }
+        if (firstControl && !sawIdat && (ctl.x !== 0 || ctl.y !== 0 || ctl.width !== this.width || ctl.height !== this.height)) {
+          throw new Error('the APNG default image frame does not cover the whole PNG canvas');
         }
         if (ctl.disposeOp > 2 || ctl.blendOp > 1) throw new Error('an APNG frame uses an unknown dispose or blend operation');
         current = { ctl, parts: [], dataKind: null };
@@ -503,10 +507,17 @@ export class ApngDecoder {
     if (!animation.frames) throw new Error('the APNG declares no animation frames');
     if (!frames.length) throw new Error(parsed.truncated ? 'the APNG is cut short before its first complete frame' : 'the APNG has no animation frame data');
     if (frames.length > animation.frames) throw new Error(`the APNG declares ${animation.frames} animation frames but contains ${frames.length}`);
-    for (const frame of frames) {
-      if (!frame.parts.length) throw new Error('an APNG frame has no picture data');
+    const structurallyIncomplete = parsed.truncated || !sawIend;
+    let completeFrames = frames.length;
+    for (let i = 0; i < frames.length; i++) {
+      if (frames[i].parts.length) continue;
+      const tailIsEmpty = frames.slice(i).every((frame) => !frame.parts.length);
+      if (!structurallyIncomplete || !tailIsEmpty) throw new Error('an APNG frame has no picture data');
+      completeFrames = i;
+      break;
     }
-    this.framesInFile = frames.slice(0, animation.frames);
+    if (!completeFrames) throw new Error('the APNG is cut short before its first complete frame');
+    this.framesInFile = frames.slice(0, Math.min(animation.frames, completeFrames));
     this.frameCount = this.framesInFile.length;
     this.declaredFrameCount = animation.frames;
     this.numPlays = animation.plays;

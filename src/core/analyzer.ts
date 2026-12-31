@@ -333,7 +333,7 @@ class MeanScale {
   }
 
   /** Follows the mean luminance curve of every measured window position with the same zigzag rule as one cell. */
-  step(integral: Float64Array, integralW: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
+  step(integral: Float64Array, integralW: number, dirtyPrefix: Int32Array, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     const cutoff = time - 1 + EPS;
     const { anchor: A, ext: E, prev: P, dir: D, counted: C, den } = this;
     const step = MEAN_STEP_BLOCKS;
@@ -342,6 +342,14 @@ class MeanScale {
       const y1 = y0 + this.hb;
       const row0 = y0 * integralW;
       const row1 = y1 * integralW;
+      const rowDirty = dirtyPrefix[y1] !== dirtyPrefix[y0];
+      if (!rowDirty) {
+        for (let px = 0; px < this.xW; px++, i++) {
+          const c = this.count[i] ? this.expire(i, times, cutoff) : 0;
+          if (c > this.peakCount) this.peakCount = c;
+        }
+        continue;
+      }
       for (let px = 0, x0 = 0; px < this.xW; px++, x0 += step, i++) {
         const x1 = x0 + this.wb;
         let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
@@ -425,6 +433,10 @@ export class FlashAnalyzer {
   private lumBlocks: Float64Array;
   /** Summed area table of `lumBlocks`, shared by the whole-field and quarter-field measurements. */
   private lumIntegral: Float64Array;
+  /** Block rows whose luminance sums can differ from the preceding frame. */
+  private meanDirtyRows: Uint8Array;
+  /** Number of dirty block rows up to each row, for quick window tests. */
+  private meanDirtyPrefix: Int32Array;
   /** Linear luminance summed into blocks for each single row of cells, kept so an unchanged row need not be read again. */
   private lumBlockRows: Float64Array;
   /** Number of analysis cells in each block (edge blocks can be partial). */
@@ -537,6 +549,8 @@ export class FlashAnalyzer {
     this.cum = new Int32Array(nBlocks);
     this.lumBlocks = new Float64Array(nBlocks);
     this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
+    this.meanDirtyRows = new Uint8Array(this.bH);
+    this.meanDirtyPrefix = new Int32Array(this.bH + 1);
     this.lumBlockRows = new Float64Array(this.gridH * this.bW);
     this.blockCells = new Int32Array(nBlocks);
     for (let by = 0; by < this.bH; by++) {
@@ -671,6 +685,7 @@ export class FlashAnalyzer {
           for (let yy = y, end = Math.min(gH, y + BLOCK_CELLS); yy < end; yy++) if (!pixelRows[yy]) still = false;
           rebuildBlockRow = !still;
         }
+        this.meanDirtyRows[(y / BLOCK_CELLS) | 0] = rebuildBlockRow ? 1 : 0;
         if (rebuildBlockRow) this.lumBlocks.fill(0, blockRow, blockRow + bW);
       }
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
@@ -829,9 +844,13 @@ export class FlashAnalyzer {
 
     const frameIndex = f;
     if (this.meanField) {
+      const dirtyRows = this.meanDirtyRows;
+      const dirtyPrefix = this.meanDirtyPrefix;
+      dirtyPrefix[0] = 0;
+      for (let by = 0; by < this.bH; by++) dirtyPrefix[by + 1] = dirtyPrefix[by] + dirtyRows[by];
       fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
-      this.meanField.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
-      if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+      this.meanField.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
+      if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, dirtyPrefix, frameIndex, time, times, darkLimit);
     }
 
     gen.peakCell = Math.max(gen.peakCell, gen.maxLevel());

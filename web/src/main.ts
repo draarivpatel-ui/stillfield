@@ -1,5 +1,5 @@
 // The Stillfield page. Media is decoded here frame by frame (never playing) and screened in a worker.
-import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
@@ -821,7 +821,6 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
               const darkNotes = [
                 ...baseNotes,
                 'Transparent pixels were screened over #000000.',
-                `Over white the ${animation.label} passed. This report is about the second screen, over #000000.`,
               ];
               runJob(
                 signal,
@@ -834,25 +833,8 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
                   progressScale: 0.5,
                   detailSuffix: ' (dark background)',
                   next: (dark) => {
-                    if (dark.before.wcag231 === 'fail') {
-                      const index = dark.before.reasons.findIndex((x) => x.level === 'fail');
-                      const failReason = dark.before.reasons[index];
-                      dark.before.reasons.splice(index + 1, 0, {
-                        code: 'flash-on-dark-background',
-                        level: 'fail',
-                        message: `This transparent ${animation.label} passes over white but fails over a dark background (#000000).`,
-                        ...(failReason && {
-                          start: failReason.start,
-                          end: failReason.end,
-                          peakFlashesPerSecond: failReason.peakFlashesPerSecond,
-                          peakArea: failReason.peakArea,
-                        }),
-                      });
-                      return false;
-                    }
-                    white.before.media.notes = white.before.media.notes.map((n) =>
-                      n.replace('were screened over white.', 'were screened over white and over #000000.'),
-                    );
+                    const chosen = selectBackgroundReport(white.before, dark.before, animation.label);
+                    if (chosen === dark.before) return false;
                     current = white;
                     render(current);
                     return true;

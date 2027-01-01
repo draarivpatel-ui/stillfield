@@ -66,6 +66,7 @@ interface EncodedFrame {
   ctl: FrameControl;
   parts: Uint8Array[];
   dataKind: 'idat' | 'fdat' | null;
+  interrupted: boolean;
 }
 
 interface PngChunk {
@@ -775,6 +776,7 @@ export class ApngDecoder {
   private readonly needsRestore: boolean;
   /** IDAT bytes of a separate default image (empty when the first frame is the default image). */
   private readonly defaultImageParts: Uint8Array[] = [];
+  private defaultImageInterrupted = false;
   private defaultImageChecked = false;
   private defaultImageDamaged = false;
   private defaultIsFirstFrame = false;
@@ -836,6 +838,7 @@ export class ApngDecoder {
     let controlBeforeAnimation = false;
     let idatFrame: EncodedFrame | null = null;
     const unknownAncillary: string[] = [];
+    let previousType: string | null = null;
     const finish = () => {
       if (current) {
         frames.push(current);
@@ -867,7 +870,7 @@ export class ApngDecoder {
           throw new Error('the APNG default image frame does not cover the whole PNG canvas');
         }
         if (ctl.disposeOp > 2 || ctl.blendOp > 1) throw new Error('an APNG frame uses an unknown dispose or blend operation');
-        current = { ctl, parts: [], dataKind: null };
+        current = { ctl, parts: [], dataKind: null, interrupted: false };
         if (firstControl && !sawIdat) {
           idatFrame = current;
           this.defaultIsFirstFrame = true;
@@ -878,8 +881,10 @@ export class ApngDecoder {
         sawImageData = true;
         if (idatFrame && current === idatFrame && (!current.dataKind || current.dataKind === 'idat')) {
           current.dataKind = 'idat';
+          if (current.parts.length && previousType !== 'IDAT') current.interrupted = true;
           current.parts.push(chunk.data);
         } else if (!current && !sawAnimationControl) {
+          if (this.defaultImageParts.length && previousType !== 'IDAT') this.defaultImageInterrupted = true;
           this.defaultImageParts.push(chunk.data);
         } else {
           // After a separate default image, or after fdAT data, IDAT is not frame data. Browsers ignore it.
@@ -893,6 +898,7 @@ export class ApngDecoder {
         expectedSequence++;
         if (!current) throw new Error('APNG frame data appears before its frame control chunk');
         if (current.dataKind === 'idat') throw new Error('an APNG frame mixes IDAT and fdAT data');
+        if (current.parts.length && previousType !== 'fdAT') current.interrupted = true;
         current.dataKind = 'fdat';
         current.parts.push(chunk.data.subarray(4));
       } else if (chunk.type === 'PLTE') {
@@ -913,6 +919,7 @@ export class ApngDecoder {
       } else if (!KNOWN_ANCILLARY_CHUNKS.has(chunk.type)) {
         unknownAncillary.push(chunk.type);
       }
+      previousType = chunk.type;
     }
     finish();
     if (!animation) throw new Error('the PNG is not animated');
@@ -937,7 +944,11 @@ export class ApngDecoder {
     this.frameCount = this.framesInFile.length;
     this.declaredFrameCount = animation.frames;
     this.numPlays = animation.plays;
-    this.truncated = parsed.truncated || !sawIend || iendNotEmpty || controlBeforeAnimation || readableFrames.length !== animation.frames || badAnimationCrc.length > 0;
+    const interruptedImageData = this.defaultImageInterrupted || readableFrames.some((frame) => frame.interrupted);
+    this.truncated = parsed.truncated || !sawIend || iendNotEmpty || controlBeforeAnimation || readableFrames.length !== animation.frames || badAnimationCrc.length > 0 || interruptedImageData;
+    if (interruptedImageData) {
+      notes.push('PNG image data was interrupted by another chunk. Image data chunks must be consecutive; the readable animation was checked and the file is incomplete.');
+    }
     if (readableFrames.length !== animation.frames) {
       if (readableFrames.length > animation.frames) {
         notes.push(`The APNG declares ${animation.frames} frames but ${readableFrames.length} readable frames are present; the extra frames are not played by browsers and the file is incomplete.`);
@@ -1015,7 +1026,7 @@ export class ApngDecoder {
     const max = inflatedSize(this.width, this.height, this.ihdr.bitDepth, this.ihdr.colorType, this.ihdr.interlace);
     try {
       const inflated = await inflateLimited(this.defaultImageParts, max);
-      this.defaultImageDamaged = !inflated.ended || inflated.extra || inflated.length < max ||
+      this.defaultImageDamaged = !inflated.ended || inflated.extra || inflated.length < max || inflated.checksumDamaged === true ||
         rasterise(inflated.data, this.width, this.height, this.ihdr, this.colour) === null;
     } catch {
       this.defaultImageDamaged = true;

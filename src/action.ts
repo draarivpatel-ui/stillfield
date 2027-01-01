@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, posix, resolve, sep } from 'node:path';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
@@ -116,16 +116,42 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
-type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing';
+type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing' | 'link';
+
+type CommitBlob =
+  | { kind: 'blob'; bytes: Buffer }
+  | { kind: 'missing' }
+  | { kind: 'unresolved-link' };
+
+/** Reads a blob at one path in a commit, following repository-internal symlinks only. */
+function readCommitBlob(sha: string, file: string, seen: ReadonlySet<string> = new Set()): CommitBlob {
+  const tree = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', sha, '--', file], { maxBuffer: 1024 * 1024 });
+  if (tree.status !== 0 || !tree.stdout.length) return { kind: 'missing' };
+  const nul = tree.stdout.indexOf(0);
+  const head = tree.stdout.subarray(0, nul).toString('utf8');
+  const meta = /^(\d+) (\S+) [0-9a-f]+\t/.exec(head);
+  if (!meta || meta[2] !== 'blob') return seen.size ? { kind: 'unresolved-link' } : { kind: 'missing' };
+  const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) return seen.size ? { kind: 'unresolved-link' } : { kind: 'missing' };
+  if (meta[1] !== '120000') return { kind: 'blob', bytes: r.stdout };
+  if (seen.has(file)) return { kind: 'unresolved-link' };
+  const target = r.stdout.toString('utf8');
+  if (!target || posix.isAbsolute(target)) return { kind: 'unresolved-link' };
+  const resolved = posix.normalize(posix.join(posix.dirname(file), target));
+  if (resolved === '..' || resolved.startsWith('../') || posix.isAbsolute(resolved)) return { kind: 'unresolved-link' };
+  const followed = readCommitBlob(sha, resolved, new Set([...seen, file]));
+  return followed.kind === 'missing' ? { kind: 'unresolved-link' } : followed;
+}
 
 /** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
 function changedPngState(file: string, eventHead?: string): ChangedPng {
   try {
     let bytes: Buffer;
     if (eventHead) {
-      const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
-      if (r.status !== 0) return 'screen'; // Let screening itself report a file that cannot be read.
-      bytes = r.stdout;
+      const object = readCommitBlob(eventHead, file);
+      if (object.kind === 'unresolved-link') return 'link';
+      if (object.kind === 'missing') return 'screen'; // Let screening itself report a file that cannot be read.
+      bytes = object.bytes;
     } else {
       bytes = readFileSync(file);
     }
@@ -150,6 +176,9 @@ const PNG_LFS_POINTER_WARNING =
   'only a Git LFS pointer, so it is not known whether it is animated. Get the real file with actions/checkout "lfs: true" and "fetch-depth: 2" on a checkout that has the commit being screened.';
 const PNG_MISSING_WARNING =
   'not present in the checkout, so it is not known whether it is animated. Check out the file (for a sparse checkout, include it) so it can be screened.';
+const PNG_LINK_WARNING =
+  'a symbolic link whose target is not a readable file in the same commit, so it is not known whether it is animated.';
+const COMMIT_LINK_ERROR = 'this file is a symbolic link whose target is not a readable file in the same commit';
 
 function checkoutHasCommit(sha: string): boolean {
   for (const rev of ['HEAD', 'HEAD^2']) {
@@ -161,9 +190,11 @@ function checkoutHasCommit(sha: string): boolean {
 
 /** Screen a blob from the event head without changing the user's checkout. */
 async function screenFromCommit(file: string, sha: string, options: Parameters<typeof screen>[1]): Promise<Report> {
-  const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`could not read ${file} from ${sha}: ${r.stderr.toString().trim()}`);
-  if (isLfsPointer(r.stdout)) {
+  const object = readCommitBlob(sha, file);
+  if (object.kind === 'unresolved-link') throw new Error(COMMIT_LINK_ERROR);
+  if (object.kind === 'missing') throw new Error(`could not read ${file} from ${sha}`);
+  const bytes = object.bytes;
+  if (isLfsPointer(bytes)) {
     throw new Error(
       'this file is in Git LFS, and the checkout does not have the commit of the pull request. ' +
       'With the pull_request event, give actions/checkout "fetch-depth: 2" and "lfs: true". With pull_request_target, files in Git LFS cannot be screened',
@@ -174,7 +205,7 @@ async function screenFromCommit(file: string, sha: string, options: Parameters<t
     const destination = resolve(root, file);
     if (destination === root || !destination.startsWith(root + sep)) throw new Error(`unsafe media path ${file}`);
     mkdirSync(dirname(destination), { recursive: true });
-    writeFileSync(destination, r.stdout);
+    writeFileSync(destination, bytes);
     const report = await screen(destination, options).catch((e: unknown) => {
       // The results name the file of the repository, not the copy in the temporary folder.
       throw new Error((e instanceof Error ? e.message : String(e)).replaceAll(destination, file));
@@ -234,6 +265,7 @@ async function main(): Promise<number> {
       const state = changedPngState(f, materializeHead);
       if (state === 'pointer') unscreenedChangedPngs.set(f, PNG_LFS_POINTER_WARNING);
       if (state === 'missing') unscreenedChangedPngs.set(f, PNG_MISSING_WARNING);
+      if (state === 'link') unscreenedChangedPngs.set(f, PNG_LINK_WARNING);
       return state !== 'skip';
     });
   }

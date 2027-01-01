@@ -1,6 +1,7 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
+import { selectBackgroundReport } from '../core/background.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -38,31 +39,9 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
     white.report.wcag231 === 'pass'
   ) {
     const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
-    if (dark.report.wcag231 === 'fail') {
-      // The analyzer orders reasons by severity and time. Keep this explanation next to its failure.
-      const index = dark.report.reasons.findIndex((x) => x.level === 'fail');
-      const failReason = dark.report.reasons[index];
-      dark.report.reasons.splice(index + 1, 0, {
-        code: 'flash-on-dark-background',
-        level: 'fail',
-        message:
-          `This transparent ${white.report.media.kind === 'apng' ? 'APNG' : 'GIF'} passes over white but fails over a dark background (#000000). ` +
-          'If it is only ever shown on white, screen it on the command line with --background ffffff.',
-        ...(failReason && {
-          start: failReason.start,
-          end: failReason.end,
-          peakFlashesPerSecond: failReason.peakFlashesPerSecond,
-          peakArea: failReason.peakArea,
-        }),
-      });
-      dark.report.media.notes.push(
-        `Over white the ${white.report.media.kind === 'apng' ? 'APNG' : 'GIF'} passed. This report is about the second screen, over #000000.`,
-      );
-      return { report: dark.report, variableTiming: dark.variableTiming };
-    }
-    white.report.media.notes = white.report.media.notes.map((n) =>
-      n.replace('they were screened over white.', 'they were screened over white and over #000000.'),
-    );
+    const label = white.report.media.kind === 'apng' ? 'APNG' : 'GIF';
+    const selected = selectBackgroundReport(white.report, dark.report, label);
+    return { report: selected, variableTiming: selected === dark.report ? dark.variableTiming : white.variableTiming };
   }
   return { report: white.report, variableTiming: white.variableTiming };
 }

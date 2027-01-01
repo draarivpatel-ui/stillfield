@@ -2,9 +2,10 @@
 
 ## 0.8.1
 
-Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass.
+Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass. Stray filler bytes before the track list, as in one official Matroska test file, are not called damage.
 With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does.
 A length limit beyond the end of a video that was read to its end no longer claims that part of the file was skipped.
+After an animated PNG the page no longer names a `--fix` command that the command line refuses. It says that Stillfield cannot write a reduced flash animated PNG yet.
 The README now names the delayed-picture Matroska and WebM limit and a tested MP4 stream-copy workaround for some files.
 
 ## 0.8.0

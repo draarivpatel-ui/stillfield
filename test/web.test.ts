@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import omggif from 'omggif';
 import { PNG } from 'pngjs';
 import type { Page } from 'playwright-core';
@@ -188,6 +188,36 @@ test('a two-picture looping GIF or APNG missing only its end fails on the page',
     assert.match(r.reasons, /incomplete|cut short|does not end with its trailer/i, name);
     assert.match(r.mediaLine, /looping/i, `${name}: ${r.mediaLine}`);
   }
+});
+
+
+test('the page names the --fix command only for a file the command line can fix', async () => {
+  const colours = [[0, 0, 0, 255], [255, 255, 255, 255]] as [number, number, number, number][];
+  const apng = join(OUT, 'web-fix-words.png');
+  await writeFile(apng, makeApngRgba(200, 200, colours.map((c) => ({ width: 200, height: 200, data: solid(200, 200, c), delayNum: 100 }))));
+  const buf = new Uint8Array(1 << 20);
+  const g = new omggif.GifWriter(buf as unknown as number[], 200, 200, { loop: 0 });
+  for (const i of [0, 1]) g.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(i), { palette: [0x000000, 0xffffff], delay: 10 });
+  const gif = join(OUT, 'web-fix-words.gif');
+  await writeFile(gif, buf.slice(0, g.end()));
+  const page = await browser.newPage();
+  await page.goto(`${base}/index.html`);
+  // One page for all three, so the words must also come back after an animated PNG.
+  for (const [file, fixable] of [[gif, true], [apng, false], [gif, true]] as const) {
+    await page.setInputFiles('#file', []);
+    await page.setInputFiles('#file', file);
+    await page.waitForFunction((name) => !document.querySelector<HTMLElement>('#report')!.hidden &&
+      document.querySelector('#media-line')!.textContent!.startsWith(name), basename(file));
+    assert.equal(await page.textContent('#verdict'), 'Fail');
+    assert.equal(await page.isVisible('#fix-cli'), fixable, file);
+    const words = await page.locator('section[aria-labelledby="fix-title"]').innerText();
+    if (fixable) assert.match(words, /To write a file and screen the written file, run\s+stillfield "web-fix-words\.gif" --fix/);
+    else {
+      assert.match(words, /cannot write a reduced flash animated PNG yet/);
+      assert.doesNotMatch(words, /--fix/);
+    }
+  }
+  await page.close();
 });
 
 

@@ -122,10 +122,17 @@ const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
 // ffmpeg reads a colon before the first slash as a protocol, and a leading dash as an option. Make every relative
 // local name explicit; the name in messages stays the one the caller gave.
-export function localPath(file: string): string {
+export function localPath(file: string, platform: NodeJS.Platform = process.platform): string {
   if (file.startsWith('./') || file.startsWith('../') || file.startsWith('.\\') || file.startsWith('..\\')) return file;
+  if (platform === 'win32' && /^[a-z]:(?![\\/])/i.test(file)) return file;
   if (posix.isAbsolute(file) || win32.isAbsolute(file)) return file;
   return `./${file}`;
+}
+
+function probeErrorTail(file: string, stderr: string): string {
+  const tail = stderr.trim().split('\n').pop() ?? '';
+  const local = localPath(file);
+  return local.startsWith('./') && !file.startsWith('./') ? tail.split(local).join(file) : tail;
 }
 
 export function probe(file: string): Probe {
@@ -136,7 +143,7 @@ export function probe(file: string): Probe {
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
-  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
+  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${probeErrorTail(file, r.stderr || '')}`);
   const j = JSON.parse(r.stdout);
   const formatNames = String(j.format?.format_name ?? '').split(',');
   const animatedWebp = formatNames.includes('webp_anim') || (j.streams || []).some((s: { codec_name?: string }) => s.codec_name === 'webp_anim');

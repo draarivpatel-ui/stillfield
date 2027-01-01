@@ -3,8 +3,11 @@ import type { Report } from './types.ts';
 
 const verdictRank = { pass: 0, warn: 1, fail: 2 } as const;
 
-export const DARK_BACKGROUND_RULE_TEXT =
-  'A transparent animated image passes or does not fail over white but warns or fails over a dark background (#000000).';
+function darkBackgroundMessage(label: 'GIF' | 'APNG' | 'animated image', whiteOutcome: string, darkOutcome: string): string {
+  return `This transparent ${label} ${whiteOutcome} over white but ${darkOutcome} over a dark background (#000000).`;
+}
+
+export const DARK_BACKGROUND_RULE_TEXT = darkBackgroundMessage('animated image', 'passes or does not fail', 'warns or fails');
 
 /**
  * Returns the worse of the white and black-background reports, fail before warning before pass.
@@ -31,7 +34,7 @@ export function selectBackgroundReport(white: Report, dark: Report, label: 'GIF'
     code: 'flash-on-dark-background',
     level,
     message:
-      `This transparent ${label} ${whiteOutcome} over white but ${darkOutcome} over a dark background (#000000).` +
+      darkBackgroundMessage(label, whiteOutcome, darkOutcome) +
       (commandLine && dark.verdict === 'fail' ? ' If it is only ever shown on white, screen it on the command line with --background ffffff.' : ''),
     ...(basis && {
       start: basis.start,

@@ -158,6 +158,16 @@ function readStart(file: string, bytes: number): Buffer {
   }
 }
 
+function hasPngSignature(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+}
+
+/** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
+export function readPngFile(file: string): Buffer | null {
+  return hasPngSignature(readStart(file, 8)) ? readFileSync(file) : null;
+}
+
 /** Refuses animated or uncertain WebP before its extension sends it down another path. */
 function refuseUncheckedWebp(file: string): void {
   if (!isWebp(readStart(file, 12))) return;
@@ -175,12 +185,13 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   }
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
+  const pngBytes = st.isFile() ? readPngFile(input) : null;
+  if (pngBytes && isApng(pngBytes)) return openApng(input, pngBytes, display, opts);
   if (st.isFile()) refuseUncheckedWebp(input);
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
   if (IMAGE_EXT.has(ext)) {
-    const bytes = readFileSync(input);
-    if (isApng(bytes)) return openApng(input, bytes, display, opts);
+    const bytes = pngBytes ?? readFileSync(input);
     return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop, bytes);
   }
   return openVideo(input, display, opts);

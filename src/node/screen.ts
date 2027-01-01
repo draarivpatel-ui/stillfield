@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
 import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, fixedOutputColor, probe } from './ffmpeg.ts';
 import type { DecodeStatus, OutputColor, Probe } from './ffmpeg.ts';
-import { openSource, isApng } from './sources.ts';
+import { openSource, isApng, readPngFile } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
 
 /** Machine readable proof that one input could not be screened. It is not a report and makes no pass or fail claim. */
@@ -201,8 +201,8 @@ export async function fix(
   opts: ScreenOptions & { maxTries?: number; tau?: number } = {},
 ): Promise<FixResult> {
   if (opts.crop) throw new Error('--crop cannot be used with --fix; crop a copy first, then repair that file');
-  const inputExt = extname(input).toLowerCase();
-  if ((inputExt === '.png' || inputExt === '.apng') && isApng(readFileSync(input))) {
+  const pngBytes = existsSync(input) && statSync(input).isFile() ? readPngFile(input) : null;
+  if (pngBytes && isApng(pngBytes)) {
     throw new Error('Stillfield cannot write a reduced flash APNG yet, so nothing was written.');
   }
   const out = output ?? defaultFixPath(input);

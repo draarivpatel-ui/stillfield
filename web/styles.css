@@ -295,6 +295,12 @@ td .lvl.warn { background: var(--warn); }
     .intake { max-height: calc(100dvh - var(--rail-height)); }
   }
 }
+/* Container-type keeps a box in one piece, which paper cannot do when the box is taller than a page. On paper the
+   field must be allowed to break instead of writing the next section through its caption. */
+@media print {
+  .busy, .field { container-type: normal; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }

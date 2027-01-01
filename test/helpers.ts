@@ -33,8 +33,9 @@ export async function writeClip(name: string, ext: '.mp4' | '.gif'): Promise<str
 export function writeSmallFlashingGif(path: string): void {
   const bytes = new Uint8Array(1 << 20);
   const writer = new omggif.GifWriter(bytes, 64, 64, { loop: 0, palette: [0, 0xffffff] });
-  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(0), { delay: 10 });
-  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(1), { delay: 10 });
+  const black = new Array(64 * 64).fill(0);
+  const white = new Array(64 * 64).fill(1);
+  for (let i = 0; i < 20; i++) writer.addFrame(0, 0, 64, 64, i % 2 ? white : black, { delay: 10 });
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 

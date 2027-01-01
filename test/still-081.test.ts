@@ -64,6 +64,7 @@ function mkvmerge(out: string, input: string): boolean {
   return true;
 }
 
+
 function makeElementUnknownLength(file: string, out: string, idHex: string): void {
   const bytes = Buffer.from(readFileSync(file));
   const at = bytes.lastIndexOf(Buffer.from(idHex, 'hex'));
@@ -190,12 +191,29 @@ test('a limit past the end is unused, while real and cut-file limits still count
 
 test('the README names a tested MP4 copy command for a delayed Matroska picture', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.match(readme, /ffmpeg -i input\.mkv -map 0:v -map 0:a\? -c copy output\.mp4/);
+  assert.match(readme, /ffmpeg -i input\.mkv -map 0:v -map "0:a\?" -c copy output\.mp4/);
+  assert.match(readme, /This does not work for VP8 video, which many WebM files use\. ffmpeg cannot copy VP8 into MP4 and stops with an error\./);
   const input = join(OUT, '081-readme-late.mkv');
-  const copy = join(OUT, '081-readme-copy.mp4');
   ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=10:d=2',
     '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3', '-map', '0:v', '-map', '1:a',
     ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', input);
-  ff('-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy', copy);
-  passingVideo(copy);
+
+  const shells = ['bash'];
+  const zsh = spawnSync('zsh', ['-c', 'true'], { encoding: 'utf8' });
+  if (!zsh.error) shells.push('zsh');
+  for (const shell of shells) {
+    const copy = join(OUT, `081-readme-copy-${shell}.mp4`);
+    const command = `ffmpeg -i '${input}' -map 0:v -map "0:a?" -c copy '${copy}'`;
+    const run = spawnSync(shell, ['-c', command], { encoding: 'utf8' });
+    assert.equal(run.status, 0, `${shell}: ${run.stderr}`);
+    passingVideo(copy);
+  }
+
+  const vp8 = join(OUT, '081-readme-vp8.webm');
+  const vp8Copy = join(OUT, '081-readme-vp8.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=10:d=2', '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k', vp8);
+  const refused = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', vp8, '-map', '0:v', '-map', '0:a?', '-c', 'copy', vp8Copy], { encoding: 'utf8' });
+  assert.notEqual(refused.status, 0, 'ffmpeg copied VP8 into MP4');
+  assert.match(refused.stderr, /Could not find tag for codec vp8/i);
+  assert.match(refused.stderr, /codec not currently supported in container/i);
 });

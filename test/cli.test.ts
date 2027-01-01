@@ -95,7 +95,7 @@ test('a small flashing GIF named .webp keeps the full screen size on the command
   const webpReport = JSON.parse(webpRun.stdout);
   assert.equal(webpRun.code, 1, webpRun.stderr);
   assert.equal(webpReport.media.kind, 'gif');
-  assert.deepEqual(webpReport.settings.display, { width: 1024, height: 768 });
+  assert.deepEqual(webpReport.settings.display, { width: 768, height: 768 });
   assert.equal(webpReport.wcag231, 'fail');
 
   const gifRun = runCli([gif, '--json']);

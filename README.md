@@ -172,6 +172,18 @@ const report = a.finish(2 / 30); // verdict, wcag231, reasons, worstWindows, per
 `sampled: false` says the frames are the content itself. Leave it out, or use the default `true`, for samples of a page
 or another changing source. `finish` takes the time the last frame stops showing when you know it.
 
+For Node programs, `stillfield/node` is the high level API.
+
+```ts
+import { screen } from 'stillfield/node';
+const report = await screen('clip.mp4', { display: 'fullscreen', areaRule: 'wcag' });
+```
+
+`screen(input, options)` takes the same input kinds as the command and returns the report object. `fix(input, output, options)`
+writes a reduced flash video or GIF and returns `before`, `after`, `output` and `tries`. `toSarif(reports)` builds the SARIF
+object. The exported types name the options: `display`, `crop`, `fps`, `duration`, `settle`, `loop`, `background`,
+`maxSeconds`, `areaRule`, `redBlackFloor`, `timeline`, `onProgress`, `maxTries` and `tau`.
+
 ## How it works
 
 The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from the primary sources.

@@ -1,6 +1,5 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, openSync, readSync } from 'node:fs';
 import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
@@ -254,30 +253,6 @@ const DECODE_ERROR = new RegExp(`^(?:(?:\\[[^\\]]+\\]\\s*)+.*${FAULT}|Error whil
  * can come in between. It then ends that line, without its component tag.
  */
 const JOINED_ERROR = new RegExp(`^\\[Parsed_showinfo[^\\]]*\\].*?\\btype:\\S (?=\\S)(.*${FAULT}.*)`, 'i');
-
-/**
- * Where a Matroska file first names its file information or its track list, when both come before the first cluster,
- * else 0. Stray bytes before this place hold no picture. ffmpeg steps over them and reports them like damage; an
- * official Matroska test file has 134 of them.
- */
-function matroskaHeadAt(file: string): number {
-  const head = Buffer.alloc(65536);
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, 'r');
-    readSync(fd, head, 0, head.length, 0);
-  } catch {
-    return 0;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-  const at = (id: number[]) => head.indexOf(Buffer.from(id));
-  if (at([0x1a, 0x45, 0xdf, 0xa3]) !== 0) return 0;
-  const info = at([0x15, 0x49, 0xa9, 0x66]);
-  const tracks = at([0x16, 0x54, 0xae, 0x6b]);
-  const cluster = at([0x1f, 0x43, 0xb6, 0x75]);
-  return info > 0 && tracks > 0 && (cluster < 0 || cluster > Math.max(info, tracks)) ? Math.min(info, tracks) : 0;
-}
 
 let vpxCache: string | undefined;
 /** ffmpeg's own VP8 and VP9 decoders drop the alpha layer of a WebM file; libvpx reads it. */
@@ -540,7 +515,6 @@ export async function* decodeVideo(
   let timeBase = 0;
   let errTail = '';
   let errBuf = '';
-  let headAt: number | undefined;
   p.stderr.setEncoding('utf8');
   p.stderr.on('data', (s: string) => {
     errBuf += s;
@@ -559,12 +533,7 @@ export async function* decodeVideo(
       const message = m ? JOINED_ERROR.exec(line)?.[1] : line;
       if (message?.trim()) {
         errTail = message;
-        if (m || DECODE_ERROR.test(message)) {
-          // Only bytes that are not zero: a run of zeros is what a lost part of a file looks like, so it stays a fault.
-          const stray = /EBML number's first byte 0x[0-9a-f]+ at pos (\d+)/.exec(message);
-          const harmless = stray !== null && Number(stray[1]) < (headAt ??= matroskaHeadAt(file));
-          if (!harmless && status.errors.length < 20) status.errors.push(message.trim());
-        }
+        if ((m || DECODE_ERROR.test(message)) && status.errors.length < 20) status.errors.push(message.trim());
       }
     }
   });

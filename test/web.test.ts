@@ -482,6 +482,23 @@ test('Stop during a download ends the job', async () => {
 });
 
 
+test('the page paints Reading GIF before decoding a GIF', async () => {
+  const page = await openPage();
+  await page.evaluate(() => {
+    const w = window as unknown as { __painted: string[] };
+    w.__painted = [];
+    const record = () => {
+      const text = document.getElementById('busy-detail')?.textContent ?? '';
+      if (text && w.__painted[w.__painted.length - 1] !== text) w.__painted.push(text);
+      requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await page.setInputFiles('#file', await writeClip('pass-full-2hz', '.gif'));
+  await page.waitForFunction(() => (window as unknown as { __painted: string[] }).__painted.some((t) => t.includes('Reading GIF')), null, { timeout: 10000 });
+  await page.close();
+});
+
 test('the page says it is reading an animated PNG before decoding finishes', async () => {
   const page = await openPage(slowDecompression);
   const file = join(OUT, 'web-busy-decode.png');

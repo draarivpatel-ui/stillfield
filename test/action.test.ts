@@ -9,8 +9,17 @@ import { join } from 'node:path';
 import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
 import { PNG } from 'pngjs';
+import omggif from 'omggif';
+import { deflateSync } from 'node:zlib';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
+
+test('action.yml and the changed-file default extension list are the same', () => {
+  const yml = readFileSync(new URL('../action.yml', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../src/action.ts', import.meta.url), 'utf8');
+  const ymlDefault = /extensions:\s*\n\s+description:[^\n]*\n\s+required:[^\n]*\n\s+default: '([^']+)'/.exec(yml)?.[1];
+  assert.equal(ymlDefault, /const DEFAULT_EXTENSIONS = '([^']+)'/.exec(source)?.[1]);
+});
 
 function runAction(cwd: string, env: Record<string, string>) {
   const summary = join(cwd, 'summary.md');
@@ -826,4 +835,206 @@ test('a changed dangling PNG symlink is left out as before', () => {
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout + r.summary, /link\.png/);
   assert.match(r.output, /verdict=none/);
+});
+
+
+function calmApngBytes(): Buffer {
+  return Buffer.from(makeApngRgba(8, 8, [
+    { width: 8, height: 8, data: solid(8, 8, [100, 100, 100, 255]), delayNum: 500 },
+    { width: 8, height: 8, data: solid(8, 8, [105, 105, 105, 255]), delayNum: 500 },
+  ]));
+}
+
+function flashingApngBytes(): Buffer {
+  return Buffer.from(makeApngRgba(200, 200, Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }))));
+}
+
+const CRC_TABLE = new Uint32Array(256);
+for (let n = 0; n < 256; n++) {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  CRC_TABLE[n] = c >>> 0;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const name = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([name, data])));
+  return Buffer.concat([length, name, data, crc]);
+}
+
+/** A valid static PNG just over the old 64 MiB sniffing limit, kept small in git because it is all zero bytes. */
+function largeStaticPngBytes(): Buffer {
+  const width = 4097;
+  const height = 4096;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const raw = Buffer.alloc(height * (1 + width * 4));
+  const compressed = deflateSync(raw, { level: 0 });
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function changedFileCase(dir: string, name: string, write: (path: string) => void): { git: (...args: string[]) => string; base: string; head: string } {
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  write(join(dir, name));
+  git('add', name);
+  git('commit', '-qm', 'change');
+  return { git, base, head: git('rev-parse', 'HEAD') };
+}
+
+const changedEventNames = ['push', 'pull_request', 'pull_request_target'] as const;
+
+function runChangedEvent(
+  dir: string,
+  git: (...args: string[]) => string,
+  base: string,
+  head: string,
+  eventName: (typeof changedEventNames)[number],
+  extraEnv: Record<string, string> = {},
+) {
+  if (eventName === 'pull_request_target') git('checkout', '-q', base);
+  const eventPath = eventName.startsWith('pull_request') ? writePrEvent(dir, base, head) : '';
+  return runAction(dir, { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, INPUT_PATHS: '', ...extraEnv });
+}
+
+for (const eventName of changedEventNames) {
+  test(`a changed pointer-only APNG file is a warning, not an error (${eventName})`, () => {
+    const dir = join(OUT, `action-lfs-apng-${eventName}`);
+    const c = changedFileCase(dir, 'calm.apng', (path) => writeFileSync(path, writeLfsPointer(calmApngBytes())));
+    const r = runChangedEvent(dir, c.git, c.base, c.head, eventName, { INPUT_SARIF: join(dir, 'out.sarif') });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /::warning file=calm\.apng,title=stillfield could not screen::only a Git LFS pointer, so it is not known whether it is animated/);
+    assert.doesNotMatch(r.stdout, /::error file=calm\.apng/);
+    assert.match(r.summary, /calm\.apng.*NOT SCREENED, only a Git LFS pointer, so it is not known whether it is animated/);
+    assert.match(r.output, /verdict=none/);
+    const sarif = JSON.parse(readFileSync(join(dir, 'out.sarif'), 'utf8'));
+    assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'not-screened' && x.level === 'warning'));
+  });
+
+  test(`a changed dangling APNG symlink is left out (${eventName})`, () => {
+    const dir = join(OUT, `action-dangling-apng-${eventName}`);
+    const c = changedFileCase(dir, 'link.apng', (path) => symlinkSync('missing-target.apng', path));
+    const r = runChangedEvent(dir, c.git, c.base, c.head, eventName);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout + r.summary, /link\.apng/);
+    assert.match(r.output, /verdict=none/);
+  });
+}
+
+function assertManualPngRow(caseName: string, r: ReturnType<typeof runAction>): void {
+  if (caseName === 'static') {
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /PASS static\.png/);
+    assert.match(r.output, /verdict=pass/);
+  } else if (caseName === 'flashing') {
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /FAIL flashing\.png/);
+    assert.match(r.output, /verdict=fail/);
+  } else {
+    assert.equal(r.code, 2, r.stdout + r.stderr);
+    assert.match(r.stdout, /::error file=/);
+  }
+}
+
+const manualPngCases: Array<[string, string, (path: string) => void]> = [
+  ['pointer', 'pointer.png', (path) => writeFileSync(path, writeLfsPointer(flashingApngBytes()))],
+  ['cut', 'cut.png', (path) => writeFileSync(path, staticPngBytes().subarray(0, 60))],
+  ['dangling', 'dangling.png', (path) => symlinkSync('missing-target.png', path)],
+  ['static', 'static.png', (path) => writeFileSync(path, staticPngBytes())],
+  ['flashing', 'flashing.png', (path) => writeFileSync(path, flashingApngBytes())],
+];
+
+for (const eventName of changedEventNames) {
+  for (const [caseName, fileName, write] of manualPngCases) {
+    test(`a hand-set extension list with png stays strict: ${caseName} (${eventName})`, () => {
+      const dir = join(OUT, `action-manual-${caseName}-${eventName}`);
+      const c = changedFileCase(dir, fileName, write);
+      const r = runChangedEvent(dir, c.git, c.base, c.head, eventName, { INPUT_EXTENSIONS: 'gif png' });
+      assertManualPngRow(caseName, r);
+    });
+  }
+}
+
+function writeCalmGif(path: string): void {
+  const bytes = new Uint8Array(1024);
+  const writer = new omggif.GifWriter(bytes, 1, 1, { loop: 0, palette: [0, 0] });
+  writer.addFrame(0, 0, 1, 1, [0], { delay: 50 });
+  writer.addFrame(0, 0, 1, 1, [0], { delay: 50 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
+test('an empty extensions input means the default list', () => {
+  const dir = join(OUT, 'action-empty-extensions');
+  const git = initOneCommitRepo(dir);
+  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  git('add', 'flash.gif');
+  git('commit', '-qm', 'gif');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '', INPUT_EXTENSIONS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash\.gif/);
+});
+
+test('the default extensions written by hand in another order stay strict', () => {
+  const dir = join(OUT, 'action-reordered-extensions');
+  const c = changedFileCase(dir, 'static.png', (path) => writeFileSync(path, staticPngBytes()));
+  const extensions = 'png mp4 mov m4v webm mkv avi gif apng';
+  const r = runChangedEvent(dir, c.git, c.base, c.head, 'push', { INPUT_EXTENSIONS: extensions });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PASS static\.png/);
+  assert.match(r.output, /verdict=pass/);
+});
+
+test('a large static PNG on a missing pull request head is read enough to be skipped', () => {
+  const dir = join(OUT, 'action-large-static-png-head');
+  const c = changedFileCase(dir, 'large.png', (path) => writeFileSync(path, largeStaticPngBytes()));
+  const r = runChangedEvent(dir, c.git, c.base, c.head, 'pull_request_target');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout + r.summary, /large\.png/);
+  assert.match(r.output, /verdict=none/);
+});
+
+test('a changed PNG missing from a sparse checkout is warned about', () => {
+  const dir = join(OUT, 'action-sparse-missing-png');
+  const c = changedFileCase(dir, 'hole.png', (path) => writeFileSync(path, flashingApngBytes()));
+  rmSync(join(dir, 'hole.png'));
+  const r = runChangedEvent(dir, c.git, c.base, c.head, 'push');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning file=hole\.png,title=stillfield could not screen::not present in the checkout, so it is not known whether it is animated/);
+  assert.match(r.summary, /hole\.png.*NOT SCREENED, not present in the checkout, so it is not known whether it is animated/);
+  assert.match(r.output, /verdict=none/);
+});
+
+test('the summary counts files that were not screened beside a pass', () => {
+  const dir = join(OUT, 'action-not-screened-count');
+  const git = initOneCommitRepo(dir);
+  writeCalmGif(join(dir, 'ok.gif'));
+  writeFileSync(join(dir, 'icon.png'), writeLfsPointer(staticPngBytes()));
+  git('add', 'ok.gif', 'icon.png');
+  git('commit', '-qm', 'media');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.output, /verdict=pass/);
+  assert.match(r.summary, /Screened 1 file against WCAG 2\.2 SC 2\.3\.1 \(area rule `wcag`\)\. 1 file was not screened\./);
 });

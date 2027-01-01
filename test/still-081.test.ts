@@ -132,7 +132,7 @@ function makeTrailingTagsUnknownLength(file: string, out: string): void {
 
 function faultLineMatcher(): RegExp {
   const source = readFileSync(new URL('../src/node/ffmpeg.ts', import.meta.url), 'utf8');
-  const raw = /const FAULT = '((?:\\.|[^'])*)';/.exec(source)?.[1];
+  const raw = /const FAULT = '((?:\\.|[^'\\])*)';/.exec(source)?.[1];
   assert.ok(raw, 'FAULT not found');
   const fault = raw.replace(/\\(.)/g, '$1');
   return new RegExp(`^(?:(?:\\[[^\\]]+\\]\\s*)+.*${fault}|Error while decoding)`, 'i');

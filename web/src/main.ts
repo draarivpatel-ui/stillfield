@@ -3,7 +3,7 @@ import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animation
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
-import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
+import { areaChart, fixChart, rateChart, setChartSize } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
 import { cutShort, detectFrameRate, shownTrackId, type CutShort, type FrameRate } from './framerate.ts';
 import { ownRateText } from './messages.ts';
@@ -66,7 +66,7 @@ function show(state: 'empty' | 'busy' | 'error' | 'report'): void {
   for (const id of ['empty', 'busy', 'error', 'report']) $(id).hidden = id !== state;
   $('result').setAttribute('aria-busy', String(state === 'busy'));
   // on narrow screens the result sits under the intake column: bring it into view when the state changes
-  if (state !== lastState && state !== 'empty' && window.matchMedia('(max-width: 860px)').matches) {
+  if (state !== lastState && state !== 'empty' && window.matchMedia('(max-width: 53.75em)').matches) {
     $('result').scrollIntoView({ block: 'start' });
   }
   lastState = state;
@@ -88,6 +88,9 @@ function fail(message: string, cli?: string): void {
   pre.hidden = !cli;
   pre.textContent = cli ?? '';
 }
+
+/** The text size set in the browser, against the usual 16 px. */
+const textScale = () => parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
@@ -1086,7 +1089,7 @@ function select(i: number): void {
   const region = w && snap ? centred(w.region, snap, rep.settings.display) : (w?.region ?? null);
   const still = nearestStill(current.stills, peak, region, rep.settings.display, kind);
   drawStill($('still') as HTMLCanvasElement, still?.before ?? null, still, region, rep.settings.display);
-  drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings);
+  drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings, Math.min(2, textScale()));
   const areaWords = w
     ? changingPlace(w)
       ? `${n0(w.peakArea)} CSS px net changing area, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit; WCAG does not say whether these count`
@@ -1095,10 +1098,10 @@ function select(i: number): void {
   $('field-caption').textContent = w
     ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${areaWords}  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
     : 'No stretch came near the thresholds, so there is no field to map. The still is from the moment with the most flashing.';
-  setChartWidth($('rate-chart').clientWidth);
+  setChartSize($('rate-chart').clientWidth, textScale());
   $('rate-chart').innerHTML = rateChart(rep, selected);
   $('area-chart').innerHTML = areaChart(rep, selected);
-  setChartWidth($('fix-chart').clientWidth);
+  setChartSize($('fix-chart').clientWidth, textScale());
   $('fix-chart').innerHTML = fixChart(rep, current.after);
   // before and after are compared in the middle of the window, once the filter has had time to act
   const mid = w ? (w.start + w.end) / 2 : peak;
@@ -1133,6 +1136,14 @@ function setup(): void {
     if (f) start(f, f.name);
     file.value = '';
   });
+  // the chosen setting as text, for the style sheet to show in full when the text is large
+  for (const pick of document.body.querySelectorAll<HTMLElement>('.pick')) {
+    const select = pick.querySelector('select')!;
+    const write = () => { pick.dataset.value = select.selectedOptions[0].text; };
+    select.addEventListener('change', write);
+    window.addEventListener('pageshow', write); // a browser may bring back an earlier choice
+    write();
+  }
   const drop = $('drop');
   const over = (on: boolean) => (e: DragEvent) => {
     e.preventDefault();
@@ -1196,7 +1207,8 @@ function setup(): void {
 
 setup();
 let resizeTimer = 0;
-window.addEventListener('resize', () => {
+// a new window width changes the size of the charts, and so does a new text size in the browser
+new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => current && !$('report').hidden && select(selected), 150);
-});
+}).observe($('rate-chart'));

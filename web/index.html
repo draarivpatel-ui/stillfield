@@ -51,28 +51,28 @@
     <fieldset class="settings">
       <legend>Settings</legend>
       <label for="display">Shown at</label>
-      <select id="display">
+      <span class="pick"><select id="display">
         <option value="auto" selected>Auto: video full screen, GIF at its size</option>
         <option value="fullscreen">Full screen, 1024 x 768</option>
         <option value="native">Its own pixel size</option>
         <option value="1280x720">Fit in 1280 x 720 CSS px</option>
         <option value="1920x1080">Fit in 1920 x 1080 CSS px</option>
-      </select>
+      </select></span>
       <label for="area">Area rule</label>
-      <select id="area">
+      <span class="pick"><select id="area">
         <option value="wcag" selected>WCAG: 25% of any 10 degree field</option>
         <option value="understanding">Understanding note: 87,296 CSS px</option>
         <option value="frame">Broadcast: 25% of the frame</option>
-      </select>
+      </select></span>
       <label for="fps">Video sample rate</label>
-      <select id="fps">
+      <span class="pick"><select id="fps">
         <option value="auto" selected>Auto: every frame when possible</option>
         <option value="24">24 fps</option>
         <option value="25">25 fps</option>
         <option value="30">30 fps</option>
         <option value="50">50 fps</option>
         <option value="60">60 fps</option>
-      </select>
+      </select></span>
     </fieldset>
 
     <section class="samples" aria-labelledby="samples-title">

@@ -2,10 +2,13 @@
 import type { Report } from '../../src/core/index.ts';
 
 let W = 1000;
+/** How large the browser's text is against the usual 16 px. The room around a drawing grows with it, as in styles.css. */
+let K = 1;
 
 /** Charts are drawn at the width they are shown at, so text keeps its size on every screen. */
-export function setChartWidth(w: number): void {
+export function setChartSize(w: number, textScale: number): void {
   W = Math.max(180, Math.round(w));
+  K = textScale;
 }
 
 interface Frame {
@@ -49,8 +52,10 @@ function stepPath(t: number[], v: number[], x: (t: number) => number, y: (v: num
 
 function timeTicks(duration: number): number[] {
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
-  const maxTicks = Math.max(3, Math.floor(W / 80));
-  const step = steps.find((s) => duration / s <= maxTicks) ?? 600;
+  const maxTicks = Math.max(3, Math.floor(W / (80 * K)));
+  // with large text three ticks can be too many: the longest label, in 11 px mono, needs its own width and a gap
+  const fits = (s: number) => (s / duration) * (W - 66 * K) >= (6.6 * Math.max(...[s, Math.floor(duration / s) * s].map((t) => fmtT(t).length)) + 6) * K;
+  const step = steps.find((s) => duration / s <= maxTicks && (K <= 1 || fits(s))) ?? 600;
   const out: number[] = [];
   for (let t = 0; t <= duration + 1e-9; t += step) out.push(Math.round(t * 100) / 100);
   return out;
@@ -68,19 +73,19 @@ interface Frame2 {
 }
 
 function frame(duration: number, yMax: number, h: number, yTicks: number[], yFmt: (v: number) => string, lane: boolean) {
-  const pad = { l: 44, r: 22, t: 8, b: lane ? 42 : 24 };
+  const pad = { l: 44 * K, r: 22 * K, t: 8 * K, b: (lane ? 42 : 24) * K };
   const x = (t: number) => pad.l + (t / Math.max(duration, 1e-6)) * (W - pad.l - pad.r);
   const y = (v: number) => pad.t + (1 - Math.min(v, yMax) / yMax) * (h - pad.t - pad.b);
   let svg = '';
   for (const v of yTicks) {
     svg += `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/>`;
-    svg += `<text class="tick" x="${pad.l - 8}" y="${y(v) + 4}" text-anchor="end">${yFmt(v)}</text>`;
+    svg += `<text class="tick" x="${pad.l - 8 * K}" y="${y(v) + 4 * K}" text-anchor="end">${yFmt(v)}</text>`;
   }
   const base = h - pad.b;
   svg += `<line class="axis" x1="${pad.l}" x2="${W - pad.r}" y1="${base}" y2="${base}"/>`;
   for (const t of timeTicks(duration)) {
     svg += `<line class="axis" x1="${x(t)}" x2="${x(t)}" y1="${base}" y2="${base + 4}"/>`;
-    svg += `<text class="tick" x="${x(t)}" y="${base + 16}" text-anchor="middle">${fmtT(t)}</text>`;
+    svg += `<text class="tick" x="${x(t)}" y="${base + 16 * K}" text-anchor="middle">${fmtT(t)}</text>`;
   }
   return { x, y, svg, pad, base };
 }
@@ -100,8 +105,10 @@ export function rateChart(rep: Report, selected: number): string {
   const f = bucket(tl.t, tl.generalFlashes, tl.redFlashes);
   const peak = Math.max(4, ...f.a, ...f.b);
   const yMax = Math.ceil(peak + 0.5);
-  const ticks = Array.from({ length: yMax + 1 }, (_, i) => i).filter((v) => yMax <= 6 || v % 2 === 0);
-  const h = 220;
+  let every = yMax <= 6 ? 1 : 2;
+  while ((170 / yMax) * every < 10 * K) every *= 2;
+  const ticks = Array.from({ length: yMax + 1 }, (_, i) => i).filter((v) => v % every === 0);
+  const h = 170 + 50 * K;
   const { x, y, svg, pad, base } = frame(dur, yMax, h, ticks, (v) => String(v), true);
   let body = bands(rep, selected, x, pad.t, base) + svg;
   body += `<path class="general" d="${stepPath(f.t, f.a, x, y, true, dur)}"/>`;
@@ -111,7 +118,7 @@ export function rateChart(rep: Report, selected: number): string {
   rep.worstWindows.forEach((w, i) => {
     const x0 = x(w.start);
     const x1 = Math.max(x0 + 2, x(w.end));
-    body += `<rect class="lane${w.level === 'warn' ? ' warn' : ''}" x="${x0}" y="${h - 14}" width="${x1 - x0}" height="${i === selected ? 8 : 5}" rx="1"/>`;
+    body += `<rect class="lane${w.level === 'warn' ? ' warn' : ''}" x="${x0}" y="${h - 14 * K}" width="${x1 - x0}" height="${i === selected ? 8 : 5}" rx="1"/>`;
   });
   const label = `Flashes per second over an area above the limit across ${dur.toFixed(1)} s: general peak ${rep.general.maxFlashesPerSecond}, red peak ${rep.red.maxFlashesPerSecond}; the limit is 3.`;
   return wrap(h, label, body);
@@ -129,7 +136,7 @@ export function areaChart(rep: Report, selected: number): string {
   const peak = Math.max(120, ...f.a, ...f.b);
   const yMax = Math.ceil(peak / 50) * 50;
   const ticks = [0, 100, ...(yMax > 200 ? [yMax] : [])];
-  const h = 130;
+  const h = 98 + 32 * K;
   const { x, y, svg, pad, base } = frame(dur, yMax, h, ticks, (v) => `${v}%`, false);
   let body = bands(rep, selected, x, pad.t, base) + svg;
   body += `<path class="general" d="${stepPath(f.t, f.a, x, y, true, dur)}"/>`;
@@ -146,7 +153,7 @@ export function fixChart(before: Report, after: Report): string {
   const fa = bucket(ta.t, ta.generalFlashes, ta.redFlashes);
   const yMax = Math.ceil(Math.max(4, ...fb.a, ...fa.a, ...fa.b) + 0.5);
   const ticks = [0, 3, yMax];
-  const h = 150;
+  const h = 118 + 32 * K;
   const { x, y, svg, pad } = frame(dur, yMax, h, ticks, (v) => String(v), false);
   let body = svg;
   body += `<path class="general" style="fill-opacity:.18" d="${stepPath(fb.t, fb.a, x, y, true, dur)}"/>`;

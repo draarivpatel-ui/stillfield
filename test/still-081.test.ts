@@ -172,17 +172,17 @@ test('an unknown-length Tags element in a live-style WebM is complete', () => {
   const probeRun = spawnSync('ffmpeg', ['-v', 'info', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
   assert.equal(probeRun.status, 0, probeRun.stderr.slice(-500));
   assert.match(probeRun.stderr, /Found unknown-length element 0x1254c367 other than a cluster/i);
-  assert.notMatch(probeRun.stderr, /exceeds containing master element|invalid as first byte of an EBML number/i);
+  assert.doesNotMatch(probeRun.stderr, /exceeds containing master element|invalid as first byte of an EBML number/i);
   passingVideo(file);
 
   const matcher = faultLineMatcher();
   assert.match('[matroska,webm @ 0x1] Element with ID 0xA at pos. 0x0 has unknown length, yet the length of an element of its type must be known.', matcher);
   assert.match('[matroska,webm @ 0x1] Found unknown-length element with ID 0xA at pos. 0x0 for which no syntax for parsing is available.', matcher);
-  assert.notMatch('[matroska,webm @ 0x1] Found unknown-length element 0x1254C367 other than a cluster at 0x1b2. Spec-incompliant, but parsing will nevertheless be attempted.', matcher);
+  assert.doesNotMatch('[matroska,webm @ 0x1] Found unknown-length element 0x1254C367 other than a cluster at 0x1b2. Spec-incompliant, but parsing will nevertheless be attempted.', matcher);
   assert.match('[matroska,webm @ 0x1] Invalid element', matcher);
-  assert.notMatch('[aac @ 0x1] invalid element channel count', matcher);
+  assert.doesNotMatch('[aac @ 0x1] invalid element channel count', matcher);
   assert.match('[matroska,webm @ 0x1] Read error at pos. 1 (0x1)', matcher);
-  assert.notMatch('[vorbis @ 0x1] Bitstream overread error', matcher);
+  assert.doesNotMatch('[vorbis @ 0x1] Bitstream overread error', matcher);
 });
 
 test('repair uses the final hold of the selected video track on older ffmpeg', () => {

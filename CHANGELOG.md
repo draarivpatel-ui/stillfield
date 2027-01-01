@@ -3,6 +3,7 @@
 ## Unreleased
 
 Matroska cluster and block damage reported by ffmpeg itself now makes a video incomplete instead of passing silently.
+Repair of a Matroska or WebM file whose default video is not the first video now uses the selected track when preserving the final frame hold on older ffmpeg.
 
 ## 0.8.0
 

@@ -87,3 +87,23 @@ test('zero-filled holes in a finished Matroska file are incomplete', (t) => {
   }
 });
 
+test('repair uses the final hold of the selected video track on older ffmpeg', () => {
+  const held = join(OUT, '081-multi-held.mkv');
+  const side = join(OUT, '081-multi-side.mkv');
+  const input = join(OUT, '081-multi-input.mkv');
+  const output = join(OUT, '081-multi-output.mkv');
+  writeHeldLastFrameMkv(held);
+  ffGen('-f', 'lavfi', '-i', 'testsrc=s=32x32:r=10:d=3', '-frames:v', '30', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', side);
+  ffGen('-i', side, '-i', held, '-map', '0:v', '-map', '1:v', '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', input);
+  const info = probe(input);
+  assert.equal(info.streamIndex, 1);
+  assert.equal(info.videoStreams, 2);
+  passingVideo(input);
+
+  const fixed = runCli([input, '--fix', '--fix-out', output, '--json']);
+  assert.equal(fixed.code, 0, fixed.stderr + fixed.stdout.slice(0, 300));
+  const before = packetTimes(input, '1').at(-1)![1];
+  const after = packetTimes(output, 'v:0').at(-1)![1];
+  assert.ok(Math.abs(after - before) < 0.02, `final hold: input ${before}, output ${after}`);
+});
+

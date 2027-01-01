@@ -758,7 +758,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;

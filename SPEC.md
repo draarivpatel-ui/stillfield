@@ -107,6 +107,7 @@ screen." Defaults, each overridable with `--display WxH` (CSS px):
 - Video files: fitted inside the 1024 x 768 reference screen (full screen at the WCAG reference size). A 16:9 video
   is assessed at 1024 x 576 CSS px.
 - GIFs and image sequences: their own pixel size, 1 image px = 1 CSS px (how a page shows an `<img>` by default).
+  GIF bytes under a `.webp` name are the one exception: automatic display fits the picture inside the 1024 x 768 reference screen when that is larger, because 0.8.1 read that name through the video path and the stricter answer is kept.
 - Web pages: the viewport in CSS px (default 1024 x 768, device scale factor 1).
 
 `--display WxH` in the CLI, the Action and the MCP tool means the content is shown at exactly W x H CSS px (it is
@@ -254,7 +255,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   A file ffprobe cannot open stays loud. A file cut off before its video track can open as a file with no video and is
   then skipped, and so is a GIF cut right after its first picture. On the command line a one-picture GIF named `.png`, `.apng`,
   `.webp` or `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
-  decide those files.
+  decide those files. GIF bytes under a video name such as `.mp4`, `.webm` or `.mov` are not detected and still go through ffmpeg once, as in 0.8.1.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
   while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the
@@ -461,7 +462,7 @@ of the written file names the labels written.
 
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
-not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, refuses a GIF stored under another name before any output is written, writes to a temporary file of its own next to the output and moves it
+not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, refuses a GIF stored under a `.webp`, `.png` or `.apng` name before any output is written, writes to a temporary file of its own next to the output and moves it
 into place only after it was written and screened (a failure deletes only that temporary file), says when the
 written file could not be screened in full (exit 2), copies MP4 friendly
 audio and re-encodes other audio to AAC, and keeps a GIF's loop count (a GIF that plays once is written to play

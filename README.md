@@ -57,7 +57,7 @@ stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screen
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
 
-Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful WebP file with a `.webp` name gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused. A GIF or video saved under a `.png` or `.apng` name is now checked too, and a GIF saved under a `.webp` name is decoded as a looping GIF ([SPEC.md](SPEC.md) lists which).
+Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful WebP file with a `.webp` name gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused. A GIF or video saved under a `.png` or `.apng` name is now checked too. A GIF saved under a `.webp` name is decoded as a looping GIF, and automatic sizing fits it inside the 1024 x 768 reference screen when that is larger than its own size ([SPEC.md](SPEC.md) lists which formats are recognised).
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
@@ -73,7 +73,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 
 | Option | Meaning |
 | --- | --- |
-| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
+| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. GIF bytes under a `.webp` name are fitted inside the reference screen when that is larger. Also `native`, `fullscreen`. |
 | `--crop <part>` | Local files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |

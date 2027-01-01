@@ -1272,6 +1272,112 @@ test('missing head git objects keep their special entry behavior', () => {
   assert.match(wrong.stdout, /not in the checkout and could not be fetched/);
 });
 
+
+function gitInput(cwd: string, args: string[], input: Buffer): string {
+  const r = spawnSync('git', args, { cwd, input });
+  assert.equal(r.status, 0, r.stderr.toString());
+  return r.stdout.toString().trim();
+}
+
+function hashBlob(cwd: string, bytes: Buffer): string {
+  return gitInput(cwd, ['hash-object', '-w', '--stdin'], bytes);
+}
+
+function writeBlobTree(cwd: string, entries: Array<{ oid: string; name: Buffer }>): string {
+  const input = Buffer.concat(entries.map((entry) => Buffer.concat([
+    Buffer.from(`100644 blob ${entry.oid}\t`, 'utf8'),
+    entry.name,
+    Buffer.from([0]),
+  ])));
+  return gitInput(cwd, ['mktree', '-z'], input);
+}
+
+function commitBlobTree(git: (...args: string[]) => string, base: string, entries: Array<{ oid: string; name: Buffer }>, message: string): string {
+  const cwd = git('rev-parse', '--show-toplevel');
+  const tree = writeBlobTree(cwd, entries);
+  return git('commit-tree', tree, '-p', base, '-m', message);
+}
+
+test('missing head names that are not valid UTF-8 cannot share another file\'s bytes', () => {
+  const dir = join(OUT, 'action-commit-invalid-utf8-names');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  const flashing = hashBlob(dir, flashingApngBytes());
+  const still = hashBlob(dir, staticPngBytes());
+  const head = commitBlobTree(git, base, [
+    { oid: flashing, name: Buffer.concat([Buffer.from('a'), Buffer.from([0xe8]), Buffer.from('.png')]) },
+    { oid: still, name: Buffer.concat([Buffer.from('a'), Buffer.from([0xe9]), Buffer.from('.png')]) },
+  ], 'names outside UTF-8');
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const missing = r.stdout.split('could not read a�.png').length - 1;
+  assert.equal(missing, 2, r.stdout);
+  assert.doesNotMatch(r.stdout, /PASS a/);
+});
+
+test('a duplicate missing-head tree entry keeps the first entry', () => {
+  const dir = join(OUT, 'action-commit-duplicate-entry');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  const flashing = hashBlob(dir, flashingApngBytes());
+  const still = hashBlob(dir, staticPngBytes());
+  const head = commitBlobTree(git, base, [
+    { oid: flashing, name: Buffer.from('dup.png') },
+    { oid: still, name: Buffer.from('dup.png') },
+  ], 'duplicate entry');
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL dup\.png/);
+});
+
+test('a missing-head blob reader starts again after a partial clone fetch fails', () => {
+  const root = join(OUT, 'action-commit-partial-clone-restart');
+  rmSync(root, { recursive: true, force: true });
+  const origin = join(root, 'origin');
+  const gitOrigin = initOneCommitRepo(origin);
+  const base = gitOrigin('rev-parse', 'HEAD');
+  gitOrigin('config', 'uploadpack.allowFilter', 'true');
+  const missingOne = staticPngBytes();
+  const localFlash = flashingApngBytes();
+  const missingTwo = staticPngBytes();
+  const localPass = calmApngBytes();
+  const files: Array<[string, Buffer]> = [
+    ['a-missing.png', missingOne],
+    ['b-local-flash.png', localFlash],
+    ['c-missing.png', missingTwo],
+    ['d-local-pass.png', localPass],
+  ];
+  for (const [name, bytes] of files) writeFileSync(join(origin, name), bytes);
+  gitOrigin('add', ...files.map(([name]) => name));
+  gitOrigin('commit', '-qm', 'pictures');
+  const head = gitOrigin('rev-parse', 'HEAD');
+  const missingOneOid = gitOrigin('rev-parse', `${head}:a-missing.png`);
+  const missingTwoOid = gitOrigin('rev-parse', `${head}:c-missing.png`);
+
+  const clone = join(root, 'clone');
+  gitAt(root)('clone', '-q', '--filter=blob:none', '--no-checkout', `file://${origin}`, clone);
+  const git = gitAt(clone);
+  git('checkout', '-q', base);
+  const localFlashOid = hashBlob(clone, localFlash);
+  const localPassOid = hashBlob(clone, localPass);
+  rmSync(origin, { recursive: true, force: true });
+  assert.equal(spawnSync('git', ['cat-file', '-e', localFlashOid], { cwd: clone }).status, 0);
+  assert.equal(spawnSync('git', ['cat-file', '-e', localPassOid], { cwd: clone }).status, 0);
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', missingOneOid], { cwd: clone }).status, 0);
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', missingTwoOid], { cwd: clone }).status, 0);
+
+  const event = writePrEvent(clone, base, head);
+  const r = runAction(clone, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /could not read a-missing\.png/);
+  assert.match(r.stdout, /FAIL b-local-flash\.png/);
+  assert.match(r.stdout, /could not read c-missing\.png/);
+  assert.match(r.stdout, /PASS d-local-pass\.png/);
+  assert.ok(r.stdout.indexOf('could not read a-missing.png') < r.stdout.indexOf('FAIL b-local-flash.png'), r.stdout);
+});
+
 test('an empty extensions input means the default list', () => {
   const dir = join(OUT, 'action-empty-extensions');
   const git = initOneCommitRepo(dir);

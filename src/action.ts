@@ -153,6 +153,10 @@ class CatFileBatch {
     this.child.stdin.on('error', () => this.failAll());
   }
 
+  get dead(): boolean {
+    return this.failed;
+  }
+
   read(oid: string): Promise<Buffer | null> {
     if (this.failed || this.closed) return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -270,7 +274,9 @@ class CommitReader {
       const tab = item.indexOf(9);
       const meta = /^(\d+) (\S+) ([0-9a-f]+)$/.exec(item.subarray(0, tab).toString('utf8'));
       if (!meta) continue;
-      const path = item.subarray(tab + 1).toString('utf8');
+      const rawPath = item.subarray(tab + 1);
+      const path = rawPath.toString('utf8');
+      if (!Buffer.from(path, 'utf8').equals(rawPath) || this.entries.has(path)) continue;
       this.entries.set(path, { mode: meta[1], type: meta[2], oid: meta[3] });
     }
   }
@@ -280,7 +286,7 @@ class CommitReader {
   }
 
   blob(oid: string): Promise<Buffer | null> {
-    this.batch ??= new CatFileBatch();
+    if (!this.batch || this.batch.dead) this.batch = new CatFileBatch();
     return this.batch.read(oid);
   }
 

@@ -743,7 +743,7 @@ function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
 
 /** Timestamps for analysing an animated image while looping, with a final hold marker. */
 function loopAnimationFrames(animation: WebAnimation): { frame: number; t: number }[] {
-  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.truncated || animation.memoryLimited ? 1 : animation.plays);
+  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.memoryLimited ? 1 : animation.plays);
 }
 
 async function sendAnimationFrames(

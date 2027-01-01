@@ -448,7 +448,7 @@ export function loopGifFrames(
   minLoops = 2,
 ): { frame: number; t: number }[] {
   const total = gif.delays.reduce((a, b) => a + b, 0);
-  const loops = gif.truncated ? 1 : gifPlaybackLoops(gif.frames.length, total, gif.loopCount, minSeconds, minLoops);
+  const loops = gifPlaybackLoops(gif.frames.length, total, gif.loopCount, minSeconds, minLoops);
   const out: { frame: number; t: number }[] = [];
   let t = 0;
   for (let l = 0; l < loops; l++) {

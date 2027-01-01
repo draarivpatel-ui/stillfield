@@ -267,7 +267,7 @@ function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptio
   const d = resolveDisplay(display, contentWidth, contentHeight, animation.kind);
   const loop = opts.loop ?? true;
   const total = animation.delays.reduce((a, b) => a + b, 0);
-  const playLoops = animation.truncated ? 1 : animationPlaybackLoops(animation.frameCount, total, loop ? animation.plays : 1);
+  const playLoops = animationPlaybackLoops(animation.frameCount, total, loop ? animation.plays : 1);
   const endTime = playLoops * total;
   const notes: string[] = [];
   if (loop && animation.looping && animation.frameCount > 1 && playLoops > 1) {

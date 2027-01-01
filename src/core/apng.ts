@@ -1282,5 +1282,5 @@ export function loopApngFrames(
   minSeconds = 6,
   minLoops = 2,
 ): { frame: number; t: number }[] {
-  return animationLoopTimestamps(apng.frames.length, apng.delays, apng.truncated || apng.memoryLimited ? 1 : apng.numPlays, minSeconds, minLoops);
+  return animationLoopTimestamps(apng.frames.length, apng.delays, apng.memoryLimited ? 1 : apng.numPlays, minSeconds, minLoops);
 }

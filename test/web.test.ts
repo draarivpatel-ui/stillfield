@@ -132,6 +132,32 @@ test('a looping failing APNG dropped on the page fails without being played', as
 });
 
 
+test('a two-picture looping GIF or APNG missing only its end fails on the page', async () => {
+  const frames = [0, 1].map((i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }));
+  const apng = makeApngRgba(200, 200, frames).slice(0, -12);
+  const buf = new Uint8Array(1 << 20);
+  const g = new omggif.GifWriter(buf as unknown as number[], 200, 200, { loop: 0 });
+  const palette = [0x000000, 0xffffff];
+  g.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(0), { palette, delay: 10 });
+  g.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(1), { palette, delay: 10 });
+  const gif = buf.slice(0, g.end() - 1);
+  for (const [name, bytes] of [['web-two-cut.png', apng], ['web-two-cut.gif', gif]] as const) {
+    const file = join(OUT, name);
+    await writeFile(file, bytes);
+    const r = await dropFile(file);
+    assert.deepEqual(r.errors, [], name);
+    assert.equal(r.verdict, 'Fail', `${name}: ${r.reasons}`);
+    assert.match(r.reasons, /incomplete|cut short|does not end with its trailer/i, name);
+    assert.match(r.mediaLine, /looping/i, `${name}: ${r.mediaLine}`);
+  }
+});
+
+
 test('a memory-limited looping APNG is not joined at the missing seam', async () => {
   // Sixty-four 1024x1024 frames exactly fill the page's 256 MiB decoded-picture budget. This file has 128 frames,
   // so the second half is never materialised. Two white pictures at the start are too far from their honest repeat

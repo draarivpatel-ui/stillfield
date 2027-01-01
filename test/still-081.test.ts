@@ -217,3 +217,10 @@ test('the README names a tested MP4 copy command for a delayed Matroska picture'
   assert.match(refused.stderr, /Could not find tag for codec vp8/i);
   assert.match(refused.stderr, /codec not currently supported in container/i);
 });
+
+test('the changelog uses the plain 0.8.1 wording', () => {
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+  assert.match(changelog, /Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports that part of the file is broken\. Before, some files with long runs of zeros could pass\./);
+  assert.match(changelog, /With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does\./);
+  assert.match(changelog, /tested MP4 stream-copy workaround for some files/);
+});

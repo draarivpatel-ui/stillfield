@@ -54,11 +54,12 @@ function magenta(r: number, g: number, b: number): boolean {
 }
 
 /** Dark writing inside one magenta rectangle. The report's pictures and chart places are painted magenta for this check. */
-function writingInsidePictures(pngPath: string, label: string, pageNumber: number): string[] {
+function writingInsidePictures(pngPath: string, label: string, pageNumber: number): { bad: string[]; rectangles: number } {
   const png = PNG.sync.read(readFileSync(pngPath));
   const { width: w, height: h, data } = png;
   const seen = new Uint8Array(w * h);
   const bad: string[] = [];
+  let rectangles = 0;
   const ink = (i: number) => {
     const p = i * 4;
     return magenta(data[p], data[p + 1], data[p + 2]);
@@ -90,6 +91,7 @@ function writingInsidePictures(pngPath: string, label: string, pageNumber: numbe
       }
     }
     if (count < 80) continue;
+    rectangles++;
     let dark = 0;
     for (let y = yMin + 2; y <= yMax - 2; y++) {
       for (let x = xMin + 2; x <= xMax - 2; x++) {
@@ -101,14 +103,15 @@ function writingInsidePictures(pngPath: string, label: string, pageNumber: numbe
       bad.push(`${label} page ${pageNumber}: ${dark} dark pixels inside a picture or chart rectangle at x ${xMin}-${xMax}, y ${yMin}-${yMax}`);
     }
   }
-  return bad;
+  return { bad, rectangles };
 }
 
-function pictureOverlaps(dir: string, prefix: string, label: string): string[] {
+function pictureOverlaps(dir: string, prefix: string, label: string): { bad: string[]; rectangles: number } {
   const pages = readdirSync(dir)
     .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.png'))
     .sort((a, b) => Number(/-(\d+)\.png$/.exec(a)?.[1]) - Number(/-(\d+)\.png$/.exec(b)?.[1]));
-  return pages.flatMap((f, i) => writingInsidePictures(join(dir, f), label, i + 1));
+  const scans = pages.map((f, i) => writingInsidePictures(join(dir, f), label, i + 1));
+  return { bad: scans.flatMap((scan) => scan.bad), rectangles: scans.reduce((n, scan) => n + scan.rectangles, 0) };
 }
 
 const popplerMissing = ['pdftotext', 'pdftoppm'].some((command) => spawnSync(command, ['-v'], { stdio: 'ignore' }).error);
@@ -161,7 +164,9 @@ test('a printed report does not write texts or pictures over each other at 16, 2
           const pdfPath = join(dir, `${prefix}.pdf`);
           writeFileSync(pdfPath, pdf);
           execFileSync('pdftoppm', ['-png', '-r', '72', pdfPath, join(dir, prefix)]);
-          bad.push(...pictureOverlaps(dir, prefix, label));
+          const scan = pictureOverlaps(dir, prefix, label);
+          if (scan.rectangles !== 7) bad.push(`${label}: ${scan.rectangles} painted picture or chart rectangles, not 7`);
+          bad.push(...scan.bad);
         }
       }
     }

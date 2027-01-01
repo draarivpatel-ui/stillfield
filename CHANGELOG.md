@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 The web page now follows the text size set in the browser. Before, it ignored it, and where a browser enlarged the text anyway, the page scrolled sideways on phones. At 150% and 200% the page no longer scrolls sideways at any width measured from 320 to 1440 px, and the numbers in the charts and the field map grow too. Long commands and the table of worst windows still scroll sideways in their own boxes.
 The chosen settings are shown in full on a phone with large text, and the charts are drawn again when the text size changes under an open report. Stop no longer moves when the first progress comes in, also with large text.

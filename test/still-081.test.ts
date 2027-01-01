@@ -74,7 +74,7 @@ function makeElementUnknownLength(file: string, out: string, idHex: string): voi
   let width = 1;
   while (width <= 8 && !(first & (1 << (8 - width)))) width++;
   assert.ok(width <= 8, 'invalid EBML size');
-  bytes[sizeAt] = (1 << (8 - width)) - 1;
+  bytes[sizeAt] = (1 << (9 - width)) - 1;
   bytes.fill(0xff, sizeAt + 1, sizeAt + width);
   writeFileSync(out, bytes);
 }
@@ -113,9 +113,8 @@ test('zero-filled holes in a finished Matroska file are incomplete', (t) => {
 test('an unknown-length Tags element in a live-style WebM is complete', () => {
   const plain = join(OUT, '081-live-tags-plain.webm');
   const file = join(OUT, '081-live-tags.webm');
-  ff('-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=10:d=4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4',
-    '-map', '0:v', '-map', '1:a', ...passthroughArgs(), '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k',
-    '-c:a', 'libvorbis', '-metadata', 'title=live', plain);
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=10:d=4', ...passthroughArgs(),
+    '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k', '-metadata', 'comment=live', plain);
   makeElementUnknownLength(plain, file, '1254c367');
   const probeRun = spawnSync('ffmpeg', ['-v', 'info', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
   assert.equal(probeRun.status, 0, probeRun.stderr.slice(-500));

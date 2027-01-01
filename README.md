@@ -120,7 +120,7 @@ An animated PNG over 16,777,216 pixels is refused with exit 2.
 A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 
 Inputs: `paths` (one file or glob a line; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set. With a different order, Stillfield tries to check every matching file, including still pictures. With the exact default list in changed file mode, PNG and WebP files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
-It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
+It writes a job summary table, file annotations and a SARIF file, and sets `verdict` and `sarif`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
 Use the `pull_request` event as above. `pull_request_target` works too, but there ffmpeg reads media from a fork in a

@@ -17,7 +17,7 @@ inputs:
     required: false
     default: wcag
   display:
-    description: Size the media is shown at, CSS px (like 1280x720), or auto, native, fullscreen.
+    description: Size the media is shown at, CSS px (like 1280x720). auto is the default, native is its own size, fullscreen fits inside the 1024 x 768 reference and keeps the shape.
     required: false
     default: auto
   fail-on:

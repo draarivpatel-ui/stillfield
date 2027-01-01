@@ -1,0 +1,190 @@
+// End to end marker output: real media through the CLI and ffmpeg-written frame rates.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { OUT, runCli, writeClip, writePngFolder } from './helpers.ts';
+import { writeVariableRateClip } from './vfr-media.ts';
+
+function rateNumber(rate: string): number {
+  const parts = rate.split('/').map(Number);
+  return parts.length === 2 ? parts[0] / parts[1] : parts[0];
+}
+
+/** A full frame black and white alternation encoded at the exact rate asked for. */
+export function writeRateFlashClip(root: string, rate: string, seconds = 3, toggle = 3, delayed = false): string {
+  const tag = rate.replace(/[^a-z0-9]+/gi, '_');
+  const file = join(root, `marker-flash-${tag}${delayed ? '-offset-final' : ''}.mp4`);
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const fps = rateNumber(rate);
+  const count = Math.ceil(seconds * fps);
+  const frames: Buffer[] = [];
+  for (let i = 0; i < count; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (Math.floor(i / toggle) % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, `marker-flash-${tag}.rgb`);
+  const plain = join(root, `marker-flash-${tag}-plain.mp4`);
+  writeFileSync(raw, Buffer.concat(frames));
+  const timescale = rate.includes('/') ? rate.split('/')[0] : String(rateNumber(rate));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', rate, '-i', raw,
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', timescale, '-use_editlist', '0', plain], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  if (!delayed) {
+    const rename = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', file], { encoding: 'utf8' });
+    assert.equal(rename.status, 0, rename.stderr);
+    return file;
+  }
+  const offset = file;
+  const sound = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=d=${seconds}`, '-itsoffset', '0.4', '-i', plain,
+    '-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', offset], { encoding: 'utf8' });
+  assert.equal(sound.status, 0, sound.stderr);
+  return offset;
+}
+
+function firstCueTimes(srt: string): [number, number] {
+  const line = srt.split(/\r?\n/).find((x) => x.includes('-->'));
+  assert.ok(line, srt);
+  const times = [...line.matchAll(/(\d+):(\d+):(\d+),(\d+)/g)].map((m) => Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000);
+  assert.equal(times.length, 2, line);
+  return [times[0], times[1]];
+}
+
+test('a wrong marker extension is refused before screening starts', () => {
+  const output = join(OUT, 'markers.txt');
+  const r = runCli(['missing-input.mp4', '--markers', output]);
+  assert.equal(r.code, 2);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /--markers needs a filename ending in \.srt or \.edl/);
+  assert.doesNotMatch(r.stderr, /missing-input\.mp4/);
+  assert.equal(existsSync(output), false);
+});
+
+test('SRT markers follow real failure times and ffmpeg reads the file back', async () => {
+  const file = await writeClip('fail-full-4hz', '.mp4');
+  const out = join(OUT, 'fail-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+  assert.ok(failure, 'the proof clip should fail');
+  const srt = readFileSync(out, 'utf8');
+  const [start, end] = firstCueTimes(srt);
+  assert.ok(Math.abs(start - failure.start) <= 0.001, `${start} != ${failure.start}`);
+  assert.ok(Math.abs(end - failure.end) <= 0.001, `${end} != ${failure.end}`);
+  assert.match(srt, /4 general \(luminance\) flashes per second/);
+  const readBack = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 'null', '-'], { encoding: 'utf8' });
+  assert.equal(readBack.status, 0, readBack.stderr);
+});
+
+test('passing and warning-only inputs write empty marker files', async () => {
+  for (const [name, clipName] of [['pass', 'pass-full-2hz'], ['warn', 'warn-extended-2.5hz']] as const) {
+    const file = await writeClip(clipName, '.gif');
+    const out = join(OUT, `${name}-markers.srt`);
+    const r = runCli([file, '--markers', out]);
+    assert.notEqual(r.code, 2, r.stderr);
+    assert.equal(readFileSync(out, 'utf8'), '', name);
+  }
+});
+
+test('an incomplete screening says so inside the marker file', async () => {
+  const file = await writeClip('fail-full-4hz', '.mp4');
+  const out = join(OUT, 'partial-markers.srt');
+  const r = runCli([file, '--markers', out, '--max-seconds', '1.2']);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(readFileSync(out, 'utf8'), /this screening is not complete/);
+});
+
+test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {
+  for (const [rate, drop] of [['24000/1001', false], ['30000/1001', true], ['60000/1001', true]] as const) {
+    const file = writeRateFlashClip(OUT, rate);
+    const out = join(OUT, `rate-${rate.replace(/[^a-z0-9]+/gi, '_')}.edl`);
+    const r = runCli([file, '--markers', out]);
+    assert.equal(r.code, 1, r.stderr);
+    const edl = readFileSync(out, 'utf8');
+    assert.match(edl, drop ? /FCM: DROP FRAME/ : /FCM: NON-DROP FRAME/, rate);
+    assert.match(edl, drop ? /\d\d:\d\d:\d\d;\d\d/ : /\d\d:\d\d:\d\d:\d\d/, rate);
+  }
+});
+
+test('a video whose first picture is delayed still starts its markers at playback zero', () => {
+  const file = writeRateFlashClip(OUT, '24', 3, 3, true);
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.ok(Number(probe.stdout.trim().split('\n')[0]) > 0.1, probe.stdout);
+  const out = join(OUT, 'delayed-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const [start] = firstCueTimes(readFileSync(out, 'utf8'));
+  assert.ok(start < 1, `marker starts at ${start}`);
+});
+
+test('variable frame rate times come from the pictures, not the average rate', () => {
+  const dir = join(OUT, 'marker-vfr');
+  mkdirSync(dir, { recursive: true });
+  const file = writeVariableRateClip(dir);
+  const out = join(OUT, 'vfr-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.notEqual(r.code, 2, r.stderr);
+  if (r.code === 1) {
+    const report = JSON.parse(r.stdout);
+    const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+    const [start, end] = firstCueTimes(readFileSync(out, 'utf8'));
+    assert.ok(Math.abs(start - failure.start) <= 0.001);
+    assert.ok(Math.abs(end - failure.end) <= 0.001);
+  } else {
+    assert.equal(readFileSync(out, 'utf8'), '');
+  }
+});
+
+test('GIF and PNG folder inputs write markers with their own picture times', async () => {
+  const gif = await writeClip('fail-full-4hz', '.gif');
+  const gifOut = join(OUT, 'gif-markers.srt');
+  assert.equal(runCli([gif, '--markers', gifOut]).code, 1);
+  assert.match(readFileSync(gifOut, 'utf8'), /-->/);
+
+  const folder = writePngFolder('fail-full-4hz');
+  const folderOut = join(OUT, 'folder-markers.srt');
+  const r = runCli([folder, '--fps', '24', '--markers', folderOut]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(readFileSync(folderOut, 'utf8'), /-->/);
+});
+
+test('--fix writes markers for the input before filtering, not for the repaired copy', async () => {
+  const file = await writeClip('fail-full-4hz', '.gif');
+  const fixed = join(OUT, 'marker-fixed.gif');
+  const out = join(OUT, 'fix-markers.srt');
+  const r = runCli([file, '--fix', '--fix-out', fixed, '--markers', out]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(readFileSync(out, 'utf8'), /4 general \(luminance\) flashes per second/);
+});
+
+test('several inputs write one named marker file for each input, never over one another', async () => {
+  const first = await writeClip('fail-full-4hz', '.gif');
+  const second = await writeClip('pass-full-2hz', '.gif');
+  const given = join(OUT, 'batch-markers.srt');
+  const r = runCli([first, second, '--markers', given]);
+  assert.equal(r.code, 1, r.stderr);
+  const one = join(OUT, 'batch-markers.1.fail-full-4hz.srt');
+  const two = join(OUT, 'batch-markers.2.pass-full-2hz.srt');
+  assert.equal(existsSync(given), false, 'the batch template itself is not one input output');
+  assert.match(readFileSync(one, 'utf8'), /-->/);
+  assert.equal(readFileSync(two, 'utf8'), '');
+  assert.match(r.stderr, /batch-markers\.1\.fail-full-4hz\.srt/);
+  assert.match(r.stderr, /batch-markers\.2\.pass-full-2hz\.srt/);
+});
+
+test('marker paths join the output overwrite checks', async () => {
+  const file = await writeClip('pass-full-2hz', '.gif');
+  assert.equal(runCli([file, '--markers', file.replace(/\.gif$/, '.srt')]).code, 0);
+  assert.equal(runCli([file, '--markers', file]).code, 2);
+  const json = join(OUT, 'same-report.json');
+  const r = runCli([file, '--out', json, '--markers', json.replace(/\.json$/, '.srt')]);
+  assert.equal(r.code, 0, r.stderr);
+  const collision = join(OUT, 'collision.srt');
+  assert.equal(runCli([file, '--out', collision, '--markers', collision]).code, 2);
+});

@@ -2,12 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import type { Page } from 'playwright-core';
 import { OUT, lastMdat, writeClip } from './helpers.ts';
-import { makeApngRgba, solid } from './apng-media.ts';
+import { makeApngRgba, pngChunk, solid } from './apng-media.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -128,6 +129,72 @@ test('a looping failing APNG dropped on the page fails without being played', as
   assert.equal(r.verdict, 'Fail', r.reasons);
   assert.equal(r.played, false);
   assert.match(r.mediaLine, /looping/i);
+});
+
+
+test('a memory-limited looping APNG is not joined at the missing seam', async () => {
+  // Sixty-four 1024x1024 frames exactly fill the page's 256 MiB decoded-picture budget. This file has 128 frames,
+  // so the second half is never materialised. Two white pictures at the start are too far from their honest repeat
+  // to flash; joining the readable prefix back on itself moves them about 700 ms closer and would invent a failure.
+  const width = 1024;
+  const height = 1024;
+  const frameCount = 128;
+  function rgbaScanlines(colour: [number, number, number, number]): Buffer {
+    const row = Buffer.alloc(1 + width * 4);
+    for (let x = 0; x < width; x++) {
+      row[1 + x * 4] = colour[0];
+      row[2 + x * 4] = colour[1];
+      row[3 + x * 4] = colour[2];
+      row[4 + x * 4] = colour[3];
+    }
+    const out = Buffer.alloc(row.length * height);
+    for (let y = 0; y < height; y++) row.copy(out, y * row.length);
+    return out;
+  }
+  function control(seq: number): Buffer {
+    const data = Buffer.alloc(26);
+    data.writeUInt32BE(seq, 0);
+    data.writeUInt32BE(width, 4);
+    data.writeUInt32BE(height, 8);
+    data.writeUInt16BE(11, 20);
+    data.writeUInt16BE(1000, 22);
+    return pngChunk('fcTL', data) as Buffer;
+  }
+  function frameData(seq: number, compressed: Buffer): Buffer {
+    const data = Buffer.alloc(4 + compressed.length);
+    data.writeUInt32BE(seq, 0);
+    compressed.copy(data, 4);
+    return pngChunk('fdAT', data) as Buffer;
+  }
+  const black = deflateSync(rgbaScanlines([0, 0, 0, 255]));
+  const white = deflateSync(rgbaScanlines([255, 255, 255, 255]));
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const actl = Buffer.alloc(8);
+  actl.writeUInt32BE(frameCount, 0);
+  actl.writeUInt32BE(0, 4);
+  const parts: Buffer[] = [
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', ihdr) as Buffer,
+    pngChunk('acTL', actl) as Buffer,
+    control(0),
+    pngChunk('IDAT', black) as Buffer,
+  ];
+  let seq = 1;
+  for (let frame = 1; frame < frameCount; frame++) {
+    parts.push(control(seq++));
+    parts.push(frameData(seq++, frame === 1 || frame === 3 ? white : black));
+  }
+  parts.push(pngChunk('IEND', Buffer.alloc(0)) as Buffer);
+  const file = join(OUT, 'web-memory-limited-loop.png');
+  await writeFile(file, Buffer.concat(parts));
+  const r = await dropFile(file, undefined, undefined, 120000);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Warning', r.reasons);
+  assert.match(r.reasons, /decoded picture memory/i);
 });
 
 test('a transparent APNG that flashes only on a dark background fails in the page', async () => {

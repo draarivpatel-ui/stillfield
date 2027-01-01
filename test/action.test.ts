@@ -887,8 +887,10 @@ test('a PNG link through a linked folder resolves path parts in order', () => {
 
   const reversed = 'png mp4 mov m4v webm mkv avi gif apng';
   const strict = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_EXTENSIONS: reversed });
-  assert.equal(strict.code, 1, strict.stdout + strict.stderr);
+  // With a list set by hand a file that could not be screened is an error, which outranks the failure.
+  assert.equal(strict.code, 2, strict.stdout + strict.stderr);
   assert.match(strict.stdout, /FAIL poster\.png/);
+  assert.match(strict.stdout, /::error file=folder\.png,[^\n]*symbolic link/);
   assert.doesNotMatch(strict.stdout, /PASS poster\.png/);
 });
 

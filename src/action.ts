@@ -229,6 +229,10 @@ class CatFileBatch {
     this.failed = true;
     const active = this.active;
     this.active = null;
+    this.buffered = Buffer.alloc(0);
+    this.objectChunks = [];
+    this.objectBytes = 0;
+    this.bytesNeeded = null;
     active?.resolve(null);
     for (const waiting of this.queue.splice(0)) waiting.resolve(null);
   }

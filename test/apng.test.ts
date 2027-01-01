@@ -363,7 +363,7 @@ test('damaged picture data is counted and never makes a pass', async () => {
   const apng = await decodeApng(damaged);
   assert.equal(apng.damagedFrames, 1);
   assert.equal(apng.truncated, false);
-  assert.deepEqual(px(apng.frames[1], 8, 0, 0), [255, 255, 255, 255]);
+  assert.deepEqual(px(apng.frames[1], 8, 0, 0), [255, 0, 0, 255], 'Chromium, Firefox and WebKit show fully inflated data even when its Adler bytes are wrong');
 
   const redFirst = makeApngRgba(8, 8, [
     { width: 8, height: 8, data: solid(8, 8, red) },
@@ -373,7 +373,8 @@ test('damaged picture data is counted and never makes a pass', async () => {
     data[data.length - 1] ^= 0xff;
   });
   const decodedRedDamaged = await decodeApng(redDamaged);
-  assert.deepEqual(px(decodedRedDamaged.frames[1], 8, 0, 0), [255, 255, 255, 255]);
+  assert.equal(decodedRedDamaged.damagedFrames, 1);
+  assert.deepEqual(px(decodedRedDamaged.frames[1], 8, 0, 0), [0, 255, 0, 255]);
 
   const trailing = mutateChunk(good, 'fdAT', 0, (data) => {
     const grown = new Uint8Array(data.length + 1);
@@ -381,7 +382,9 @@ test('damaged picture data is counted and never makes a pass', async () => {
     grown[grown.length - 1] = 0;
     return grown;
   });
-  assert.equal((await decodeApng(trailing)).damagedFrames, 1, 'bytes after the compressed stream are damage');
+  const decodedTrailing = await decodeApng(trailing);
+  assert.equal(decodedTrailing.damagedFrames, 0, 'bytes after the end of the compressed stream are ignored');
+  assert.deepEqual(px(decodedTrailing.frames[1], 8, 0, 0), [255, 0, 0, 255]);
 
   const file = join(OUT, 'damaged-frame.png');
   writeFileSync(file, damaged);
@@ -522,4 +525,87 @@ test('a static PNG still uses the PNG sequence path', async () => {
   const r = runCli([file, '--json']);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(JSON.parse(r.stdout).media.kind, 'images');
+});
+
+
+test('a damaged frame with blend OVER leaves the previous picture, as browsers do', async () => {
+  const bytes = makeApngRgba(8, 8, [
+    { width: 8, height: 8, data: solid(8, 8, blue) },
+    { width: 8, height: 8, data: solid(8, 8, red), blendOp: 1 },
+  ]);
+  const damaged = mutateChunk(bytes, 'fdAT', 0, (data) => {
+    data[4] = 0; // the first zlib header byte after the fdAT sequence number: the stream cannot start
+  });
+  const decoded = await decodeApng(damaged);
+  assert.equal(decoded.damagedFrames, 1);
+  assert.deepEqual(px(decoded.frames[1], 8, 0, 0), [0, 0, 255, 255], 'transparent source-over data is a no-op');
+});
+
+/** Removes the first chunk of one type, preserving every other byte. */
+function removeChunk(bytes: Uint8Array, type: string): Uint8Array {
+  let p = 8;
+  while (p + 8 <= bytes.length) {
+    const len = new DataView(bytes.buffer, bytes.byteOffset + p).getUint32(0);
+    const found = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]) === type;
+    if (found) {
+      const out = new Uint8Array(bytes.length - 12 - len);
+      out.set(bytes.slice(0, p), 0);
+      out.set(bytes.slice(p + 12 + len), p);
+      return out;
+    }
+    p += 12 + len;
+  }
+  throw new Error(`${type} not found`);
+}
+
+test('browser-played structural damage is incomplete, and a missing IDAT is refused as browsers refuse it', async () => {
+  const good = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ]);
+
+  // PNG signature + IHDR is 33 bytes, acTL 20 bytes and the first fcTL 38 bytes in this writer.
+  const reordered = new Uint8Array(good.length);
+  reordered.set(good.slice(0, 33), 0);
+  reordered.set(good.slice(53, 91), 33);
+  reordered.set(good.slice(33, 53), 71);
+  reordered.set(good.slice(91), 91);
+  const decodedOrder = await decodeApng(reordered);
+  assert.equal(decodedOrder.frames.length, 2);
+  assert.equal(decodedOrder.truncated, true);
+  assert.ok(decodedOrder.notes.some((n) => n.includes('frame control') && n.includes('animation control')));
+
+  const badEnd = mutateChunk(good, 'IEND', 0, () => new Uint8Array([1]));
+  const decodedEnd = await decodeApng(badEnd);
+  assert.equal(decodedEnd.frames.length, 2);
+  assert.equal(decodedEnd.truncated, true);
+  assert.ok(decodedEnd.notes.some((n) => n.includes('IEND')));
+
+  const separated = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+  ], { separateDefault: true, defaultImage: solid(4, 4, blue) });
+  const brokenPoster = mutateChunk(separated, 'IDAT', 0, () => new Uint8Array([0]));
+  const decodedPoster = await decodeApng(brokenPoster);
+  assert.equal(decodedPoster.frames.length, 2);
+  assert.equal(decodedPoster.truncated, true);
+  assert.ok(decodedPoster.notes.some((n) => n.includes('default PNG image')));
+
+  const noIdat = removeChunk(separated, 'IDAT');
+  await assert.rejects(() => decodeApng(noIdat), /no IDAT|IDAT image data/);
+});
+
+test('the command line marks browser-played structural APNG damage incomplete', async () => {
+  const good = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red), delayNum: 500 },
+    { width: 4, height: 4, data: solid(4, 4, green), delayNum: 500 },
+  ]);
+  const badEnd = mutateChunk(good, 'IEND', 0, () => new Uint8Array([1]));
+  const file = join(OUT, 'structural-bad-end.png');
+  writeFileSync(file, badEnd);
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, false);
+  assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'incomplete'));
 });

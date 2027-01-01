@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -674,4 +675,44 @@ test('media in Git LFS is explained when the checkout does not have the commit o
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
   assert.equal(r.code, 2, r.stdout + r.stderr);
   assert.match(r.stdout, /::error file=clip\.mp4,[^\n]*is in Git LFS[^\n]*fetch-depth: 2[^\n]*pull_request_target/);
+});
+
+
+test('changed files mode screens real LFS media and names a pointer-only file', async () => {
+  const dir = join(OUT, 'action-lfs');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const g = (...a: string[]) => {
+    const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  g('init', '-q');
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'test');
+  g('commit', '-q', '--allow-empty', '-m', 'base');
+  const baseSha = g('rev-parse', 'HEAD');
+  const real = Buffer.from(makeApngRgba(8, 8, [
+    { width: 8, height: 8, data: solid(8, 8, [255, 0, 0, 255]), delayNum: 500 },
+    { width: 8, height: 8, data: solid(8, 8, [127, 127, 127, 255]), delayNum: 500 },
+  ]));
+  const pointer = Buffer.from(`version https://git-lfs.github.com/spec/v1\noid sha256:${createHash('sha256').update(real).digest('hex')}\nsize ${real.length}\n`);
+  writeFileSync(join(dir, 'flash.png'), pointer);
+  g('add', 'flash.png');
+  g('commit', '-qm', 'media');
+  const headSha = g('rev-parse', 'HEAD');
+  const event = join(dir, 'payload.json');
+  writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: baseSha }, head: { sha: headSha } } }));
+
+  // Git holds the pointer but LFS smudge has put the real file in the checkout. It must be screened.
+  writeFileSync(join(dir, 'flash.png'), real);
+  const realRun = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(realRun.code, 0, realRun.stdout + realRun.stderr);
+  assert.match(realRun.stdout, /PASS flash\.png/);
+
+  // Without the real bytes the file is not skipped silently: screening names the missing LFS download.
+  writeFileSync(join(dir, 'flash.png'), pointer);
+  const pointerRun = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(pointerRun.code, 2, pointerRun.stdout + pointerRun.stderr);
+  assert.match(pointerRun.stdout + pointerRun.stderr, /Git LFS pointer|git lfs pull|lfs: true/i);
 });

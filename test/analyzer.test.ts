@@ -827,3 +827,43 @@ test('exactly a quarter of an odd display never exceeds the frame limit', () => 
       [extra ? 'general-flash' : 'general-near-area']);
   }
 });
+
+
+test('field mean direction is not chosen by Float32 rounding at a rational boundary', () => {
+  // From the 2026-12-31 boundary proof: the bright mean is k / 86. In Float32 that endpoint is rounded up,
+  // so the exact next high reads as lower and the first direction was chosen backwards for k = 22.
+  const width = 172;
+  const height = 128;
+  const dark = new Float32Array(width * height);
+  const light = new Float32Array(width * height);
+  for (let i = 0; i < light.length; i++) light[i] = i % width < 44 ? 1 : 0;
+  const a = new FlashAnalyzer({ width, height, displayWidth: 344, displayHeight: 256, format: 'luminance', sampled: false });
+  for (let i = 0; i < 8; i++) a.push(i % 2 ? light : dark, i / 10);
+  const report = a.finish(1);
+  assert.equal(report.fieldMean, 'field');
+  assert.equal(report.wcag231, 'fail');
+});
+
+
+test('sparse field mean sums refresh exactly over repeated random changes', () => {
+  const width = 344;
+  const height = 256;
+  const a = new FlashAnalyzer({ width, height, displayWidth: width, displayHeight: height, format: 'luminance', fps: 30, timeline: false });
+  const frame = new Uint8Array(width * height);
+  let seed = 1;
+  const random = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32;
+  for (let f = 0; f < 1200; f++) {
+    // Thirty small random writes in one corner keep most rows unchanged, exercising the sparse path. Decimal luminance
+    // values are used so exact readdition is what periodic refreshing preserves.
+    for (let j = 0; j < 30; j++) {
+      const x = Math.floor(random() * 24);
+      const y = Math.floor(random() * 24);
+      frame[y * width + x] = Math.floor(random() * 256);
+    }
+    a.push(frame);
+  }
+  const inner = a as unknown as { lumBlocks: Float64Array; meanField: { sums: Float64Array } };
+  let exact = 0;
+  for (const sum of inner.lumBlocks) exact += sum;
+  assert.ok(Math.abs(inner.meanField.sums[0] - exact) < 1e-9, `${inner.meanField.sums[0]} != ${exact}`);
+});

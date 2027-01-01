@@ -1379,6 +1379,12 @@ test('an MP4 cover picture is not counted as a second video track', () => {
     const rate = rateOf(main, track(2, 1, type));
     assert.equal(rate?.fps, 25, `${type}: the ordinary video should still be timed`);
     assert.equal(rate?.videoTracks, undefined, `${type}: one still picture is cover art, not a second video track`);
+    const preferredCover = mp4Rate(Buffer.concat([main, track(2, 1, type)]), false, '2');
+    assert.equal(preferredCover?.fps, 25, `${type}: the fallback is still the ordinary video`);
+    assert.equal(preferredCover?.videoTracks, 1, `${type}: the one playable track is named with the uncertainty`);
+    assert.equal(preferredCover?.trackCertain, false, `${type}: cover art cannot confirm the shown track`);
+    const preferredMain = mp4Rate(Buffer.concat([main, track(2, 1, type)]), false, '1');
+    assert.equal(preferredMain?.videoTracks, undefined, `${type}: the real track id confirms the choice`);
   }
 
   const chaptered = cutBox('tref', cutBox('chap', cutU32(2)));

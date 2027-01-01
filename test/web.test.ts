@@ -488,3 +488,23 @@ test('a multi-track MP4 is checked for the track the browser shows and never pas
   assert.equal(d.verdict, 'Fail', d.reasons);
   assert.match(d.reasons, /2 video tracks/);
 });
+
+
+test('a cut looping APNG dropped on the page is screened once, not joined at the missing seam', async () => {
+  const black: [number, number, number, number] = [0, 0, 0, 255];
+  const white: [number, number, number, number] = [255, 255, 255, 255];
+  const colours = [black, white, black, white, black, white, black, black];
+  const bytes = makeApngRgba(8, 8, colours.map((data, i) => ({
+    width: 8,
+    height: 8,
+    data: solid(8, 8, data),
+    delayNum: i === colours.length - 1 ? 500 : 50,
+  })));
+  const cut = join(OUT, 'page-cut-loop.png');
+  await writeFile(cut, bytes.subarray(0, bytes.length - 12));
+  const result = await dropFile(cut);
+  assert.equal(result.verdict, 'Warning');
+  assert.deepEqual(result.errors, []);
+  assert.match(result.reasons, /incomplete|cut short|missing/i);
+  assert.doesNotMatch(result.mediaLine + result.reasons, /Screened while looping/);
+});

@@ -1238,16 +1238,21 @@ test('missing head git objects keep their special entry behavior', () => {
   symlinkSync('missing-target.png', join(dir, 'dangling.png'));
   writeFileSync(join(dir, 'pointer.png'), writeLfsPointer(staticPngBytes()));
   writeFileSync(join(dir, 'space name.png'), staticPngBytes());
-  writeFileSync(join(dir, 'quote"name.png'), staticPngBytes());
+  if (process.platform !== 'win32') writeFileSync(join(dir, 'quote"name.png'), staticPngBytes());
   writeFileSync(join(dir, 'bild-åäö.png'), staticPngBytes());
   writeFileSync(join(dir, 'huge.png'), hugeStaticPngBytes());
   writeFileSync(join(dir, 'missing.png'), Buffer.from('unique missing blob bytes'));
-  const names = ['target/real.png', 'linked.png', 'dangling.png', 'pointer.png', 'space name.png', 'quote"name.png', 'bild-åäö.png', 'huge.png', 'missing.png'];
+  const names = ['target/real.png', 'linked.png', 'dangling.png', 'pointer.png', 'space name.png', 'bild-åäö.png', 'huge.png', 'missing.png'];
+  if (process.platform !== 'win32') names.push('quote"name.png');
   if (process.platform !== 'win32') {
     writeFileSync(join(dir, 'line\nbreak.png'), staticPngBytes());
     names.push('line\nbreak.png');
   }
   git('add', ...names);
+  if (process.platform === 'win32') {
+    const staticBlob = git('hash-object', '-w', 'space name.png');
+    git('update-index', '--add', '--cacheinfo', `100644,${staticBlob},quote"name.png`);
+  }
   git('update-index', '--add', '--cacheinfo', `160000,${base},submodule.png`);
   git('commit', '-qm', 'special entries');
   const head = git('rev-parse', 'HEAD');

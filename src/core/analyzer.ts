@@ -584,6 +584,8 @@ export class FlashAnalyzer {
   /** Block columns with a changed pair in the block row now being read. */
   private meanDirtyCols: Uint8Array;
   private meanDirtyColList: Int32Array;
+  /** Horizontal pair sums for every row of cells; an unchanged row keeps its sums from the frame before. */
+  private meanPairRows: Float64Array;
   /** Blocks whose summed luminance changed in this frame, with the exact change for window sums. */
   private meanUpdateBlocks: Int32Array;
   private meanUpdateDeltas: Float64Array;
@@ -700,6 +702,7 @@ export class FlashAnalyzer {
     this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
     this.meanDirtyCols = new Uint8Array(this.bW);
     this.meanDirtyColList = new Int32Array(this.bW);
+    this.meanPairRows = new Float64Array(measureFieldMean ? this.bW * this.gridH : 0);
     this.meanUpdateBlocks = new Int32Array(nBlocks);
     this.meanUpdateDeltas = new Float64Array(nBlocks);
     this.blockCells = new Int32Array(nBlocks);
@@ -750,17 +753,11 @@ export class FlashAnalyzer {
     const firstY = br * BLOCK_CELLS;
     const rowsInBlock = Math.min(BLOCK_CELLS, gH - firstY);
     const blockRow = br * bW;
-    const L = this.resampler.L;
     for (let d = 0; d < dirtyColCount; d++) {
       const bx = this.meanDirtyColList[d];
-      const cw = Math.min(BLOCK_CELLS, this.gridW - bx * BLOCK_CELLS);
-      let sum = 0;
-      for (let rr = 0; rr < rowsInBlock; rr++) {
-        const cell = (firstY + rr) * this.gridW + bx * BLOCK_CELLS;
-        let pair = L[cell];
-        if (cw > 1) pair += L[cell + 1];
-        sum += pair;
-      }
+      // The rows are summed in the same order as reading the cells again: upper pair first, then lower pair.
+      let sum = this.meanPairRows[firstY * bW + bx];
+      if (rowsInBlock > 1) sum += this.meanPairRows[(firstY + 1) * bW + bx];
       const block = blockRow + bx;
       if (frame !== 0) {
         const delta = sum - this.lumBlocks[block];
@@ -880,17 +877,21 @@ export class FlashAnalyzer {
           lumBefore[y] = lumSum;
           for (const end = i + gW; i < end; i++) lumSum += L[i];
         }
-        if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
+        if (rebuildBlockRow && this.meanField && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
         continue;
       }
       lumBefore[y] = lumSum;
       let oldest = Infinity;
+      let meanPair = 0;
       for (let x = 0; x < gW; x++, i++) {
         const v = L[i];
         lumSum += v;
         const blockX = (x / BLOCK_CELLS) | 0;
         const block = blockRow + blockX;
-        if ((x & 1) !== 0 && rebuildBlockRow) {
+        if ((x & 1) === 0) {
+          meanPair = v;
+        } else if (rebuildBlockRow && this.meanField) {
+          this.meanPairRows[y * bW + blockX] = meanPair + v;
           if (unchanged === null || unchanged[i - 1] !== 1 || unchanged[i] !== 1) {
             if (this.meanDirtyCols[blockX] === 0) {
               this.meanDirtyCols[blockX] = 1;
@@ -1015,8 +1016,9 @@ export class FlashAnalyzer {
         if (redCount[i] && red.expire(i, times, cutoff)) oldest = Math.min(oldest, red.oldest(i));
         red.move(block, redBefore, redCount[i]);
       }
-      if ((gW & 1) !== 0 && rebuildBlockRow) {
+      if ((gW & 1) !== 0 && rebuildBlockRow && this.meanField) {
         const blockX = (gW - 1) >> 1;
+        this.meanPairRows[y * bW + blockX] = meanPair;
         if (unchanged === null || unchanged[i - 1] !== 1) {
           if (this.meanDirtyCols[blockX] === 0) {
             this.meanDirtyCols[blockX] = 1;
@@ -1024,7 +1026,7 @@ export class FlashAnalyzer {
           }
         }
       }
-      if (rebuildBlockRow && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
+      if (rebuildBlockRow && this.meanField && (y % BLOCK_CELLS === BLOCK_CELLS - 1 || y + 1 === gH)) this.finishMeanBlockRow(y, dirtyColCount, f);
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;

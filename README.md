@@ -57,7 +57,7 @@ stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screen
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
 
-Animated WebP is refused as not checked in the command line, the web page and the Action, and a still WebP is treated exactly as before.
+Animated WebP files are refused as not checked in the command line, the browser page and the Action. A WebP web address is screened as a page, which only warns. A physically complete still WebP is treated as before, even when its RIFF size only leaves out the final padding byte that is present; RIFF size zero or a size that is too small is refused.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
@@ -110,13 +110,13 @@ jobs:
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. With the default changed-file list, a pointer-only `.png` or `.apng` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. With the default changed-file list, a pointer-only `.png`, `.apng` or `.webp` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
 
-The default changed-file list includes `.png` and `.apng`. Static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. To leave them out, set `extensions` without png and apng.
+The default changed-file list includes `.png`, `.apng` and `.webp`. Static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. An animated WebP renamed `.png` or `.apng` is refused as not checked. A changed `.webp` that is animated or doubtful is named in a warning as not checked, and that warning does not give exit 2 by itself. To leave them out, set `extensions` without png, apng and webp.
 An animated PNG over 16,777,216 pixels is refused with exit 2.
 A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set, so PNG files are screened strictly rather than skipped and the result is never weaker than 0.7.2. With the exact default list in changed file mode, PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
+Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set, so PNG and WebP files are screened strictly rather than skipped and the result is never weaker than 0.7.2. With the exact default list in changed file mode, PNG and WebP files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 

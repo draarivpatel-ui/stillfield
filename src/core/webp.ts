@@ -29,7 +29,7 @@ export function webpAnimationState(bytes: Uint8Array): WebpAnimationState {
   const riffEnd = 8 + u32(bytes, 4);
   const end = Math.min(bytes.length, riffEnd);
   let truncated = bytes.length < riffEnd;
-  let inconsistent = riffEnd < 12;
+  let inconsistent = riffEnd < 20;
   let vp8x = false;
   let animationFlag = false;
   let anim = false;
@@ -53,7 +53,10 @@ export function webpAnimationState(bytes: Uint8Array): WebpAnimationState {
       if (size < 16) inconsistent = true;
     }
     if (payloadEnd > end || paddedEnd > end) {
-      truncated = true;
+      // Some writers leave the one padding byte after a final odd-sized chunk out of the RIFF size. The byte is
+      // physically there and dwebp accepts the picture, so tolerate exactly that off-by-one end.
+      const onlyFinalPaddingUncounted = payloadEnd === end && paddedEnd === end + 1 && bytes.length > end;
+      if (!onlyFinalPaddingUncounted) truncated = true;
       break;
     }
     p = paddedEnd;

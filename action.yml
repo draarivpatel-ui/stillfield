@@ -9,9 +9,9 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. With the default list, PNG files are checked for animation before screening.
+    description: File extensions treated as media when finding changed files. With the default list, PNG and WebP files are checked for animation before screening.
     required: false
-    default: 'mp4 mov m4v webm mkv avi gif apng png'
+    default: 'mp4 mov m4v webm mkv avi gif apng png webp'
   area:
     description: Area rule, wcag (25% of any 341 x 256 CSS px field), understanding (87,296 CSS px) or frame (25% of the frame).
     required: false

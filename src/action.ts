@@ -8,6 +8,7 @@ import { fmtTime } from './core/format.ts';
 import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { isApng, isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
+import { ANIMATED_WEBP_NOT_CHECKED, isWebp, UNCERTAIN_WEBP_NOT_CHECKED, webpAnimationState } from './core/webp.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -116,7 +117,7 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
-type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing' | 'link';
+type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing' | 'link' | 'webp-animated' | 'webp-uncertain';
 
 type CommitBlob =
   | { kind: 'blob'; bytes: Buffer }
@@ -202,6 +203,11 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
       bytes = readFileSync(file);
     }
     if (isLfsPointer(bytes)) return 'pointer';
+    if (isWebp(bytes)) {
+      const state = webpAnimationState(bytes);
+      if (state === 'animated') return 'webp-animated';
+      if (state === 'uncertain') return 'webp-uncertain';
+    }
     return isApng(bytes) ? 'screen' : 'skip';
   } catch (e) {
     // Only a real dangling symlink stays outside the screen. Another missing file can be animated,
@@ -286,7 +292,7 @@ function rate(channel: Report['general']): string {
   return `${channel.maxFlashesPerSecond}${channel.rateIsMinimum ? '+' : ''}`;
 }
 
-const DEFAULT_EXTENSIONS = 'mp4 mov m4v webm mkv avi gif apng png';
+const DEFAULT_EXTENSIONS = 'mp4 mov m4v webm mkv avi gif apng png webp';
 
 async function main(): Promise<number> {
   const extensions = env('INPUT_EXTENSIONS', DEFAULT_EXTENSIONS) || DEFAULT_EXTENSIONS;
@@ -307,11 +313,18 @@ async function main(): Promise<number> {
   // Extensions set by hand ask for those files by name, so everything stays as strict as it was in 0.7.2.
   if (!patterns.length && extensions === DEFAULT_EXTENSIONS) {
     files = files.filter((f) => {
-      if (!/\.a?png$/i.test(f)) return true;
+      const png = /\.a?png$/i.test(f);
+      const webp = /\.webp$/i.test(f);
+      if (!png && !webp) return true;
       const state = changedPngState(f, materializeHead);
       if (state === 'pointer') unscreenedChangedPngs.set(f, PNG_LFS_POINTER_WARNING);
       if (state === 'missing') unscreenedChangedPngs.set(f, PNG_MISSING_WARNING);
       if (state === 'link') unscreenedChangedPngs.set(f, PNG_LINK_WARNING);
+      if (webp) {
+        if (state === 'webp-animated') unscreenedChangedPngs.set(f, ANIMATED_WEBP_NOT_CHECKED);
+        if (state === 'webp-uncertain') unscreenedChangedPngs.set(f, UNCERTAIN_WEBP_NOT_CHECKED);
+        return state === 'pointer' || state === 'missing' || state === 'link' || state === 'webp-animated' || state === 'webp-uncertain';
+      }
       return state !== 'skip';
     });
   }

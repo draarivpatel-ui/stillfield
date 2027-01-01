@@ -114,7 +114,7 @@ The default changed-file list includes `.png` and `.apng`. Static pictures are s
 An animated PNG over 16,777,216 pixels is refused with exit 2.
 A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The default written by hand in another order counts as hand-set, so PNG files are screened strictly rather than skipped and the result is never weaker than 0.7.2. With the exact default list in changed file mode, PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
+Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set, so PNG files are screened strictly rather than skipped and the result is never weaker than 0.7.2. With the exact default list in changed file mode, PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
@@ -220,7 +220,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
-- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video and the web page warns.
+- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video; the web page warns only when the browser does not identify which track it is showing.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files

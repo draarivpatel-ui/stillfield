@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Matroska cluster and block damage reported by ffmpeg itself now makes a video incomplete instead of passing silently.
+
 ## 0.8.0
 
 Animated or doubtful WebP is now reported as not checked, because Stillfield could pass one without reading all of its animation. The command line and browser page refuse it, also under a video or picture name. The Action's automatic scan warns about an animated or doubtful WebP file with a `.webp` name, gives exit 2 for one named `.png` or `.apng`, and does not look at names outside its list, such as `.jpg`. A web address is screened as a page with a warning. Still WebP works as before, unless its sizes do not add up.

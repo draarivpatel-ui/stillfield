@@ -1,7 +1,7 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
-import { selectBackgroundReport } from '../core/background.ts';
+import { DARK_BACKGROUND_RULE_TEXT, selectBackgroundReport } from '../core/background.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -444,7 +444,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'red-near-area': { name: 'RedFlashNearArea', text: 'Fast red flashing over 80% to 100% of the area limit.' },
   'general-spatial-flash': { name: 'GeneralSpatialFlash', text: 'General flashes change place inside one field; WCAG does not say whether these count together.' },
   'red-spatial-flash': { name: 'RedSpatialFlash', text: 'Red flashes change place inside one field; WCAG does not say whether these count together.' },
-  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: 'A transparent animated image passes over white but fails over a dark background (#000000).' },
+  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: DARK_BACKGROUND_RULE_TEXT },
   'extended-flashing': { name: 'ExtendedFlashing', text: 'Two or more flashes a second sustained for 4 s within 5 s (not a WCAG rule).' },
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },

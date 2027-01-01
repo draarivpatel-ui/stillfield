@@ -295,8 +295,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   that can be read, because measured browsers loop those frames even when the trailer or the end of the last picture is
   missing; the file is incomplete. When a GIF has transparent pixels, no `--background` was given, and the screen
   over white does not fail WCAG 2.3.1, Stillfield screens it a second time over `#000000`. The worse result counts,
-  failure before warning before pass. If the dark run fails, the report gives `flash-on-dark-background` (naming
-  `#000000` and `--background ffffff`); `--fix` then flattens onto `#000000` as well.
+  failure before warning before pass. When both warn and white warns only because the file is incomplete, a flash
+  warning over black is kept. When the dark report is kept, it gives `flash-on-dark-background` (naming
+  `#000000` and, for a failure, `--background ffffff`); `--fix` then flattens onto `#000000` as well.
   Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
@@ -322,8 +323,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   stream cannot expand beyond the picture being decoded. Bytes after the end of the zlib stream are ignored, as the
   PNG text says; a stream that ends too early is damaged. When deflate data inflates fully but its Adler checksum is
   wrong, Chromium, Firefox and WebKit still show the inflated picture, so Stillfield screens that picture and counts
-  the frame as damaged; the same checksum damage in a separate default image is damage too. Image data chunks must be
-  consecutive: IDAT or fdAT data interrupted by another chunk leaves the file incomplete. Frames are composed in the
+  the frame as damaged; the same checksum damage in a separate default image is damage too. Only IDAT chunks must be
+  consecutive: IDAT data interrupted by any other chunk, whole or damaged, leaves the file incomplete. fdAT parts are
+  joined by their sequence numbers, so a text chunk between them is valid. Frames are composed in the
   order browsers use: the canvas
   starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
   restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
@@ -336,7 +338,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   analysed while looping over the frames that can be read, because measured browsers loop those frames; the file is
   incomplete. A page decode stopped by the decoded-picture memory limit is screened for the readable play once rather
   than joined to its own start, because the browser continues with frames the page has not read. Transparent APNGs get the same second screen
-  over `#000000` as transparent GIFs, with the worse result counting.
+  over `#000000` as transparent GIFs, with the worse result counting and the same incomplete-tie rule as GIFs.
   Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
   number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is
   incomplete instead. A frame count that does not match the file, a missing IEND or a broken frame stays incomplete

@@ -467,7 +467,6 @@ test('the decoded-picture memory cap stops materialisation with an incomplete no
   assert.ok(decoded.notes.some((n) => n.includes('decoded picture memory') && n.includes('incomplete')));
 });
 
-/** Replaces the nth chunk of one type with changed data and a correct CRC. */
 /** Flips one bit of the stored CRC of the nth chunk of one type without changing its data. */
 function flipChunkCrc(bytes: Uint8Array, type: string, n: number): Uint8Array {
   let p = 8;
@@ -504,6 +503,7 @@ function insertAfterChunk(bytes: Uint8Array, type: string, n: number, insertion:
   throw new Error(`chunk ${type} not found`);
 }
 
+/** Replaces the nth chunk of one type with changed data and a correct CRC. */
 function mutateChunk(bytes: Uint8Array, type: string, n: number, change: (data: Uint8Array) => Uint8Array | void): Uint8Array {
   let p = 8;
   let seen = 0;
@@ -715,7 +715,8 @@ test('an incomplete tie still names the flash warning over black', () => {
   assert.equal(rep.verdict, 'warn');
   assert.equal(rep.complete, false);
   assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'incomplete'));
-  assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'general-at-limit'), JSON.stringify(rep.reasons));
+  assert.ok(rep.reasons.some((x: { code: string; level: string }) => x.level === 'warn' && x.code !== 'incomplete'), JSON.stringify(rep.reasons));
+  assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'), JSON.stringify(rep.reasons));
   assert.ok(rep.media.notes.some((n: string) => n.includes('#000000')), rep.media.notes.join(' | '));
 });
 

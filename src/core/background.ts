@@ -3,12 +3,19 @@ import type { Report } from './types.ts';
 
 const verdictRank = { pass: 0, warn: 1, fail: 2 } as const;
 
+export const DARK_BACKGROUND_RULE_TEXT =
+  'A transparent animated image passes or does not fail over white but warns or fails over a dark background (#000000).';
+
 /**
  * Returns the worse of the white and black-background reports, fail before warning before pass.
  * The report kept is annotated in one place so the command line and page make the same choice.
  */
 export function selectBackgroundReport(white: Report, dark: Report, label: 'GIF' | 'APNG', commandLine = false): Report {
-  if (verdictRank[dark.verdict] <= verdictRank[white.verdict]) {
+  const whiteWarnings = white.reasons.filter((x) => x.level === 'warn');
+  const substantiveDarkWarning = dark.reasons.some((x) => x.level === 'warn' && x.code !== 'incomplete');
+  const incompleteTie = dark.verdict === 'warn' && white.verdict === 'warn' &&
+    whiteWarnings.length > 0 && whiteWarnings.every((x) => x.code === 'incomplete') && substantiveDarkWarning;
+  if (verdictRank[dark.verdict] <= verdictRank[white.verdict] && !incompleteTie) {
     white.media.notes = white.media.notes.map((n) =>
       n.replace('were screened over white.', 'were screened over white and over #000000.'),
     );

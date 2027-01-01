@@ -123,24 +123,69 @@ type CommitBlob =
   | { kind: 'missing' }
   | { kind: 'unresolved-link' };
 
-/** Reads a blob at one path in a commit, following repository-internal symlinks only. */
-function readCommitBlob(sha: string, file: string, seen: ReadonlySet<string> = new Set()): CommitBlob {
+type CommitEntry = { mode: string; type: string };
+
+/** Reads the tree entry for one exact path in a commit. */
+function commitEntry(sha: string, file: string): CommitEntry | null {
   const tree = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', sha, '--', file], { maxBuffer: 1024 * 1024 });
-  if (tree.status !== 0 || !tree.stdout.length) return { kind: 'missing' };
+  if (tree.status !== 0 || !tree.stdout.length) return null;
   const nul = tree.stdout.indexOf(0);
   const head = tree.stdout.subarray(0, nul).toString('utf8');
   const meta = /^(\d+) (\S+) [0-9a-f]+\t/.exec(head);
-  if (!meta || meta[2] !== 'blob') return seen.size ? { kind: 'unresolved-link' } : { kind: 'missing' };
+  return meta ? { mode: meta[1], type: meta[2] } : null;
+}
+
+function commitBlobBytes(sha: string, file: string): Buffer | null {
   const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) return seen.size ? { kind: 'unresolved-link' } : { kind: 'missing' };
-  if (meta[1] !== '120000') return { kind: 'blob', bytes: r.stdout };
-  if (seen.has(file)) return { kind: 'unresolved-link' };
-  const target = r.stdout.toString('utf8');
-  if (!target || posix.isAbsolute(target)) return { kind: 'unresolved-link' };
-  const resolved = posix.normalize(posix.join(posix.dirname(file), target));
-  if (resolved === '..' || resolved.startsWith('../') || posix.isAbsolute(resolved)) return { kind: 'unresolved-link' };
-  const followed = readCommitBlob(sha, resolved, new Set([...seen, file]));
-  return followed.kind === 'missing' ? { kind: 'unresolved-link' } : followed;
+  return r.status === 0 ? r.stdout : null;
+}
+
+type ResolvedCommitPath =
+  | { kind: 'path'; path: string }
+  | { kind: 'missing' }
+  | { kind: 'unresolved-link' };
+
+/**
+ * Resolves a repository path as a filesystem does: every component is looked at in order, so a symlink is
+ * followed before a later `..` removes part of its target. Absolute targets and loops are refused.
+ */
+function resolveCommitPath(sha: string, input: string, seen: ReadonlySet<string> = new Set(), throughLink = false): ResolvedCommitPath {
+  const absent = () => throughLink ? { kind: 'unresolved-link' } as const : { kind: 'missing' } as const;
+  const parts = input.split('/').filter((part) => part && part !== '.');
+  if (!parts.length) return absent();
+  const resolved: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '..') {
+      if (!resolved.length) return absent();
+      resolved.pop();
+      continue;
+    }
+    resolved.push(parts[i]);
+    const currentPath = resolved.join('/');
+    const entry = commitEntry(sha, currentPath);
+    if (!entry) return absent();
+    if (entry.mode === '120000' && entry.type === 'blob') {
+      if (seen.has(currentPath)) return { kind: 'unresolved-link' };
+      const bytes = commitBlobBytes(sha, currentPath);
+      const target = bytes?.toString('utf8') ?? '';
+      if (!target || posix.isAbsolute(target)) return { kind: 'unresolved-link' };
+      const rest = parts.slice(i + 1).join('/');
+      const base = posix.dirname(currentPath);
+      const nested = [base === '.' ? '' : base, target, rest].filter(Boolean).join('/');
+      return resolveCommitPath(sha, nested, new Set([...seen, currentPath]), true);
+    }
+    const last = i === parts.length - 1;
+    if ((!last && entry.type !== 'tree') || (last && entry.type !== 'blob')) return absent();
+  }
+  return resolved.length ? { kind: 'path', path: resolved.join('/') } : absent();
+}
+
+/** Reads a blob at one path in a commit, following repository-internal symlinks only. */
+function readCommitBlob(sha: string, file: string): CommitBlob {
+  const resolved = resolveCommitPath(sha, file);
+  if (resolved.kind !== 'path') return resolved;
+  const bytes = commitBlobBytes(sha, resolved.path);
+  return bytes === null ? { kind: 'missing' } : { kind: 'blob', bytes };
 }
 
 /** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */

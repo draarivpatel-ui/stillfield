@@ -257,11 +257,10 @@ class CatFileBatch {
 /** The recursive tree of one commit, read once, with the object id of every entry. */
 class CommitReader {
   private readonly entries = new Map<string, CommitEntry>();
-  private readonly trees = new Set<string>();
   private batch: CatFileBatch | null = null;
 
   constructor(sha: string) {
-    const tree = spawnSync('git', ['ls-tree', '-r', '-z', sha], { maxBuffer: 256 * 1024 * 1024 });
+    const tree = spawnSync('git', ['ls-tree', '-r', '-t', '-z', sha], { maxBuffer: 256 * 1024 * 1024 });
     if (tree.status !== 0) return;
     for (let at = 0; at < tree.stdout.length;) {
       const end = tree.stdout.indexOf(0, at);
@@ -273,14 +272,11 @@ class CommitReader {
       if (!meta) continue;
       const path = item.subarray(tab + 1).toString('utf8');
       this.entries.set(path, { mode: meta[1], type: meta[2], oid: meta[3] });
-      for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) this.trees.add(path.slice(0, slash));
     }
   }
 
   entry(path: string): CommitEntry | null {
-    const exact = this.entries.get(path);
-    if (exact) return exact;
-    return this.trees.has(path) ? { mode: '040000', type: 'tree', oid: '' } : null;
+    return this.entries.get(path) ?? null;
   }
 
   blob(oid: string): Promise<Buffer | null> {

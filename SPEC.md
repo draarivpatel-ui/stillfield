@@ -252,8 +252,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   file is also skipped when ffprobe reads its container and finds no video stream, whatever the container. That
   quiet case is only the default scan; the command line, `paths` and hand-set extensions keep the no-video error.
   A file ffprobe cannot open stays loud. A file cut off before its video track can open as a file with no video and is
-  then skipped, and so is a GIF cut right after its first picture. On the command line a one-picture GIF named `.png`, `.apng` or
-  `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
+  then skipped, and so is a GIF cut right after its first picture. On the command line a one-picture GIF named `.png`, `.apng`,
+  `.webp` or `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
   decide those files.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation

@@ -39,12 +39,12 @@ export function writeSmallFlashingGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
-/** A 64 x 64 GIF with two 0.1 s pictures. One play is too short to screen, but a browser loops it at five flashes a second. */
+/** A 200 x 200 GIF with two 0.1 s pictures. One play is too short to screen, but a browser loops it at five flashes a second. */
 export function writeLoopingFlashingGif(path: string): void {
   const bytes = new Uint8Array(1 << 20);
-  const writer = new omggif.GifWriter(bytes, 64, 64, { loop: 0, palette: [0, 0xffffff] });
-  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(0), { delay: 10 });
-  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(1), { delay: 10 });
+  const writer = new omggif.GifWriter(bytes, 200, 200, { loop: 0, palette: [0, 0xffffff] });
+  writer.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(0), { delay: 10 });
+  writer.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(1), { delay: 10 });
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 

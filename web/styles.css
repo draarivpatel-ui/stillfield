@@ -299,13 +299,17 @@ td .lvl.warn { background: var(--warn); }
    field must be allowed to break instead of writing the next section through its caption. */
 @media print {
   .busy, .field { container-type: normal; }
-  .report, .panel, .verdict-row, .figures, .reasons, .panel-head, .split, .field-pair, .fix-grid, .stills, .report-actions { display: block; }
+  .report, .panel, .verdict-row, .figures, .reasons, .panel-head, .split, .fix-grid, .report-actions { display: block; }
   .report > * + * { margin-top: var(--space-5); }
-  .panel > * + *, .verdict-row > * + *, .figures > * + *, .reasons > * + *, .panel-head > * + *, .split > * + *, .field-pair > * + *, .fix-grid > * + *, .stills > * + *, .report-actions > * + * { margin-top: var(--space-3); }
-  .chart, .stills figure, .field-pair > canvas { break-inside: avoid; page-break-inside: avoid; }
+  .panel > * + *, .verdict-row > * + *, .figures > * + *, .reasons > * + *, .panel-head > * + *, .split > * + *, .fix-grid > * + *, .report-actions > * + * { margin-top: var(--space-3); }
+  .chart, .stills, .field-pair, .stills figure, .field-pair > canvas { break-inside: avoid; page-break-inside: avoid; }
+  h1, h2, h3, .legend { break-after: avoid; page-break-after: avoid; }
   .still, .fieldmap { max-width: 640px; }
+  .stills .still { max-width: 320px; }
   .table-wrap, .code { overflow-x: visible; }
   th, td { white-space: normal; overflow-wrap: anywhere; }
+  #windows td:nth-child(-n+2) { white-space: nowrap; overflow-wrap: normal; }
+  #windows td:nth-child(n+3) { overflow-wrap: normal; }
   .code { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 

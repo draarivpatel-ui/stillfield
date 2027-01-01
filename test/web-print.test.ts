@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { OUT } from './helpers.ts';
@@ -14,6 +14,14 @@ interface Word {
   xMax: number;
   yMax: number;
   text: string;
+}
+
+interface PictureBox {
+  page: number;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
 }
 
 function wordsByPage(pdf: Buffer): Word[][] {
@@ -54,11 +62,12 @@ function magenta(r: number, g: number, b: number): boolean {
 }
 
 /** Dark writing inside one magenta rectangle. The report's pictures and chart places are painted magenta for this check. */
-function writingInsidePictures(pngPath: string, label: string, pageNumber: number): { bad: string[]; rectangles: number } {
+function writingInsidePictures(pngPath: string, label: string, pageNumber: number): { bad: string[]; rectangles: number; boxes: PictureBox[] } {
   const png = PNG.sync.read(readFileSync(pngPath));
   const { width: w, height: h, data } = png;
   const seen = new Uint8Array(w * h);
   const bad: string[] = [];
+  const boxes: PictureBox[] = [];
   let rectangles = 0;
   const ink = (i: number) => {
     const p = i * 4;
@@ -92,6 +101,7 @@ function writingInsidePictures(pngPath: string, label: string, pageNumber: numbe
     }
     if (count < 80) continue;
     rectangles++;
+    boxes.push({ page: pageNumber, xMin, xMax, yMin, yMax });
     let dark = 0;
     for (let y = yMin + 2; y <= yMax - 2; y++) {
       for (let x = xMin + 2; x <= xMax - 2; x++) {
@@ -103,15 +113,44 @@ function writingInsidePictures(pngPath: string, label: string, pageNumber: numbe
       bad.push(`${label} page ${pageNumber}: ${dark} dark pixels inside a picture or chart rectangle at x ${xMin}-${xMax}, y ${yMin}-${yMax}`);
     }
   }
-  return { bad, rectangles };
+  return { bad, rectangles, boxes };
 }
 
-function pictureOverlaps(dir: string, prefix: string, label: string): { bad: string[]; rectangles: number } {
+function pictureOverlaps(dir: string, prefix: string, label: string): { bad: string[]; rectangles: number; boxes: PictureBox[]; pages: number } {
   const pages = readdirSync(dir)
     .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.png'))
     .sort((a, b) => Number(/-(\d+)\.png$/.exec(a)?.[1]) - Number(/-(\d+)\.png$/.exec(b)?.[1]));
   const scans = pages.map((f, i) => writingInsidePictures(join(dir, f), label, i + 1));
-  return { bad: scans.flatMap((scan) => scan.bad), rectangles: scans.reduce((n, scan) => n + scan.rectangles, 0) };
+  return { bad: scans.flatMap((scan) => scan.bad), rectangles: scans.reduce((n, scan) => n + scan.rectangles, 0), boxes: scans.flatMap((scan) => scan.boxes), pages: pages.length };
+}
+
+
+function findPhrase(pages: Word[][], phrase: string): { page: number; word: Word } | undefined {
+  const parts = phrase.split(' ');
+  for (const [pageIndex, words] of pages.entries()) {
+    for (let i = 0; i + parts.length <= words.length; i++) {
+      if (parts.every((part, j) => words[i + j].text === part)) return { page: pageIndex + 1, word: words[i] };
+    }
+  }
+  return undefined;
+}
+
+function headingsAwayFromPictures(label: string, pages: Word[][], scan: { boxes: PictureBox[] }): string[] {
+  const bad: string[] = [];
+  for (const phrase of [
+    'Flashes per second over an area above the limit',
+    'Area flashing more than 3 times a second, share of the limit',
+    'Field at the worst moment',
+  ]) {
+    const found = findPhrase(pages, phrase);
+    if (!found) {
+      bad.push(`${label}: heading not found: ${phrase}`);
+      continue;
+    }
+    const follows = scan.boxes.some((box) => box.page === found.page && box.yMin > found.word.yMax + 2);
+    if (!follows) bad.push(`${label} page ${found.page}: heading stands without its picture or chart: ${phrase}`);
+  }
+  return bad;
 }
 
 const popplerMissing = ['pdftotext', 'pdftoppm'].some((command) => spawnSync(command, ['-v'], { stdio: 'ignore' }).error);
@@ -123,6 +162,7 @@ test('a printed report does not write texts or pictures over each other at 16, 2
   const page = await browser.newPage({ viewport: { width: 1440, height: 420 } });
   const bad: string[] = [];
   const dir = join(OUT, 'print-pdf');
+  rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   try {
     await page.goto(`${base}/index.html`);
@@ -152,6 +192,8 @@ test('a printed report does not write texts or pictures over each other at 16, 2
       });
     }
 
+    const normalWords = new Map<string, Word[][]>();
+
     async function printAll(ink: boolean): Promise<void> {
       for (const size of [16, 24, 32]) {
         await session.send('Page.setFontSizes', { fontSizes: { standard: size } });
@@ -162,7 +204,13 @@ test('a printed report does not write texts or pictures over each other at 16, 2
           if (ink) await paintInk();
           const pdf = await page.pdf({ format: 'A4', landscape, printBackground: true });
           if (!ink) {
+            const pages = wordsByPage(pdf);
+            normalWords.set(label, pages);
             bad.push(...overlappingWords(pdf, label));
+            const flat = pages.flat();
+            for (const piece of ['0:00.0', '0:02.9']) {
+              if (flat.some((word) => word.text === piece)) bad.push(`${label}: worst-window time breaks inside a number at ${piece}`);
+            }
             continue;
           }
           const prefix = `report-ink-${label}`;
@@ -172,6 +220,17 @@ test('a printed report does not write texts or pictures over each other at 16, 2
           const scan = pictureOverlaps(dir, prefix, label);
           if (scan.rectangles !== 7) bad.push(`${label}: ${scan.rectangles} painted picture or chart rectangles, not 7`);
           bad.push(...scan.bad);
+          if (scan.rectangles === 7) {
+            const stills = scan.boxes.slice(-2);
+            for (const [which, box] of stills.entries()) {
+              const width = box.xMax - box.xMin + 1;
+              if (width > 250) bad.push(`${label} page ${box.page}: ${which === 0 ? 'Before' : 'After'} picture is ${width} paper px wide, over about 240`);
+            }
+            if (stills[0].page !== stills[1].page) bad.push(`${label}: Before and After are on different pages`);
+          }
+          if (size === 16 && scan.pages > 6) bad.push(`${label}: ${scan.pages} pages, more than about the 0.8.1 length`);
+          const words = normalWords.get(label);
+          if (words) bad.push(...headingsAwayFromPictures(label, words, scan));
         }
       }
     }

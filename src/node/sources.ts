@@ -171,9 +171,23 @@ export function isPngFile(file: string): boolean {
   }
 }
 
+/** The moving container a file really starts with, independent of the name it was given. */
+export function movingMediaSignature(bytes: Uint8Array): 'gif' | 'video' | null {
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'gif';
+  if (bytes.length < 12) return null;
+  // Matroska and WebM start with the EBML header. ISO BMFF (MP4, MOV, M4V and AVIF sequences) has ftyp at byte 4.
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video';
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'video';
+  // RIFF holds both WebP and AVI; only AVI is video ffmpeg can screen here.
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x41 && bytes[9] === 0x56 && bytes[10] === 0x49 && bytes[11] === 0x20) return 'video';
+  return null;
+}
+
 /** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
-export function readPngFile(file: string): Buffer | null {
-  return hasPngSignature(readStart(file, 8)) ? readFileSync(file) : null;
+export function readPngFile(file: string, start = readStart(file, 8)): Buffer | null {
+  return hasPngSignature(start) ? readFileSync(file) : null;
 }
 
 /** Refuses animated or uncertain WebP before its extension sends it down another path. */
@@ -194,7 +208,12 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   const ext = extname(input).toLowerCase();
-  const pngBytes = st.isFile() ? readPngFile(input) : null;
+  const pictureName = IMAGE_EXT.has(ext) || ext === '.webp';
+  const start = st.isFile() ? readStart(input, 12) : null;
+  const moving = start && pictureName ? movingMediaSignature(start) : null;
+  if (moving === 'gif') return openGif(input, display, opts);
+  if (moving === 'video') return openVideo(input, display, opts);
+  const pngBytes = st.isFile() && start ? readPngFile(input, start) : null;
   if (pngBytes && isApng(pngBytes)) {
     if (IMAGE_EXT.has(ext)) return openApng(input, pngBytes, display, opts);
     throw new Error(MISNAMED_APNG_NOT_CHECKED);

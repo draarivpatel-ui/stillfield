@@ -8,6 +8,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { join } from 'node:path';
 import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
+import { animatedAvifBytes } from './avif-sequence-media.ts';
 import { PNG } from 'pngjs';
 import omggif from 'omggif';
 import { deflateSync } from 'node:zlib';
@@ -1070,6 +1071,74 @@ function writeFlashingGif(path: string): void {
   writer.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(1), { delay: 10 });
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
+
+function encodeMovingContainer(kind: 'webm' | 'avi', out: string): void {
+  const codec = kind === 'webm'
+    ? ['-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '80k']
+    : ['-c:v', 'mpeg4', '-q:v', '5'];
+  const real = `${out}.${kind}`;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=5:d=1', '-frames:v', '5', ...codec, real], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  copyFileSync(real, out);
+  rmSync(real);
+}
+
+function writeStaticWebp(path: string): void {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=8x8', '-frames:v', '1', '-c:v', 'libwebp', path], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+}
+
+test('changed GIF and video bytes under image names are screened by content', async () => {
+  const dir = join(OUT, 'action-moving-bytes-image-names');
+  const git = initOneCommitRepo(dir);
+  writeFlashingGif(join(dir, 'gif-as.png'));
+  copyFileSync(await writeClip('pass-small-4hz', '.mp4'), join(dir, 'mp4-as.png'));
+  encodeMovingContainer('webm', join(dir, 'webm-as.apng'));
+  encodeMovingContainer('avi', join(dir, 'avi-as.png'));
+  writeFileSync(join(dir, 'avif-as.webp'), animatedAvifBytes());
+  writeFileSync(join(dir, 'still.png'), staticPngBytes());
+  git('add', '.');
+  git('commit', '-qm', 'media');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL gif-as\.png/);
+  assert.match(r.stdout, /PASS mp4-as\.png/);
+  assert.match(r.stdout, /PASS webm-as\.apng/);
+  assert.match(r.stdout, /PASS avi-as\.png/);
+  assert.match(r.stdout, /PASS avif-as\.webp/);
+  assert.doesNotMatch(r.stdout, /still\.png/);
+  assert.doesNotMatch(r.summary, /No changed media files/);
+});
+
+test('a video named as a picture is screened from a missing pull request head', async () => {
+  const dir = join(OUT, 'action-moving-bytes-head');
+  const source = await writeClip('pass-small-4hz', '.mp4');
+  const c = changedFileCase(dir, 'video-as.png', (path) => copyFileSync(source, path));
+  const r = runChangedEvent(dir, c.git, c.base, c.head, 'pull_request_target');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PASS video-as\.png/);
+  assert.doesNotMatch(r.summary, /No changed media files/);
+});
+
+test('two thousand ordinary still pictures stay silent in the default scan', () => {
+  const dir = join(OUT, 'action-many-still-pictures');
+  const git = initOneCommitRepo(dir);
+  const png = staticPngBytes();
+  const webp = join(OUT, 'ordinary-still.webp');
+  writeStaticWebp(webp);
+  for (let i = 0; i < 1000; i++) {
+    writeFileSync(join(dir, `png-${i}.png`), png);
+    copyFileSync(webp, join(dir, `webp-${i}.webp`));
+  }
+  git('add', '.');
+  git('commit', '-qm', 'pictures');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /png-\d+\.png|webp-\d+\.webp/);
+  assert.match(r.summary, /No changed media files/);
+  assert.match(r.output, /verdict=none/);
+});
 
 test('an empty extensions input means the default list', () => {
   const dir = join(OUT, 'action-empty-extensions');

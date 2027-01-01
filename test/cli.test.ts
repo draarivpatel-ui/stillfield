@@ -1,7 +1,7 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -46,6 +46,25 @@ test('GIF round trip, screened while looping', async () => {
   assert.ok(rf.media.duration >= 6, `looped duration ${rf.media.duration}`);
   // at its own size (256 x 192 = 49,152 CSS px), a full frame flash is still over the area limit
   assert.equal(JSON.parse(runCli([fail, '--json']).stdout).wcag231, 'fail');
+});
+
+test('GIF and video bytes named .png are opened by content', async () => {
+  const gifName = join(OUT, 'moving-gif-as.png');
+  const mp4Name = join(OUT, 'moving-video-as.png');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), gifName);
+  copyFileSync(await writeClip('pass-small-4hz', '.mp4'), mp4Name);
+
+  const gifRun = runCli([gifName, '--json']);
+  const gif = JSON.parse(gifRun.stdout);
+  assert.equal(gifRun.code, 1, gifRun.stderr);
+  assert.equal(gif.media.kind, 'gif');
+  assert.equal(gif.wcag231, 'fail');
+
+  const mp4Run = runCli([mp4Name, '--json']);
+  const mp4 = JSON.parse(mp4Run.stdout);
+  assert.equal(mp4Run.code, 0, mp4Run.stderr);
+  assert.equal(mp4.media.kind, 'video');
+  assert.equal(mp4.wcag231, 'pass');
 });
 
 test('PNG folder input', () => {

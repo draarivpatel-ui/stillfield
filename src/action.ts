@@ -7,7 +7,7 @@ import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
-import { isApng, isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
+import { isApng, isLfsPointer, movingMediaSignature, parseDisplay, pngFiles } from './node/sources.ts';
 import { ANIMATED_WEBP_NOT_CHECKED, isWebp, UNCERTAIN_WEBP_NOT_CHECKED, webpAnimationState } from './core/webp.ts';
 import { MISNAMED_APNG_NOT_CHECKED } from './core/apng.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
@@ -191,7 +191,7 @@ function readCommitBlob(sha: string, file: string): CommitBlob {
   return bytes === null ? { kind: 'missing' } : { kind: 'blob', bytes };
 }
 
-/** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
+/** In default changed-file mode a picture name counts when its bytes can move; ordinary still pictures stay out. */
 function changedPngState(file: string, eventHead?: string): ChangedPng {
   try {
     let bytes: Buffer;
@@ -204,6 +204,7 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
       bytes = readFileSync(file);
     }
     if (isLfsPointer(bytes)) return 'pointer';
+    if (movingMediaSignature(bytes)) return 'screen';
     if (isWebp(bytes)) {
       const state = webpAnimationState(bytes);
       if (state === 'animated') return 'webp-animated';

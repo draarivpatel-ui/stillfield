@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped. An animated PNG is checked under `.png` or `.apng`; under `.webp` it only gets a warning. An animated or doubtful WebP file with a `.webp` name also only gets a warning.
+    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped. GIF, video and AVIF sequence bytes are screened as what they are under `.png`, `.apng` or `.webp`. An animated PNG is checked under `.png` or `.apng`; under `.webp` it only gets a warning. An animated or doubtful WebP file with a `.webp` name also only gets a warning.
     required: false
     default: 'mp4 mov m4v webm mkv avi gif apng png webp'
   area:

@@ -239,6 +239,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 
 ## 6. Media handling
 
+- **Container signatures**: moving media bytes win over a misleading picture extension. A file starting with the
+  GIF87a or GIF89a header is decoded as a GIF. One starting with the EBML header (WebM or Matroska), an ISO BMFF
+  `ftyp` box (MP4, MOV, M4V or an AVIF sequence), or an AVI RIFF header is decoded by ffmpeg as video. This applies
+  when the file is named `.png`, `.apng` or `.webp`, both on the command line and in the Action's default scan. PNG,
+  APNG and WebP signatures do not overlap these bytes, so their existing rules still decide those files.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
   while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the
@@ -356,7 +361,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
   over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
   exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
-  is read from its chunks, which say whether it moves.
+  is read from its chunks when it starts with the PNG signature; the chunks say whether it moves. GIF and video
+  container bytes under those names follow the container signature rule above.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or

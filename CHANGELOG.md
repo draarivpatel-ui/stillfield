@@ -7,6 +7,8 @@ The chosen settings are shown in full on a phone with large text, and the charts
 A control reached with the keyboard is no longer hidden under the top bar or below the edge of the window. The left column still stays in view beside a report. In a window too low for all of it, it now scrolls by itself, so that every control in it can be reached.
 The Action's automatic scan now checks moving GIFs and common video formats saved under a `.png`, `.apng` or `.webp` name, which it used to skip without a word. The command line now checks such a GIF or video named `.png` or `.apng` instead of refusing it. MPEG-TS, FLV and MOV files without an `ftyp` box are still not recognised under these names.
 
+When the commit of a pull request is not checked out, the Action now reads its files through one git process instead of starting git several times for each picture. In a test with 4,000 still pictures the scan went from 71 seconds to half a second.
+
 ## 0.8.1
 
 Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass. A file with stray filler bytes before its track list, as in one official Matroska test file, now gets the same answer, because Stillfield cannot tell there whether a part is missing.

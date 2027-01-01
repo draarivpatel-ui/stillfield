@@ -120,7 +120,7 @@ function ratio(s: string | undefined): number {
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
 // Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
-function localPath(file: string): string {
+export function localPath(file: string): string {
   return file.startsWith('-') ? `./${file}` : file;
 }
 

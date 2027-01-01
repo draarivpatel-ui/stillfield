@@ -1128,6 +1128,24 @@ function assertLoopingGifNamesFail(r: ReturnType<typeof runAction>): void {
   for (const ext of ['gif', 'png', 'apng', 'webp']) assert.match(r.stdout, new RegExp(`FAIL pulse\\.${ext}`));
 }
 
+test('a colon in a root file name stays a local file in checked-out and Git scans', async () => {
+  const dir = join(OUT, 'action-colon-root');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  const clip = await writeClip('pass-small-4hz', '.mp4');
+  copyFileSync(clip, join(dir, 'v1:a.mp4'));
+  copyFileSync(clip, join(dir, 'v1:a.png'));
+  git('add', '.');
+  git('commit', '-qm', 'media');
+  const head = git('rev-parse', 'HEAD');
+  for (const eventName of ['pull_request', 'pull_request_target'] as const) {
+    const r = runChangedEvent(dir, git, base, head, eventName);
+    assert.equal(r.code, 0, `${eventName}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /PASS v1:a\.mp4/, eventName);
+    assert.match(r.stdout, /PASS v1:a\.png/, eventName);
+  }
+});
+
 test('a looping GIF has the same answer under picture and WebP names in a checked-out Action scan', () => {
   const dir = join(OUT, 'action-webp-gif-checked-out');
   const git = initOneCommitRepo(dir);

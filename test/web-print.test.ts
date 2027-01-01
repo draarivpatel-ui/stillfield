@@ -137,8 +137,13 @@ test('a printed report does not write texts or pictures over each other at 16, 2
       await page.evaluate(() => {
         const colour = 'rgb(255, 0, 255)';
         for (const canvas of document.querySelectorAll<HTMLCanvasElement>('#report canvas')) {
-          canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
-          canvas.style.background = colour;
+          const context = canvas.getContext('2d');
+          if (!context) continue;
+          context.save();
+          context.setTransform(1, 0, 0, 1, 0, 0);
+          context.fillStyle = colour;
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.restore();
         }
         for (const chart of document.querySelectorAll<HTMLElement>('#report .chart')) {
           chart.replaceChildren();

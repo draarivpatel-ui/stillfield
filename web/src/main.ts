@@ -774,7 +774,9 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
   if (signal.aborted) return;
   const decode = async (background?: [number, number, number]): Promise<WebAnimation> =>
     kind === 'gif' ? fromGif(decodeGif(bytes, { background })) : fromApng(await decodeApng(bytes, { background }));
+  busy(name, 0, `Reading ${kind === 'gif' ? 'GIF' : 'animated PNG'}`);
   const animation = await decode();
+  if (signal.aborted) return;
   if (!animation.frames.length) throw new Error(`The ${animation.label} has no pictures to screen.`);
   const seq = loopAnimationFrames(animation);
   // The worker knows the exact end time, so it does not need the helper's final hold marker.
@@ -810,6 +812,7 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
             animation.frames.length = 0; // all of them are sent; do not hold the pictures of both runs at once
             void (async () => {
               const darkAnimation = await decode([0, 0, 0]);
+              if (signal.aborted) return;
               const darkSeq = loopAnimationFrames(darkAnimation);
               if (darkAnimation.frames.length > 1) darkSeq.pop();
               const darkTotal = darkAnimation.delays.reduce((sum, delay) => sum + delay, 0) * (darkSeq.length / darkAnimation.frames.length);

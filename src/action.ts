@@ -116,24 +116,31 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
+type ChangedPng = 'screen' | 'skip' | 'pointer';
+
 /** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
-function changedPngIsApng(file: string, eventHead?: string): boolean {
+function changedPngState(file: string, eventHead?: string): ChangedPng {
   try {
     let bytes: Buffer;
     if (eventHead) {
       const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 64 << 20 });
-      if (r.status !== 0) return true; // Let screening itself report a file that cannot be read.
+      if (r.status !== 0) return 'screen'; // Let screening itself report a file that cannot be read.
       bytes = r.stdout;
     } else {
       bytes = readFileSync(file);
     }
-    // The object in git is only the pointer when LFS smudge has written the real file. Keep it so screening
-    // either reads the real bytes or names the missing download instead of silently skipping the file.
-    return isLfsPointer(bytes) || isApng(bytes);
-  } catch {
-    return true; // Let screening itself report a file that cannot be read.
+    if (isLfsPointer(bytes)) return 'pointer';
+    return isApng(bytes) ? 'screen' : 'skip';
+  } catch (e) {
+    // A dangling symlink cannot hold an animated PNG here. PNG files were not changed-media input in 0.7.2,
+    // so this rare broken link stays outside the screen rather than turning a healthy build red.
+    if (!eventHead && (e as { code?: string }).code === 'ENOENT') return 'skip';
+    return 'screen'; // Let screening itself report a file that cannot be read.
   }
 }
+
+const PNG_LFS_POINTER_WARNING =
+  'only a Git LFS pointer, so it is not known whether it is animated. Get the real file with actions/checkout "lfs: true" and "fetch-depth: 2" on a checkout that has the commit being screened.';
 
 function checkoutHasCommit(sha: string): boolean {
   for (const rev of ['HEAD', 'HEAD^2']) {
@@ -207,7 +214,15 @@ async function main(): Promise<number> {
     ? payload.pull_request.head.sha
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
-  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead));
+  const pointerOnlyPngs = new Set<string>();
+  if (!patterns.length) {
+    files = files.filter((f) => {
+      if (extname(f).toLowerCase() !== '.png') return true;
+      const state = changedPngState(f, materializeHead);
+      if (state === 'pointer') pointerOnlyPngs.add(f);
+      return state !== 'skip';
+    });
+  }
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
     if (sameFile(file, sarifPath)) return true;
@@ -225,6 +240,12 @@ async function main(): Promise<number> {
   const options = { areaRule: area, display, timeline: false };
   const screened = materializeHead ? null : screenMany(files, options);
   for (const [index, f] of files.entries()) {
+    if (pointerOnlyPngs.has(f)) {
+      inputErrors.push(notScreenedResult(f, PNG_LFS_POINTER_WARNING, 'warning'));
+      rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED, ${escapeCell(PNG_LFS_POINTER_WARNING)} | | | | |`);
+      console.log(`::warning file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(PNG_LFS_POINTER_WARNING)}`);
+      continue;
+    }
     try {
       const r = screened ? await screened(index) : await screenFromCommit(f, materializeHead!, options);
       reports.push(r);

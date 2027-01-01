@@ -12,8 +12,10 @@ import { openSource, isApng } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
 
 /** Machine readable proof that one input could not be screened. It is not a report and makes no pass or fail claim. */
-export function notScreenedResult(source: string, error: string): NotScreened {
-  return { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
+export function notScreenedResult(source: string, error: string, level: 'error' | 'warning' = 'error'): NotScreened {
+  const result: NotScreened = { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
+  if (level !== 'error') result.level = level;
+  return result;
 }
 
 export interface ScreenOptions extends OpenOptions {
@@ -555,7 +557,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
           ...notScreened.map((x) => ({
             ruleId: 'not-screened',
             ruleIndex: ids.length,
-            level: 'error',
+            level: x.level === 'warning' ? 'warning' : 'error',
             message: { text: `${x.error} The input was not screened; no pass or fail is claimed.` },
             locations: [
               {

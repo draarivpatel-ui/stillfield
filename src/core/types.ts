@@ -203,4 +203,6 @@ export interface NotScreened {
   source: string;
   /** Why no frame of it could be screened. */
   error: string;
+  /** Present when the input is a warning rather than an error; omitted means error. */
+  level?: 'error' | 'warning';
 }

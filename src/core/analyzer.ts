@@ -297,8 +297,6 @@ class MeanScale {
   private readonly anchor: Float64Array;
   private readonly ext: Float64Array;
   private readonly prev: Float64Array;
-  /** Last exact window sum, so a row marked dirty elsewhere need not restart the curve arithmetic. */
-  private readonly raw: Float64Array;
   private readonly dir: Int8Array;
   private readonly counted: Uint8Array;
   private readonly ring: Int32Array;
@@ -340,8 +338,6 @@ class MeanScale {
     this.anchor = new Float64Array(this.nWin);
     this.ext = new Float64Array(this.nWin);
     this.prev = new Float64Array(this.nWin);
-    this.raw = new Float64Array(this.nWin);
-    this.raw.fill(NaN);
     this.dir = new Int8Array(this.nWin);
     this.counted = new Uint8Array(this.nWin);
     this.ring = new Int32Array(this.nWin * RING);
@@ -407,10 +403,14 @@ class MeanScale {
         const x0 = this.xs[px];
         const x1 = x0 + this.wb;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
-        this.sums[i] = sum;
-        if (sum === this.raw[i]) continue;
-        this.raw[i] = sum;
-        const v = sum / den[i];
+        if (sum !== sums[i]) {
+          sums[i] = sum;
+        } else {
+          continue;
+        }
+        // den is positive, so the curve can be followed in unnormalised sum units. Thresholds scale by den;
+        // this keeps every compared value in Float64 and avoids one division for every changed window.
+        const v = sum;
         if (frame === 0) {
           A[i] = v;
           E[i] = v;
@@ -421,7 +421,7 @@ class MeanScale {
           if (d === 0) {
             if (v < A[i]) A[i] = v;
             if (v > E[i]) E[i] = v;
-            if (E[i] - A[i] >= MIN_SPAN) {
+            if (E[i] - A[i] >= MIN_SPAN * den[i]) {
               if (v >= E[i]) {
                 d = D[i] = 1;
               } else {
@@ -434,7 +434,7 @@ class MeanScale {
             }
           } else if (d === 1) {
             if (v > E[i]) E[i] = v;
-            else if (E[i] - v >= MIN_SPAN) {
+            else if (E[i] - v >= MIN_SPAN * den[i]) {
               A[i] = E[i];
               E[i] = v;
               d = D[i] = -1;
@@ -442,7 +442,7 @@ class MeanScale {
             }
           } else {
             if (v < E[i]) E[i] = v;
-            else if (v - E[i] >= MIN_SPAN) {
+            else if (v - E[i] >= MIN_SPAN * den[i]) {
               A[i] = E[i];
               E[i] = v;
               d = D[i] = 1;
@@ -452,7 +452,7 @@ class MeanScale {
           if (d !== 0 && C[i] === 0) {
             const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
             const darker = d === 1 ? A[i] : E[i];
-            if (span >= MIN_SPAN && darker < darkLimit) {
+            if (span >= MIN_SPAN * den[i] && darker < darkLimit * den[i]) {
               C[i] = 1;
               this.push(i, frame, times, cutoff);
             }
@@ -496,8 +496,7 @@ class MeanScale {
         if (dsum !== 0) {
           const sum = sums[i] + dsum;
           sums[i] = sum;
-          this.raw[i] = sum;
-          const v = sum / den[i];
+          const v = sum;
           if (frame === 0) {
             A[i] = v;
             E[i] = v;
@@ -508,7 +507,7 @@ class MeanScale {
             if (d === 0) {
               if (v < A[i]) A[i] = v;
               if (v > E[i]) E[i] = v;
-              if (E[i] - A[i] >= MIN_SPAN) {
+              if (E[i] - A[i] >= MIN_SPAN * den[i]) {
                 if (v >= E[i]) {
                   d = D[i] = 1;
                 } else {
@@ -521,7 +520,7 @@ class MeanScale {
               }
             } else if (d === 1) {
               if (v > E[i]) E[i] = v;
-              else if (E[i] - v >= MIN_SPAN) {
+              else if (E[i] - v >= MIN_SPAN * den[i]) {
                 A[i] = E[i];
                 E[i] = v;
                 d = D[i] = -1;
@@ -529,7 +528,7 @@ class MeanScale {
               }
             } else {
               if (v < E[i]) E[i] = v;
-              else if (v - E[i] >= MIN_SPAN) {
+              else if (v - E[i] >= MIN_SPAN * den[i]) {
                 A[i] = E[i];
                 E[i] = v;
                 d = D[i] = 1;
@@ -539,7 +538,7 @@ class MeanScale {
             if (d !== 0 && C[i] === 0) {
               const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
               const darker = d === 1 ? A[i] : E[i];
-              if (span >= MIN_SPAN && darker < darkLimit) {
+              if (span >= MIN_SPAN * den[i] && darker < darkLimit * den[i]) {
                 C[i] = 1;
                 this.push(i, frame, times, cutoff);
               }

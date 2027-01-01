@@ -57,7 +57,7 @@ stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screen
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
 
-Animated WebP files are refused as not checked in the command line, the browser page and the Action. A WebP web address is screened as a page, which only warns. A physically complete still WebP is treated as before, even when its RIFF size only leaves out the final padding byte that is present; RIFF size zero or a size that is too small is refused.
+Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful `.webp` gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
@@ -112,7 +112,7 @@ jobs:
 
 If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. With the default changed-file list, a pointer-only `.png`, `.apng` or `.webp` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
 
-The default changed-file list includes `.png`, `.apng` and `.webp`. Static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. An animated WebP renamed `.png` or `.apng` is refused as not checked. A changed `.webp` that is animated or doubtful is named in a warning as not checked, and that warning does not give exit 2 by itself. To leave them out, set `extensions` without png, apng and webp.
+The Action also looks at changed `.png`, `.apng` and `.webp` files. Still pictures are skipped. A PNG animation that flashes too fast fails the job. A damaged one with no failure found gives exit 2. An animated or doubtful WebP named `.png` or `.apng` gives exit 2. A WebP file named `.webp` that is animated or doubtful gets a warning and the job stays green. To leave these files out, remove `png`, `apng` and `webp` from `extensions`.
 An animated PNG over 16,777,216 pixels is refused with exit 2.
 A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 

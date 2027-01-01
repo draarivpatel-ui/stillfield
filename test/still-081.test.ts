@@ -107,3 +107,40 @@ test('repair uses the final hold of the selected video track on older ffmpeg', (
   assert.ok(Math.abs(after - before) < 0.02, `final hold: input ${before}, output ${after}`);
 });
 
+test('a limit past the end is unused, while real and cut-file limits still count', () => {
+  const source = join(OUT, '081-cap-source.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=48x32:r=4:d=20', '-frames:v', '80',
+    ...passthroughArgs(), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '4', source);
+  const meta = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags=DURATION', '-of', 'json', source], { encoding: 'utf8' });
+  assert.equal(meta.status, 0, meta.stderr);
+  const tag = JSON.parse(meta.stdout).streams[0].tags?.DURATION;
+  assert.match(tag, /^00:00:20\.0\d+$/, `unexpected fixture DURATION ${tag}`);
+  const patched = Buffer.from(readFileSync(source));
+  const tagAt = patched.indexOf(Buffer.from(tag, 'ascii'));
+  assert.notEqual(tagAt, -1, 'DURATION tag bytes not found');
+  const replacement = `00:00:20.3${'0'.repeat(Math.max(0, tag.length - 10))}`;
+  assert.equal(replacement.length, tag.length);
+  patched.write(replacement, tagAt, 'ascii');
+  writeFileSync(source, patched);
+  assert.ok(Math.abs((probe(source).videoDuration ?? 0) - 20.3) < 0.01, `stated length ${probe(source).videoDuration}`);
+  const uncappedRun = runCli([source, '--json']);
+  assert.equal(uncappedRun.code, 0, uncappedRun.stderr + uncappedRun.stdout.slice(0, 300));
+  const uncapped = JSON.parse(uncappedRun.stdout);
+  assert.equal(uncapped.complete, true, JSON.stringify(uncapped.reasons));
+  assert.equal(uncapped.media.frames, 80);
+
+  const pastEnd = runCli([source, '--json', '--max-seconds', '20.25']);
+  assert.equal(pastEnd.code, 0, pastEnd.stderr + pastEnd.stdout.slice(0, 300));
+  assert.deepEqual(JSON.parse(pastEnd.stdout), uncapped);
+
+  const real = incompleteVideo(source, ['--max-seconds', '3']);
+  assert.ok(real.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /length limit/.test(x.message)),
+    JSON.stringify(real.reasons));
+
+  const cutBytes = readFileSync(source);
+  const cut = join(OUT, '081-cap-cut.mkv');
+  writeFileSync(cut, cutBytes.subarray(0, Math.floor(cutBytes.length / 2)));
+  const cutReport = incompleteVideo(cut, ['--max-seconds', '20.25']);
+  assert.match(JSON.stringify(cutReport.reasons), /Decoding stopped early|end of this video file is missing|damaged or missing data/i);
+});
+

@@ -113,7 +113,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
   const out: Reason[] = [];
   const st = src.status;
   const exp = src.expected;
-  const cap = st?.cappedAt ?? (exp?.capped ? exp.duration : null);
+  const cap = st?.cappedAt ?? null;
   if (cap != null) {
     out.push({
       code: 'incomplete',

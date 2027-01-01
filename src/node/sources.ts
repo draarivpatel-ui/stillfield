@@ -54,7 +54,7 @@ export interface Source {
   /** True when the frames are samples Stillfield took (page capture); false when they are the content's own frames. */
   sampled: boolean;
   /** What the file says it holds, to check after decoding that nothing is missing. */
-  expected?: { duration: number | null; frames: number | null; capped: boolean };
+  expected?: { duration: number | null; frames: number | null };
   /** Filled in while decoding (video only). */
   status?: DecodeStatus;
   /** Exact playback end for sources with explicit frame delays. */
@@ -241,7 +241,6 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     });
   }
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
-  const capped = !!opts.maxSeconds && info.videoDuration !== null && info.videoDuration > opts.maxSeconds;
   return {
     kind: 'video',
     source: file,
@@ -254,9 +253,8 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     notes,
     sampled: false,
     expected: {
-      duration: capped ? opts.maxSeconds! : info.videoDuration,
-      frames: capped ? null : info.frames,
-      capped,
+      duration: info.videoDuration,
+      frames: info.frames,
     },
     status,
     reasons,

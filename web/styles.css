@@ -287,9 +287,9 @@ td .lvl.warn { background: var(--warn); }
   .foot { padding: var(--space-5) var(--space-4) var(--space-6); }
 }
 /* The column stays in view beside a report. Where the window is too low for all of it, it scrolls by itself, from the
-   rail to the edge of the window. The padding, taken back by the margin, holds the gaps, the focus rings and the bar. */
-@media (min-width: 53.7625em) {
-  .intake { position: sticky; top: var(--rail-height); max-height: calc(100vh - var(--rail-height)); margin: -24px -16px -24px -6px; padding: 24px 16px 24px 6px; overflow-y: auto; scroll-padding: 8px; }
+   rail to the edge of the window. Not on paper, where nothing scrolls. The padding, taken back by the margin, holds the gaps, the focus rings and the bar. */
+@media screen and (min-width: 53.7625em) {
+  .intake { position: sticky; top: var(--rail-height); max-height: calc(100vh - var(--rail-height)); max-height: calc(100dvh - var(--rail-height)); margin: -24px -16px -24px -6px; padding: 24px 16px 24px 6px; overflow-y: auto; scroll-padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

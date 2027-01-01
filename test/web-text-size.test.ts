@@ -177,6 +177,19 @@ test('the left column stays in view beside a report, and all of it can be scroll
   await page.close();
 });
 
+test('on paper the left column is printed whole', async () => {
+  // a landscape sheet has two columns too, and nothing on it can scroll
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  await page.goto(`${base}/index.html`);
+  await page.emulateMedia({ media: 'print' });
+  const column = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.intake')!;
+    return { cut: el.scrollHeight - el.clientHeight, overflow: getComputedStyle(el).overflowY };
+  });
+  assert.deepEqual(column, { cut: 0, overflow: 'visible' });
+  await page.close();
+});
+
 test('a finished report is drawn once', async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(`${base}/index.html`);

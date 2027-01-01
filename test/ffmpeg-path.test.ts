@@ -14,4 +14,6 @@ test('ffmpeg input names are made local without changing absolute or Windows pat
   assert.equal(localPath('C:/x/v1:a.mp4'), 'C:/x/v1:a.mp4');
   assert.equal(localPath('C:\\x\\v1:a.mp4'), 'C:\\x\\v1:a.mp4');
   assert.equal(localPath('\\\\server\\share\\v1:a.mp4'), '\\\\server\\share\\v1:a.mp4');
+  assert.equal(localPath('C:clip.mp4', 'win32'), 'C:clip.mp4');
+  assert.equal(localPath('C:clip.mp4', 'linux'), './C:clip.mp4');
 });

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OUT, writeClip, writePngFolder, writeLoopingFlashingGif, writeSoundOnlyContainer, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
+import { OUT, writeClip, writePngFolder, writeSmallFlashingGif, writeLoopingFlashingGif, writeSoundOnlyContainer, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
 import { animatedAvifBytes } from './avif-sequence-media.ts';
 import { heicSequenceBytes, stillAvifBytes, stillHeicBytes, tiledHeicBytes } from './still-image-media.ts';
@@ -62,6 +62,15 @@ test('a looping GIF named .webp is screened as a GIF in explicit paths', () => {
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL flash-as\.webp/);
   assert.match(r.summary, /\| FAIL \| 5 \|/);
+});
+
+test('a small flashing GIF named .webp fails in explicit paths at the reference size', () => {
+  const dir = join(OUT, 'action-webp-small-gif-explicit');
+  mkdirSync(dir, { recursive: true });
+  writeSmallFlashingGif(join(dir, 'small-flash-as.webp'));
+  const r = runAction(dir, { INPUT_PATHS: 'small-flash-as.webp' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL small-flash-as\.webp/);
 });
 
 test('a sound-only picture name keeps its no-video message in explicit paths', () => {

@@ -1,9 +1,10 @@
 // Printed report pagination checks in Chromium, using Poppler to inspect the real PDF.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PNG } from 'pngjs';
 import { OUT } from './helpers.ts';
 import { base, browser } from './web-page.ts';
 
@@ -48,7 +49,74 @@ function overlappingWords(pdf: Buffer, label: string): string[] {
   return bad;
 }
 
-test('a printed report does not write texts over each other at 16, 24 and 32 px', async () => {
+function magenta(r: number, g: number, b: number): boolean {
+  return r > 230 && g < 80 && b > 230;
+}
+
+/** Dark writing inside one magenta rectangle. The report's pictures and chart places are painted magenta for this check. */
+function writingInsidePictures(pngPath: string, label: string, pageNumber: number): string[] {
+  const png = PNG.sync.read(readFileSync(pngPath));
+  const { width: w, height: h, data } = png;
+  const seen = new Uint8Array(w * h);
+  const bad: string[] = [];
+  const ink = (i: number) => {
+    const p = i * 4;
+    return magenta(data[p], data[p + 1], data[p + 2]);
+  };
+  for (let start = 0; start < w * h; start++) {
+    if (seen[start] || !ink(start)) continue;
+    const stack = [start];
+    seen[start] = 1;
+    let count = 0;
+    let xMin = w;
+    let xMax = -1;
+    let yMin = h;
+    let yMax = -1;
+    while (stack.length) {
+      const i = stack.pop()!;
+      count++;
+      const x = i % w;
+      const y = Math.floor(i / w);
+      xMin = Math.min(xMin, x);
+      xMax = Math.max(xMax, x);
+      yMin = Math.min(yMin, y);
+      yMax = Math.max(yMax, y);
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        if (j < 0 || j >= w * h || seen[j] || !ink(j)) continue;
+        // Do not join one pixel past the left or right edge.
+        if (Math.abs((j % w) - x) > 1) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+    if (count < 80) continue;
+    let dark = 0;
+    for (let y = yMin + 2; y <= yMax - 2; y++) {
+      for (let x = xMin + 2; x <= xMax - 2; x++) {
+        const p = (y * w + x) * 4;
+        if (data[p] < 120 && data[p + 1] < 120 && data[p + 2] < 120) dark++;
+      }
+    }
+    if (dark >= 4) {
+      bad.push(`${label} page ${pageNumber}: ${dark} dark pixels inside a picture or chart rectangle at x ${xMin}-${xMax}, y ${yMin}-${yMax}`);
+    }
+  }
+  return bad;
+}
+
+function pictureOverlaps(dir: string, prefix: string, label: string): string[] {
+  const pages = readdirSync(dir)
+    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.png'))
+    .sort((a, b) => Number(/-(\d+)\.png$/.exec(a)?.[1]) - Number(/-(\d+)\.png$/.exec(b)?.[1]));
+  return pages.flatMap((f, i) => writingInsidePictures(join(dir, f), label, i + 1));
+}
+
+const popplerMissing = ['pdftotext', 'pdftoppm'].some((command) => spawnSync(command, ['-v'], { stdio: 'ignore' }).error);
+const popplerSkip = popplerMissing && !process.env.GITHUB_ACTIONS
+  ? 'poppler-utils is not installed, so the printed report test is skipped on this machine'
+  : false;
+
+test('a printed report does not write texts or pictures over each other at 16, 24 and 32 px', { skip: popplerSkip }, async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 420 } });
   const bad: string[] = [];
   const dir = join(OUT, 'print-pdf');
@@ -61,18 +129,42 @@ test('a printed report does not write texts over each other at 16, 24 and 32 px'
     await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
     await page.emulateMedia({ media: 'print' });
     const session = await page.context().newCDPSession(page);
-    for (const size of [16, 24, 32]) {
-      await session.send('Page.setFontSizes', { fontSizes: { standard: size } });
-      await page.waitForTimeout(450);
-      for (const landscape of [false, true]) {
-        const label = `${size}-${landscape ? 'landscape' : 'portrait'}`;
-        const pdf = await page.pdf({ format: 'A4', landscape, printBackground: true });
-        const pdfPath = join(dir, `report-${label}.pdf`);
-        writeFileSync(pdfPath, pdf);
-        execFileSync('pdftoppm', ['-png', '-r', '72', pdfPath, join(dir, `report-${label}`)]);
-        bad.push(...overlappingWords(pdf, label));
+
+    async function printAll(ink: boolean): Promise<void> {
+      for (const size of [16, 24, 32]) {
+        await session.send('Page.setFontSizes', { fontSizes: { standard: size } });
+        await page.waitForTimeout(450);
+        for (const landscape of [false, true]) {
+          const label = `${size}-${landscape ? 'landscape' : 'portrait'}`;
+          const pdf = await page.pdf({ format: 'A4', landscape, printBackground: true });
+          if (!ink) {
+            bad.push(...overlappingWords(pdf, label));
+            continue;
+          }
+          const prefix = `report-ink-${label}`;
+          const pdfPath = join(dir, `${prefix}.pdf`);
+          writeFileSync(pdfPath, pdf);
+          execFileSync('pdftoppm', ['-png', '-r', '72', pdfPath, join(dir, prefix)]);
+          bad.push(...pictureOverlaps(dir, prefix, label));
+        }
       }
     }
+
+    await printAll(false);
+    // Keep the boxes exactly where layout put them, but make every picture and chart place one flat colour. Any dark
+    // pixel inside that colour is writing printed across it. The normal word check above still uses the real charts.
+    await page.evaluate(() => {
+      const colour = 'rgb(255, 0, 255)';
+      for (const canvas of document.querySelectorAll<HTMLCanvasElement>('#report canvas')) {
+        canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.style.background = colour;
+      }
+      for (const chart of document.querySelectorAll<HTMLElement>('#report .chart')) {
+        chart.replaceChildren();
+        chart.style.background = colour;
+      }
+    });
+    await printAll(true);
   } finally {
     await page.close();
   }

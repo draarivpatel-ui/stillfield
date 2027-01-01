@@ -171,6 +171,15 @@ export function isPngFile(file: string): boolean {
   }
 }
 
+/** True when a local file starts with the GIF signature. */
+export function isGifFile(file: string): boolean {
+  try {
+    return statSync(file).isFile() && movingMediaSignature(readStart(file, 6)) === 'gif';
+  } catch {
+    return false;
+  }
+}
+
 function ascii4(bytes: Uint8Array, at: number): string {
   return String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
 }

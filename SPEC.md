@@ -461,7 +461,7 @@ of the written file names the labels written.
 
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
-not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, writes to a temporary file of its own next to the output and moves it
+not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, refuses a GIF stored under another name before any output is written, writes to a temporary file of its own next to the output and moves it
 into place only after it was written and screened (a failure deletes only that temporary file), says when the
 written file could not be screened in full (exit 2), copies MP4 friendly
 audio and re-encodes other audio to AAC, and keeps a GIF's loop count (a GIF that plays once is written to play

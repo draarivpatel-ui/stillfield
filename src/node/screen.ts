@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
 import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, fixedOutputColor, probe } from './ffmpeg.ts';
 import type { DecodeStatus, OutputColor, Probe } from './ffmpeg.ts';
-import { openSource, isApng, readPngFile } from './sources.ts';
+import { openSource, isApng, isGifFile, readPngFile } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
 
 /** Machine readable proof that one input could not be screened. It is not a report and makes no pass or fail claim. */
@@ -205,10 +205,14 @@ export async function fix(
   if (pngBytes && isApng(pngBytes)) {
     throw new Error('Stillfield cannot write a reduced flash APNG yet, so nothing was written.');
   }
+  const inputExt = extname(input).toLowerCase();
+  if (inputExt !== '.gif' && isGifFile(input)) {
+    throw new Error('the input is a GIF with another name. Rename it to .gif before writing a reduced flash version');
+  }
   const out = output ?? defaultFixPath(input);
   if (sameFile(out, input)) throw new Error('--fix-out is the same file as the input; refusing to overwrite the original');
   const outExt = extname(out).toLowerCase();
-  const isGif = extname(input).toLowerCase() === '.gif';
+  const isGif = inputExt === '.gif';
   if (isGif ? outExt !== '.gif' : !['.mp4', '.mov', '.m4v', '.mkv'].includes(outExt)) {
     throw new Error(`--fix-out must end in ${isGif ? '.gif for a GIF input' : '.mp4, .mov, .m4v or .mkv for a video input'} (got "${out}")`);
   }

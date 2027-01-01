@@ -239,21 +239,20 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 
 ## 6. Media handling
 
-- **Container signatures**: moving media bytes win over a misleading `.png` or `.apng` name on the command line.
+- **Container signatures**: moving media bytes win over a misleading `.png` or `.apng` name on the command line, and GIF bytes win over a misleading `.webp` name.
   A file starting with the GIF87a or GIF89a header is decoded as a GIF. One starting with the EBML header (WebM or
   Matroska) or an AVI RIFF header is decoded by ffmpeg as video. For ISO BMFF, Stillfield reads the major and
   compatible brands of the `ftyp` box. Registered HEIF sequence brands such as `msf1`, `avis` and `hevc` mean video.
   Still HEIF major brands such as `avif`, `heic`, `heix`, `mif1` and `miaf` are not moving. Generic or unknown
   brands such as `isom` and `mp42` stay video because they do not say whether the file holds pictures or sound.
   MP4, MOV, M4V and 3GP use this `ftyp` path. MPEG-TS, FLV and a MOV without `ftyp` are not detected under picture
-  names. In the Action's default scan these signatures also select files named `.webp`, but a non-WebP `.webp` file is still
+  names. In the Action's default scan these signatures also select files named `.webp`; a non-GIF, non-WebP `.webp` file is still
   opened by the older rules and normally reaches ffmpeg. There a still AVIF or HEIF/HEIC photo without a sequence
   brand, a complete one-picture GIF, and one missing only its end byte are skipped as still files. A picture-named
   file is also skipped when ffprobe reads its container and finds no video stream, whatever the container. That
   quiet case is only the default scan; the command line, `paths` and hand-set extensions keep the no-video error.
   A file ffprobe cannot open stays loud. A file cut off before its video track can open as a file with no video and is
-  then skipped, and so is a GIF cut right after its first picture. A cut GIF under a `.webp` name is read by ffmpeg and
-  can pass. On the command line a one-picture GIF named `.png`, `.apng` or
+  then skipped, and so is a GIF cut right after its first picture. On the command line a one-picture GIF named `.png`, `.apng` or
   `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
   decide those files.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to

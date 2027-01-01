@@ -251,7 +251,7 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   const ext = extname(input).toLowerCase();
   const start = st.isFile() ? readContainerStart(input) : null;
-  const moving = start && IMAGE_EXT.has(ext) ? movingMediaSignature(start) : null;
+  const moving = start && (IMAGE_EXT.has(ext) || ext === '.webp') ? movingMediaSignature(start) : null;
   if (moving === 'gif') return openGif(input, display, opts);
   if (moving === 'video') return openVideo(input, display, opts);
   const pngBytes = st.isFile() && start ? readPngFile(input, start) : null;

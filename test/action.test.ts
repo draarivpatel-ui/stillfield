@@ -642,7 +642,7 @@ test('media that Git LFS did not download is named as such and not screened', ()
   mkdirSync(join(dir, 'frames'), { recursive: true });
   const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12345\n`;
   writeFileSync(join(dir, 'frames', '1.png'), pointer);
-  const names = ['clip.mp4', 'a.gif', 'b.gif', 'page.html']; // two GIFs are screened in threads
+  const names = ['clip.mp4', 'a.gif', 'b.gif', 'page.html', 'single.png']; // two GIFs are screened in threads
   for (const name of names) writeFileSync(join(dir, name), pointer);
   const paths = [...names, 'frames'];
   const r = runAction(dir, { INPUT_PATHS: paths.join('\n') });
@@ -713,6 +713,117 @@ test('changed files mode screens real LFS media and names a pointer-only file', 
   // Without the real bytes the file is not skipped silently: screening names the missing LFS download.
   writeFileSync(join(dir, 'flash.png'), pointer);
   const pointerRun = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
-  assert.equal(pointerRun.code, 2, pointerRun.stdout + pointerRun.stderr);
-  assert.match(pointerRun.stdout + pointerRun.stderr, /Git LFS pointer|git lfs pull|lfs: true/i);
+  assert.equal(pointerRun.code, 0, pointerRun.stdout + pointerRun.stderr);
+  assert.match(pointerRun.stdout, /::warning file=flash\.png,title=stillfield could not screen::only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.doesNotMatch(pointerRun.stdout, /::error file=flash\.png/);
+  assert.match(pointerRun.summary, /flash\.png.*NOT SCREENED, only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.match(pointerRun.summary, /lfs: true/);
+  assert.match(pointerRun.summary, /fetch-depth: 2/);
+  assert.match(pointerRun.output, /verdict=none/);
+});
+
+
+function writeLfsPointer(real: Uint8Array): Buffer {
+  return Buffer.from(`version https://git-lfs.github.com/spec/v1\noid sha256:${createHash('sha256').update(real).digest('hex')}\nsize ${real.length}\n`);
+}
+
+function initOneCommitRepo(dir: string): (...args: string[]) => string {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = gitAt(dir);
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  git('commit', '-q', '--allow-empty', '-m', 'base');
+  return git;
+}
+
+function commitPointerPng(dir: string, git: (...args: string[]) => string, real: Uint8Array, name = 'icon.png'): { base: string; head: string } {
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(dir, name), writeLfsPointer(real));
+  git('add', name);
+  git('commit', '-qm', 'picture');
+  return { base, head: git('rev-parse', 'HEAD') };
+}
+
+function staticPngBytes(): Buffer {
+  const png = new PNG({ width: 8, height: 8 });
+  return Buffer.from(PNG.sync.write(png));
+}
+
+test('a changed pointer-only PNG in a push is warned about, not an error', () => {
+  const dir = join(OUT, 'action-lfs-png-push');
+  const git = initOneCommitRepo(dir);
+  commitPointerPng(dir, git, staticPngBytes());
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '', INPUT_SARIF: join(dir, 'out.sarif') });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning file=icon\.png,title=stillfield could not screen::only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.doesNotMatch(r.stdout, /::error file=icon\.png/);
+  assert.match(r.summary, /icon\.png.*NOT SCREENED, only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.match(r.summary, /lfs: true/);
+  assert.match(r.summary, /fetch-depth: 2/);
+  assert.match(r.output, /verdict=none/);
+  const sarif = JSON.parse(readFileSync(join(dir, 'out.sarif'), 'utf8'));
+  assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'not-screened' && x.level === 'warning'));
+});
+
+test('a changed pointer-only PNG is warned about when the checkout lacks the pull request head', () => {
+  const dir = join(OUT, 'action-lfs-png-head');
+  const git = initOneCommitRepo(dir);
+  const { base, head } = commitPointerPng(dir, git, staticPngBytes());
+  git('checkout', '-q', base);
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_SARIF: join(dir, 'out.sarif') });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning file=icon\.png,title=stillfield could not screen::only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.doesNotMatch(r.stdout, /::error file=icon\.png/);
+  assert.match(r.summary, /icon\.png.*NOT SCREENED, only a Git LFS pointer, so it is not known whether it is animated/);
+  assert.match(r.summary, /lfs: true/);
+  assert.match(r.summary, /fetch-depth: 2/);
+  assert.match(r.output, /verdict=none/);
+  const sarif = JSON.parse(readFileSync(join(dir, 'out.sarif'), 'utf8'));
+  assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'not-screened' && x.level === 'warning'));
+});
+
+test('a changed pointer-only GIF remains an error', () => {
+  const dir = join(OUT, 'action-lfs-gif-push');
+  const git = initOneCommitRepo(dir);
+  writeFileSync(join(dir, 'clip.gif'), writeLfsPointer(Buffer.from('not the real gif')));
+  git('add', 'clip.gif');
+  git('commit', '-qm', 'gif');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error file=clip\.gif,[^\n]*Git LFS pointer/);
+  assert.doesNotMatch(r.stdout, /::warning file=clip\.gif/);
+});
+
+test('real flashing APNG bytes checked out through Git LFS still fail the job', () => {
+  const dir = join(OUT, 'action-lfs-real-flashing-apng');
+  const git = initOneCommitRepo(dir);
+  const real = Buffer.from(makeApngRgba(200, 200, Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }))));
+  const { base, head } = commitPointerPng(dir, git, real, 'flash.png');
+  writeFileSync(join(dir, 'flash.png'), real);
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash\.png/);
+  assert.doesNotMatch(r.stdout, /NOT SCREENED|could not screen/);
+  assert.match(r.output, /verdict=fail/);
+});
+
+test('a changed dangling PNG symlink is left out as before', () => {
+  const dir = join(OUT, 'action-dangling-png-link');
+  const git = initOneCommitRepo(dir);
+  symlinkSync('missing-target.png', join(dir, 'link.png'));
+  git('add', 'link.png');
+  git('commit', '-qm', 'link');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout + r.summary, /link\.png/);
+  assert.match(r.output, /verdict=none/);
 });

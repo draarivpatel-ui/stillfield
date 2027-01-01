@@ -381,19 +381,63 @@ test('a video whose length reads Infinity until its end is read is screened to i
   assert.ok(Date.now() - t0 < 45000, `took ${Date.now() - t0} ms`);
 });
 
-/** A page that counts the workers it starts and the object URLs it still holds. */
-async function openPage(): Promise<Page> {
+/** A page that counts the workers it still holds and the object URLs it still holds. */
+async function openPage(init = ''): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(`(() => {
     window.__workers = 0;
     window.__urls = 0;
-    window.Worker = class extends Worker { constructor(...a) { super(...a); window.__workers++; } };
+    window.Worker = class extends Worker {
+      constructor(...a) { super(...a); window.__workers++; }
+      terminate() { window.__workers--; super.terminate(); }
+    };
     const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
     URL.createObjectURL = (b) => { window.__urls++; return create.call(URL, b); };
     URL.revokeObjectURL = (u) => { window.__urls--; revoke.call(URL, u); };
   })();`);
+  if (init) await page.addInitScript(init);
   await page.goto(`${base}/index.html`);
   return page;
+}
+
+/** Makes PNG decompression slow enough that a stop can be made while decoding is still underway. */
+const slowDecompression = `(() => {
+  const Native = window.DecompressionStream;
+  window.__inflates = 0;
+  window.__inflated = 0;
+  window.DecompressionStream = class {
+    constructor(format) {
+      window.__inflates++;
+      const inner = new Native(format);
+      this.writable = inner.writable;
+      const reader = inner.readable.getReader();
+      this.readable = new ReadableStream({
+        async pull(controller) {
+          const next = await reader.read();
+          if (!next.done) await new Promise((resolve) => setTimeout(resolve, 50));
+          if (next.done) {
+            window.__inflated++;
+            controller.close();
+          } else {
+            controller.enqueue(next.value);
+          }
+        },
+        async cancel(reason) { await reader.cancel(reason); },
+      });
+    }
+  };
+})();`;
+
+function webApng(file: string, transparent = false): Promise<void> {
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 64,
+    height: 64,
+    data: solid(64, 64, transparent
+      ? (i % 2 ? [0, 0, 0, 0] : [255, 255, 255, 255])
+      : (i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255])),
+    delayNum: 100,
+  }));
+  return writeFile(file, makeApngRgba(64, 64, frames)).then(() => undefined);
 }
 const count = (page: Page, name: '__workers' | '__urls') => page.evaluate((n) => (window as unknown as Record<string, number>)[n], name);
 
@@ -432,6 +476,44 @@ test('Stop during a download ends the job', async () => {
   await page.waitForSelector('#busy:not([hidden])');
   await page.click('#cancel');
   await page.waitForTimeout(4000);
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await count(page, '__workers'), 0);
+  await page.close();
+});
+
+
+test('the page says it is reading an animated PNG before decoding finishes', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-busy-decode.png');
+  await webApng(file);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction(`!document.getElementById('busy').hidden &&
+    document.getElementById('busy-detail').textContent.includes('Reading animated PNG') &&
+    window.__inflated < 8`, null, { timeout: 5000 });
+  await page.close();
+});
+
+test('stopping while an animated PNG decodes does not open its worker', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-cancel-decode.png');
+  await webApng(file);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction('window.__inflates > 0', null, { timeout: 5000 });
+  await page.evaluate(() => document.getElementById('cancel')!.click());
+  await page.waitForTimeout(1500);
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await count(page, '__workers'), 0);
+  await page.close();
+});
+
+test('stopping while a dark-background animated PNG decodes does not open its worker', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-cancel-dark-decode.png');
+  await webApng(file, true);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction('window.__inflates >= 9', null, { timeout: 15000 });
+  await page.evaluate(() => document.getElementById('cancel')!.click());
+  await page.waitForTimeout(1500);
   assert.equal(await page.isVisible('#empty'), true);
   assert.equal(await count(page, '__workers'), 0);
   await page.close();

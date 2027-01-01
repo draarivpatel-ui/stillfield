@@ -105,6 +105,11 @@ export function fitReference(w: number, h: number): { width: number; height: num
   return { width: Math.max(2, Math.round(w * k)), height: Math.max(2, Math.round(h * k)) };
 }
 
+function fitReferenceWhenLarger(w: number, h: number): { width: number; height: number } {
+  const fit = fitReference(w, h);
+  return fit.width > w || fit.height > h ? fit : { width: w, height: h };
+}
+
 function resolveDisplay(spec: DisplaySpec, w: number, h: number, kind: MediaInfo['kind']): { width: number; height: number } {
   if (typeof spec === 'object') return spec;
   if (spec === 'native') return { width: w, height: h };
@@ -261,7 +266,11 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   const ext = extname(input).toLowerCase();
   const start = st.isFile() ? readContainerStart(input) : null;
   const moving = start && (IMAGE_EXT.has(ext) || ext === '.webp') ? movingMediaSignature(start) : null;
-  if (moving === 'gif') return openGif(input, display, opts);
+  if (moving === 'gif') {
+    const gif = openGif(input, display, opts);
+    if (ext === '.webp' && display === 'auto') gif.display = fitReferenceWhenLarger(gif.width, gif.height);
+    return gif;
+  }
   if (moving === 'video') return openVideo(input, display, opts);
   const pngBytes = st.isFile() && start ? readPngFile(input, start) : null;
   if (pngBytes && isApng(pngBytes)) {

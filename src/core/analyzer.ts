@@ -16,7 +16,7 @@ import type {
   WorstWindow,
 } from './types.ts';
 
-export const VERSION = '0.7.2';
+export const VERSION = '0.8.0';
 
 export const DISCLAIMER =
   'Stillfield screens content against the WCAG 2.2 SC 2.3.1 flash thresholds. It is not medical advice and not a ' +
@@ -294,9 +294,9 @@ class MeanScale {
   private readonly coverYLast: Int32Array;
   /** Number of analysis cells in each window (edge blocks can be partial). */
   private readonly den: Float64Array;
-  private readonly anchor: Float32Array;
-  private readonly ext: Float32Array;
-  private readonly prev: Float32Array;
+  private readonly anchor: Float64Array;
+  private readonly ext: Float64Array;
+  private readonly prev: Float64Array;
   /** Last exact window sum, so a row marked dirty elsewhere need not restart the curve arithmetic. */
   private readonly raw: Float64Array;
   private readonly dir: Int8Array;
@@ -337,9 +337,9 @@ class MeanScale {
       this.coverYLast[by] = last;
     }
     this.den = new Float64Array(this.nWin);
-    this.anchor = new Float32Array(this.nWin);
-    this.ext = new Float32Array(this.nWin);
-    this.prev = new Float32Array(this.nWin);
+    this.anchor = new Float64Array(this.nWin);
+    this.ext = new Float64Array(this.nWin);
+    this.prev = new Float64Array(this.nWin);
     this.raw = new Float64Array(this.nWin);
     this.raw.fill(NaN);
     this.dir = new Int8Array(this.nWin);
@@ -1031,7 +1031,7 @@ export class FlashAnalyzer {
 
     const frameIndex = f;
     if (this.meanField) {
-      if (frameIndex === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
+      if ((frameIndex & 255) === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
         fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
         this.meanField.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
         if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);

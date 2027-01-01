@@ -299,6 +299,8 @@ td .lvl.warn { background: var(--warn); }
    field must be allowed to break instead of writing the next section through its caption. */
 @media print {
   .busy, .field { container-type: normal; }
+  .split, .field-pair { display: block; }
+  .split > * + *, .field-pair > * + * { margin-top: var(--space-3); }
 }
 
 @media (prefers-reduced-motion: reduce) {

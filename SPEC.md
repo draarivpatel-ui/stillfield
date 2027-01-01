@@ -239,6 +239,21 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 
 ## 6. Media handling
 
+- **Container signatures**: moving media bytes win over a misleading `.png` or `.apng` name on the command line.
+  A file starting with the GIF87a or GIF89a header is decoded as a GIF. One starting with the EBML header (WebM or
+  Matroska) or an AVI RIFF header is decoded by ffmpeg as video. For ISO BMFF, Stillfield reads the major and
+  compatible brands of the `ftyp` box. Registered HEIF sequence brands such as `msf1`, `avis` and `hevc` mean video.
+  Still HEIF major brands such as `avif`, `heic`, `heix`, `mif1` and `miaf` are not moving. Generic or unknown
+  brands such as `isom` and `mp42` stay video because they do not say whether the file holds pictures or sound.
+  MP4, MOV, M4V and 3GP use this `ftyp` path. MPEG-TS, FLV and a MOV without `ftyp` are not detected under picture
+  names. In the Action's default scan these signatures also select files named `.webp`, but a non-WebP `.webp` file is still
+  opened by the older rules and normally reaches ffmpeg. There a still AVIF or HEIF/HEIC photo without a sequence
+  brand, a complete one-picture GIF, and one missing only its end byte are skipped as still files. A picture-named
+  file is also skipped when ffprobe reads its container and finds no video stream, whatever the container. That
+  quiet case is only the default scan; the command line, `paths` and hand-set extensions keep the no-video error.
+  A broken or cut file is never skipped quietly. On the command line a one-picture GIF named `.png`, `.apng` or
+  `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
+  decide those files.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
   while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the
@@ -356,7 +371,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
   over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
   exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
-  is read from its chunks, which say whether it moves.
+  is read from its chunks when it starts with the PNG signature; the chunks say whether it moves. GIF and video
+  container bytes under those names follow the container signature rule above.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or

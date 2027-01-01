@@ -1,5 +1,5 @@
 // Test helpers: write proof clips to real media files (H.264 yuv420p MP4, GIF, PNG folder) under test/.out.
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
@@ -25,6 +25,28 @@ export async function writeClip(name: string, ext: '.mp4' | '.gif'): Promise<str
   for (const f of generateClip(spec)) await enc.write(f.data);
   await enc.close();
   return file;
+}
+
+
+
+/** A 64 x 64 full-frame black and white alternation at five full flashes a second. */
+export function writeSmallFlashingGif(path: string): void {
+  const bytes = new Uint8Array(1 << 20);
+  const writer = new omggif.GifWriter(bytes, 64, 64, { loop: 0, palette: [0, 0xffffff] });
+  const black = new Array(64 * 64).fill(0);
+  const white = new Array(64 * 64).fill(1);
+  for (let i = 0; i < 20; i++) writer.addFrame(0, 0, 64, 64, i % 2 ? white : black, { delay: 10 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
+/** Writes a sound-only container and then renames it to the caller's chosen misleading name. */
+export function writeSoundOnlyContainer(kind: 'webm' | 'mka' | 'm4a' | 'mp4' | 'mov' | 'avi', out: string): void {
+  const real = `${out}.${kind}`;
+  const codec = kind === 'webm' || kind === 'mka' ? ['-c:a', 'libopus'] : kind === 'avi' ? ['-c:a', 'pcm_s16le'] : ['-c:a', 'aac'];
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', ...codec, real], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`ffmpeg could not write ${kind}: ${r.stderr}`);
+  copyFileSync(real, out);
+  rmSync(real);
 }
 
 /** White alternating with transparency, visible only against a darker background. */

@@ -1,11 +1,11 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSmallFlashingGif, writeSoundOnlyContainer, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -46,6 +46,43 @@ test('GIF round trip, screened while looping', async () => {
   assert.ok(rf.media.duration >= 6, `looped duration ${rf.media.duration}`);
   // at its own size (256 x 192 = 49,152 CSS px), a full frame flash is still over the area limit
   assert.equal(JSON.parse(runCli([fail, '--json']).stdout).wcag231, 'fail');
+});
+
+test('GIF and video bytes named .png are opened by content', async () => {
+  const gifName = join(OUT, 'moving-gif-as.png');
+  const mp4Name = join(OUT, 'moving-video-as.png');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), gifName);
+  copyFileSync(await writeClip('pass-small-4hz', '.mp4'), mp4Name);
+
+  const gifRun = runCli([gifName, '--json']);
+  const gif = JSON.parse(gifRun.stdout);
+  assert.equal(gifRun.code, 1, gifRun.stderr);
+  assert.equal(gif.media.kind, 'gif');
+  assert.equal(gif.wcag231, 'fail');
+
+  const mp4Run = runCli([mp4Name, '--json']);
+  const mp4 = JSON.parse(mp4Run.stdout);
+  assert.equal(mp4Run.code, 0, mp4Run.stderr);
+  assert.equal(mp4.media.kind, 'video');
+  assert.equal(mp4.wcag231, 'pass');
+});
+
+test('a flashing GIF named .webp keeps the base ffmpeg path on the command line', () => {
+  const file = join(OUT, 'small-flash-as.webp');
+  writeSmallFlashingGif(file);
+  const r = runCli([file, '--json']);
+  const report = JSON.parse(r.stdout);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(report.media.kind, 'video');
+  assert.equal(report.wcag231, 'fail');
+});
+
+test('sound-only bytes named .png keep the no-video message on the command line', () => {
+  const file = join(OUT, 'sound-only-as.png');
+  writeSoundOnlyContainer('mp4', file);
+  const r = runCli([file]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /sound-only-as\.png has no video stream/);
 });
 
 test('PNG folder input', () => {

@@ -75,6 +75,8 @@ export class GifDecoder {
   readonly delayClamped: boolean;
   /** True when the block structure stops before the GIF trailer. */
   readonly truncated: boolean;
+  /** True when every image and extension block is complete and only the trailer byte is absent. */
+  readonly missingOnlyTrailer: boolean;
   private readonly data: Uint8Array;
   private readonly reader: omggif.GifReader;
   private readonly blocks: GifBlocks;
@@ -111,6 +113,7 @@ export class GifDecoder {
     }
     this.decodedPictureBytes = this.width * this.height * 4 * n;
     this.truncated = !this.blocks.trailer;
+    this.missingOnlyTrailer = this.truncated && this.blocks.completeEnd === bytes.length;
     this.loopCount = this.blocks.loopCount;
     this.delays = [];
     let delayClamped = false;

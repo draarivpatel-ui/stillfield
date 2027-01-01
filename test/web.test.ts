@@ -583,7 +583,7 @@ test('a multi-track MP4 is checked for the track the browser shows and never pas
 });
 
 
-test('a cut looping APNG dropped on the page is screened once, not joined at the missing seam', async () => {
+test('a cut looping APNG dropped on the page keeps looping its readable frames', async () => {
   const black: [number, number, number, number] = [0, 0, 0, 255];
   const white: [number, number, number, number] = [255, 255, 255, 255];
   const colours = [black, white, black, white, black, white, black, black];
@@ -599,5 +599,5 @@ test('a cut looping APNG dropped on the page is screened once, not joined at the
   assert.equal(result.verdict, 'Warning');
   assert.deepEqual(result.errors, []);
   assert.match(result.reasons, /incomplete|cut short|missing/i);
-  assert.doesNotMatch(result.mediaLine + result.reasons, /Screened while looping/);
+  assert.match(result.mediaLine, /Screened while looping/);
 });

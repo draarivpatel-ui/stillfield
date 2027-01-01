@@ -1,0 +1,59 @@
+name: Stillfield synthetic comparison
+on:
+  push:
+    branches: ['proof/ast-still082-*']
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [protocol, page]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 55866349092fbdbb9136b66e55367095df346bbc
+          path: old
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Prepare runner
+        env:
+          TASK: ${{ matrix.task }}
+        run: |
+          set -eu
+          git rev-parse HEAD
+          git -C old rev-parse HEAD
+          node --version
+          git --version
+          if [ "$TASK" != protocol ]; then
+            sudo timeout -k 5 130 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=12 update -qq
+            sudo timeout -k 5 160 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=12 install -y -qq --no-install-recommends ffmpeg python3-pil poppler-utils > /tmp/install.log
+            ffmpeg -version | head -1
+          fi
+          timeout -k 5 130 npm ci --ignore-scripts --no-audit --no-fund
+          ln -s ../node_modules old/node_modules
+          if [ "$TASK" = page ] || [ "$TASK" = loop ]; then
+            timeout -k 5 150 node_modules/.bin/playwright-core install chromium --only-shell
+          fi
+          if [ "$TASK" = page ]; then
+            timeout -k 5 40 npm run build:web
+            (cd old && timeout -k 5 40 npm run build:web)
+          fi
+      - name: Run comparison
+        env:
+          TASK: ${{ matrix.task }}
+        run: |
+          set -eu
+          case "$TASK" in
+            page|protocol) timeout -k 5 240 node "proof/$TASK.mjs" ;;
+            *) timeout -k 5 730 /usr/bin/python3 -u proof/media.py "$TASK" ;;
+          esac

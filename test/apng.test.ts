@@ -562,7 +562,7 @@ test('a static PNG still uses the PNG sequence path', async () => {
 });
 
 
-test('a damaged frame with blend OVER leaves the previous picture, as browsers do', async () => {
+test('a damaged frame with blend OVER leaves the previous picture through the transparent repair', async () => {
   const bytes = makeApngRgba(8, 8, [
     { width: 8, height: 8, data: solid(8, 8, blue) },
     { width: 8, height: 8, data: solid(8, 8, red), blendOp: 1 },

@@ -845,21 +845,25 @@ test('exactly a quarter of an odd display never exceeds the frame limit', () => 
 });
 
 
-test('field mean direction is not chosen by Float32 rounding at a rational boundary', () => {
-  // From the 2026-12-31 boundary proof: the bright mean is k / 86. In Float32 that endpoint is rounded up,
-  // so the exact next high reads as lower and the first direction was chosen backwards for k = 22.
+test('field mean direction is not chosen by Float32 rounding at the 22 rational boundary widths', () => {
+  // From the 2026-12-31 boundary proof: the bright mean is k / 86. In Float32 that endpoint can round up,
+  // so the exact next high once read as lower and chose the first direction backwards. Check every width the
+  // hunter tried, first dark and first bright.
   const width = 172;
   const height = 128;
-  const dark = new Float32Array(width * height);
-  const light = new Float32Array(width * height);
-  for (let i = 0; i < light.length; i++) light[i] = i % width < 44 ? 1 : 0;
-  const a = new FlashAnalyzer({ width, height, displayWidth: 344, displayHeight: 256, format: 'luminance', sampled: false });
-  for (let i = 0; i < 8; i++) a.push(i % 2 ? light : dark, i / 10);
-  const report = a.finish(1);
-  assert.equal(report.fieldMean, 'field');
-  assert.equal(report.wcag231, 'fail');
+  for (let k = 22; k <= 43; k++) {
+    const dark = new Float32Array(width * height);
+    const light = new Float32Array(width * height);
+    for (let i = 0; i < light.length; i++) light[i] = i % width < 2 * k ? 1 : 0;
+    for (const invert of [false, true]) {
+      const a = new FlashAnalyzer({ width, height, displayWidth: 344, displayHeight: 256, format: 'luminance', sampled: false });
+      for (let i = 0; i < 8; i++) a.push((i % 2 ^ Number(invert)) ? light : dark, i / 10);
+      const report = a.finish(1);
+      assert.equal(report.fieldMean, 'field', `k ${k}, inverted ${invert}`);
+      assert.equal(report.wcag231, 'fail', `k ${k}, inverted ${invert}`);
+    }
+  }
 });
-
 
 test('sparse field mean sums refresh exactly over repeated random changes', () => {
   const width = 344;

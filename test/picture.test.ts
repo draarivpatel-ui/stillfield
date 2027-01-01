@@ -24,9 +24,8 @@ const report = (file: string, args = SMALL) => {
   return JSON.parse(r.stdout);
 };
 /** Two seconds of two colours in turn (signal values 0 to 1), 10 bit and lossless, with the colour tags given. */
-function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; primaries: string; transfer: string }): string {
+function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; primaries: string; transfer: string }, { w, h, pixFmt } = { w: 64, h: 48, pixFmt: 'yuv444p10le' }): string {
   const file = join(OUT, name);
-  const w = 64, h = 48;
   const frame = (c: Triple) => {
     const f = Buffer.alloc(w * h * 6);
     for (let i = 0; i < w * h * 3; i++) f.writeUInt16LE(Math.round(c[i % 3] * 65535), i * 2);
@@ -35,7 +34,7 @@ function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; 
   const [fa, fb] = [frame(a), frame(b)];
   ff(['-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', `${w}x${h}`, '-r', String(FPS), '-i', 'pipe:0',
     // ffmpeg before version 8 knows this matrix as bt2020 in `scale`, and as bt2020nc everywhere else.
-    '-vf', `scale=out_color_matrix=${tags.matrix.replace('bt2020nc', 'bt2020')}:out_range=tv,format=yuv444p10le,setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
+    '-vf', `scale=out_color_matrix=${tags.matrix.replace('bt2020nc', 'bt2020')}:out_range=tv,format=${pixFmt},setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
     '-c:v', 'ffv1', '-colorspace', tags.matrix, '-color_primaries', tags.primaries, '-color_trc', tags.transfer, file],
   Buffer.concat(Array.from({ length: 2 * FPS }, (_, i) => (i % 6 < 3 ? fa : fb))));
   return file;
@@ -88,6 +87,31 @@ test('a saturated red flash in an HDR or wide gamut video fails like the same fl
     assert.equal(rep.red.maxFlashesPerSecond, 4, file);
     assert.equal(rep.wcag231, 'fail', file);
   }
+});
+
+test('a red flash in 4:2:0 HDR video fails when the picture keeps its height', () => {
+  // The way phones and cameras store HDR. ffmpeg 8.0 reads its colour planes wrong here when the scale filter uses area.
+  const grey = pq(0.2126 * HDR_WHITE_NITS); // the light of the red, so that only the colour flashes
+  const file = twoColours('red-pq-420.mkv', [grey, grey, grey], RED.map(pq) as Triple, { ...HDR, transfer: 'smpte2084' }, { w: 320, h: 240, pixFmt: 'yuv420p10le' });
+  for (const args of [SMALL, ['--display', 'native'], ['--display', '160x240', '--area', 'frame'], ['--display', '320x240', '--crop', '320x240+0+0']]) {
+    const rep = report(file, args);
+    assert.equal(rep.red.maxFlashesPerSecond, 4, args.join(' '));
+    assert.equal(rep.wcag231, 'fail', args.join(' '));
+  }
+});
+
+test('a reduced copy of 4:2:0 HDR video keeps its colours', async () => {
+  const file = twoColours('green-pq-420.mkv', [pq(40), pq(120), pq(20)], [pq(20), pq(20), pq(20)], { ...HDR, transfer: 'smpte2084' }, { w: 320, h: 240, pixFmt: 'yuv420p10le' });
+  const out = join(OUT, 'green-pq-420-fixed.mp4');
+  const r = runCli([file, '--fix', '--fix-out', out, '--json', ...SMALL]);
+  assert.ok(r.stdout, r.stderr);
+  const first = async (f: string) => {
+    for await (const frame of decodeVideo(f, 320, 240, { info: probe(f) })) return [...frame.data.slice(0, 3)];
+  };
+  // The picture at 4:4:4 is read right by every ffmpeg.
+  const truth = twoColours('green-pq-444.mkv', [pq(40), pq(120), pq(20)], [pq(20), pq(20), pq(20)], { ...HDR, transfer: 'smpte2084' });
+  const [got, want] = [await first(out), await first(truth)];
+  got!.forEach((v, i) => assert.ok(Math.abs(v - want![i]) <= 4, `the copy shows ${got}, the source ${want}`));
 });
 
 test('a pink flash in a Display P3 HDR video is not read as saturated red', () => {

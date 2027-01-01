@@ -274,6 +274,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
     ffmpeg with libvpx; without it the report has an `incomplete` warning.
   - Among several video tracks the default one is screened, as players do. Cover pictures and tracks of a single
     frame (the still in an animated AVIF) are passed over when the container names the number of frames; Matroska does not.
+    When a browser supplies a shown track ID, it is checked against every video track before filtering those covers:
+    a confirmed playable track is certain, while an ID that names only cover art leaves the fallback uncertain.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures one at a time and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and
   `ANIMEXTS1.0`; a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the
@@ -289,7 +291,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   built; some cut files end as an input error with exit code 2 instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
-  last frame to first frame wrap. When a GIF has transparent pixels, no `--background` was given, and the screen
+  last frame to first frame wrap. A GIF whose structure is cut short is not joined to its own start: the readable
+  play is screened once and the file is incomplete. When a GIF has transparent pixels, no `--background` was given, and the screen
   over white passes, Stillfield screens it a second time over `#000000` and fails with `flash-on-dark-background`
   (naming `#000000` and `--background ffffff`) if that run fails; `--fix` then flattens onto `#000000` as well.
   Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
@@ -297,17 +300,27 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).
 - **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. The reader checks the
-  PNG signature, acTL before the first image data, increasing sequence numbers, frame bounds and the declared frame count.
+  PNG signature, increasing sequence numbers, frame bounds and the declared frame count. The normal order is acTL
+  before the first fcTL. One first fcTL before acTL is read when no picture data has started, because Chromium,
+  Firefox and WebKit all still play that order; the file is incomplete. More disorder is an input error. The default
+  image is decoded as the first animation frame only when the first fcTL comes before IDAT, as the PNG third edition
+  specifies; otherwise it is skipped as an animation frame, but its compressed image is still checked. A separate
+  default image that cannot be decoded leaves the readable animation incomplete because at least one browser still
+  plays the animation. An APNG with no IDAT at all is refused: Chromium and Firefox show a broken image and the
+  WebKit probe crashed its page, so there is no browser animation to screen. A nonempty IEND is incomplete, not fatal,
+  because the three measured browsers still play the animation.
   A bad CRC in a critical PNG chunk is damage. A bad CRC in an APNG control or data chunk is decoded leniently when
   the structure is still readable, because at least one browser still shows that animation; it always carries a note and an
   incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks and bytes after IEND are ignored with
   notes. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
   data. A 16 bit sample is reduced to its high byte, the behaviour of Chromium's PNG decoder and WebKit; Firefox
   scales instead, so one-step differences are possible there. gAMA, iCCP, sRGB and cICP are treated exactly as they
-  are for still PNG input: the numeric samples are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
-  frame only when the first fcTL comes before IDAT, as the PNG third edition specifies; otherwise it is skipped.
+  are for still PNG input: the numeric samples are used as sRGB and no extra colour transform is applied.
   Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib
-  stream cannot expand beyond the picture being decoded. Frames are composed in the order browsers use: the canvas
+  stream cannot expand beyond the picture being decoded. Bytes after the end of the zlib stream are ignored, as the
+  PNG text says; a stream that ends too early is damaged. When deflate data inflates fully but its Adler checksum is
+  wrong, Chromium, Firefox and WebKit still show the inflated picture, so Stillfield screens that picture and counts
+  the frame as damaged. Frames are composed in the order browsers use: the canvas
   starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
   restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
   The flattened result is composited over `--background` (default white) for screening.
@@ -315,14 +328,17 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   ms play as 100 ms, and delay_den 0 means 100 as the specification says. This is checked against real browsers and
   noted in the report. `num_plays` means the total number of plays, with 0 for ever (unlike a GIF loop count, which
   counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
-  a finite animation is never played more times than its own count. Transparent APNGs get the same second screen
+  a finite animation is never played more times than its own count. A cut APNG, and a page decode stopped by the
+  decoded-picture memory limit, is screened for the readable play once rather than joined to its own start. Transparent APNGs get the same second screen
   over `#000000` as transparent GIFs.
   Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
   number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is
   incomplete instead. A frame count that does not match the file, a missing IEND or a broken frame stays incomplete
-  instead: frames up to the declared count are screened, extra frames are left unplayed as browsers do, a compressed
-  frame that is corrupt, short or long is counted as damaged and its rectangle is shown as transparent, and the
-  warning never permits a plain pass. Node screening uses the same fixed 256 MiB decoded frame memory budget as GIF
+  instead: frames up to the declared count are screened, extra frames are left unplayed as browsers do, and the
+  warning never permits a plain pass. When compressed frame data cannot produce a picture, Stillfield treats its
+  rectangle as transparent: with blend SOURCE the transparent rectangle replaces the picture, and with blend OVER it
+  is a no-op so the previous picture stays. Browser repair behaviour differs by damage kind, but every such file is
+  incomplete. IDAT outside the default image, including in a later frame, is not used and is named in a note. Node screening uses the same fixed 256 MiB decoded frame memory budget as GIF
   (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for larger animations. The web page materialises at most
   that much decoded APNG picture memory; past it the file is incomplete with a plain message. The canvas is capped
   at 2^24 pixels in both places. A browser without DecompressionStream cannot check an animated PNG on the page and

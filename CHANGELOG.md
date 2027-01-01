@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. Memory use is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing.
 A general flash failure now also says whether a measured whole search field or only a measured quarter of one flashed as a whole. The fact is measurement only and does not change the result.
+The Action's changed-file filter no longer mistakes a real file checked out through Git LFS for a static PNG pointer. A pointer without its real bytes is named and is never counted as screened.
+APNG damage that browsers still play is screened and marked incomplete: a readable frame control before the animation control, a damaged separate default image, and a nonempty IEND. A file with no IDAT is refused because the measured browsers do not play it. Bytes after the end of a zlib stream are ignored as the PNG text says; a stream that ends early stays damaged. Fully inflated frame data whose Adler bytes are wrong is screened because all three measured browsers show it, and it is still counted as damaged.
+A cut looping GIF or APNG is now screened for the play that is present, once, instead of joining its end to its start in a way that can invent a flash. The same rule applies when the web page's decoded-picture memory limit stops an APNG early. The page no longer copies a whole animated image a second time before screening it.
+Mean-field measurement keeps its endpoint comparisons in one precision and refreshes sparse running sums from exact block sums. The one-second transition window now handles an expiry exactly at a frame instant. Neither change alters the WCAG verdict.
+When a browser's shown MP4 track ID names cover art rather than a playable video track, the track choice is not treated as certain.
 
 ## 0.7.2
 
@@ -21,7 +26,7 @@ A fragmented MP4 whose first fragment box is cut off is now incomplete, includin
 HDR light hidden behind fully transparent pixels no longer causes an HDR warning; partly transparent light counts only by how much can be seen.
 A reduced MOV written by ffmpeg's fallback MPEG-4 encoder no longer stretches the brightness of a full range source, and its colour note is checked against the written file and a decoded frame.
 The web page reads the timing of the video track expected to be shown. With several video tracks it warns when it cannot confirm that track, so it never gives a clean pass from uncertain timing.
-A segment index that lists media bytes past the end of a fragmented MP4 now makes the command incomplete even when the file stops exactly at a box boundary.
+A segment index that lists media bytes past the end of an MP4 now makes the command incomplete even when the file stops exactly at a box boundary.
 
 ## 0.7.1
 

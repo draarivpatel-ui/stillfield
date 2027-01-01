@@ -33,8 +33,8 @@ Development only (not shipped): TypeScript (Apache-2.0), esbuild (MIT, (c) 2020 
 ## Test images
 
 - **PngSuite** by Willem van Schaik, 1996 and 2011: small PNG test images are embedded as bytes in
-  `test/apng-external-media.ts` inside APNG shells. PngSuite.LICENSE grants permission to use, copy, modify and
-  distribute the images for any purpose without fee.
+  `test/apng-external-media.ts` inside APNG shells. The licence text is in `test/PngSuite.LICENSE`; it grants
+  permission to use, copy, modify and distribute the images for any purpose without fee.
 
 ## Standards and prior work (read, not copied)
 

@@ -258,15 +258,46 @@ function tableSampleCount(moov: Uint8Array, stbl: Box): number | null {
   return u32(moov, sizes.start + 8);
 }
 
-/** True when a video track is one still JPEG or PNG sample, the file form of cover art. */
-function oneStillPicture(moov: Uint8Array, trak: Box): boolean {
+/**
+ * True when a sample entry holds JPEG or PNG pictures. MOV names them in the entry itself. MP4 writes mp4v and
+ * names them in the object type of its esds box: 0x6c is JPEG, 0x6d is PNG.
+ */
+function stillEntry(moov: Uint8Array, entry: Box): boolean {
+  if (entry.type === 'jpeg' || entry.type === 'png ') return true;
+  if (entry.type !== 'mp4v') return false;
+  const esds = boxes(moov, entry.start + 78, entry.end).find((box) => box.type === 'esds');
+  if (!esds) return false;
+  let p = esds.start + 4;
+  // Steps over a descriptor's tag and its length of one to four bytes.
+  const open = (tag: number) => {
+    if (p >= esds.end || moov[p++] !== tag) return false;
+    for (let i = 0; i < 4 && p < esds.end; i++) if (!(moov[p++] & 0x80)) return true;
+    return false;
+  };
+  if (!open(0x03) || p + 3 > esds.end) return false;
+  const flags = moov[p + 2];
+  p += 3;
+  if (flags & 0x80) p += 2; // the stream it depends on
+  if (flags & 0x40) p += 1 + (moov[p] ?? 0); // an address
+  if (flags & 0x20) p += 2; // the clock's stream
+  if (!open(0x04) || p >= esds.end) return false;
+  return moov[p] === 0x6c || moov[p] === 0x6d;
+}
+
+/** The sample table of a trak box. */
+function sampleTable(moov: Uint8Array, trak: Box): Box | undefined {
   const mdia = child(moov, trak, 'mdia');
   const minf = mdia && child(moov, mdia, 'minf');
-  const stbl = minf && child(moov, minf, 'stbl');
+  return minf && child(moov, minf, 'stbl');
+}
+
+/** True when a video track is one still JPEG or PNG sample, the file form of cover art. */
+function oneStillPicture(moov: Uint8Array, trak: Box): boolean {
+  const stbl = sampleTable(moov, trak);
   const stsd = stbl && child(moov, stbl, 'stsd');
   if (!stbl || !stsd || stsd.end - stsd.start < 8) return false;
   const entry = boxes(moov, stsd.start + 8, stsd.end)[0];
-  return !!entry && (entry.type === 'jpeg' || entry.type === 'png ') && tableSampleCount(moov, stbl) === 1;
+  return !!entry && stillEntry(moov, entry) && tableSampleCount(moov, stbl) === 1;
 }
 
 /** The reference boxes inside a trak's tref, or none when there is no tref. */
@@ -290,10 +321,19 @@ function playableVideoTracks(moov: Uint8Array, allTraks: Box[]): Box[] {
       for (let p = ref.start; p + 4 <= ref.end; p += 4) chapterTargets.add(u32(moov, p));
     }
   }
+  // The reference can stand on the film instead and name its thumbnails. The film has more pictures than they do.
+  const pictures = (trak?: Box) => {
+    const stbl = trak && sampleTable(moov, trak);
+    return (stbl && tableSampleCount(moov, stbl)) || 0;
+  };
+  const smallerCopy = (trak: Box, of: number) => {
+    const count = pictures(trak);
+    return count > 0 && count <= pictures(videos.find((other) => trackId(moov, other) === of));
+  };
   const playable = videos.filter((trak) => {
     const id = trackId(moov, trak);
     if (id !== null && chapterTargets.has(id)) return false;
-    if (trackReferences(moov, trak).some((ref) => ref.type === 'thmb' && ref.end - ref.start >= 4)) return false;
+    if (trackReferences(moov, trak).some((ref) => ref.type === 'thmb' && ref.end - ref.start >= 4 && smallerCopy(trak, u32(moov, ref.start)))) return false;
     return !oneStillPicture(moov, trak);
   });
   return playable.length ? playable : videos;

@@ -16,6 +16,7 @@ A fragmented MP4 whose first fragment box is cut off is now incomplete, includin
 HDR light hidden behind fully transparent pixels no longer causes an HDR warning; partly transparent light counts only by how much can be seen.
 A reduced MOV written by ffmpeg's fallback MPEG-4 encoder no longer stretches the brightness of a full range source, and its colour note is checked against the written file and a decoded frame.
 The web page reads the timing of the video track expected to be shown. With several video tracks it warns when it cannot confirm that track, so it never gives a clean pass from uncertain timing.
+A JPEG or PNG cover that ffmpeg stores in an MP4 as a track of its own is not counted as a second video.
 A segment index that lists media bytes past the end of a fragmented MP4 now makes the command incomplete even when the file stops exactly at a box boundary.
 
 ## 0.7.1

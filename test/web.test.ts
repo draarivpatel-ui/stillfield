@@ -6,6 +6,7 @@ import { deflateSync } from 'node:zlib';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import omggif from 'omggif';
+import { PNG } from 'pngjs';
 import type { Page } from 'playwright-core';
 import { OUT, lastMdat, writeClip } from './helpers.ts';
 import { makeApngRgba, pngChunk, solid } from './apng-media.ts';
@@ -23,6 +24,23 @@ test('the Before and After canvases have an accessible name', async () => {
   assert.match(label(before), /before/i, 'the Before canvas needs an aria-label that says what it shows');
   assert.match(label(after), /after/i, 'the After canvas needs an aria-label that says what it shows');
   assert.notEqual(label(before), label(after), 'the two canvases need different labels');
+});
+
+test('the file picker accepts PNG files', async () => {
+  const html = await readFile(join(root, 'index.html'), 'utf8');
+  const accept = /<input[^>]*\bid="file"[^>]*\baccept="([^"]+)"/.exec(html)?.[1] ?? '';
+  const tokens = accept.split(',').map((x) => x.trim().toLowerCase());
+  assert.ok(tokens.includes('.png'), accept);
+  assert.ok(tokens.includes('image/png'), accept);
+});
+
+test('a still PNG chosen on the page gets the existing video decode message', async () => {
+  const png = new PNG({ width: 8, height: 8 });
+  png.data.fill(255);
+  const file = join(OUT, 'web-still.png');
+  await writeFile(file, PNG.sync.write(png));
+  const r = await dropFile(file);
+  assert.ok(r.errors.some((e) => e.includes('This browser cannot decode this video')), r.errors.join(' | '));
 });
 
 test('a seek that never finishes stops screening with an error', async () => {
@@ -660,6 +678,22 @@ test('a transparent GIF that flashes only on a dark background fails in the page
   assert.deepEqual(passRes.errors, []);
   assert.equal(passRes.verdict, 'Pass', passRes.reasons);
   assert.match(passRes.mediaLine, /Transparent pixels were screened over white and over #000000\./);
+});
+
+test('a transparent GIF warning over black beats a pass over white in the page', async () => {
+  const buf = new Uint8Array(1 << 20);
+  const g = new omggif.GifWriter(buf as unknown as number[], 100, 100, { loop: 0 });
+  const palette = [0x000000, 0xffffff];
+  const px = new Array(100 * 100).fill(1);
+  for (let i = 0; i < 7; i++) {
+    g.addFrame(0, 0, 100, 100, px, { palette, delay: 10, disposal: 2, transparent: i % 2 ? 1 : undefined });
+  }
+  const file = join(OUT, 'web-transparent-warning.gif');
+  await writeFile(file, buf.slice(0, g.end()));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Warning', r.reasons);
+  assert.match(r.mediaLine, /#000000/);
 });
 
 test('a multi-track MP4 is checked for the track the browser shows and never passes uncertainly', async () => {

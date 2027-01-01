@@ -378,6 +378,30 @@ test('transparent GIF flashing only on dark backgrounds fails with flash-on-dark
   assert.ok(!whiteRep.media.notes.some((n: string) => n.includes('#000000')));
 });
 
+test('a transparent GIF warning over black beats a pass over white', () => {
+  const file = join(OUT, 'transparent-warning.gif');
+  writeFileSync(
+    file,
+    makeGif(100, 100, Array.from({ length: 7 }, (_, i) => (
+      i % 2
+        ? { color: 0, delay: 10, transparent: true }
+        : { color: 1, delay: 10, disposal: 2 }
+    ))),
+  );
+  const run = (args: string[]) => {
+    const r = runCli([file, '--strict', '--json', ...args]);
+    return { code: r.code, report: JSON.parse(r.stdout), output: r.stdout + r.stderr };
+  };
+  const white = run(['--background', 'ffffff']);
+  const black = run(['--background', '000000']);
+  const auto = run([]);
+  assert.equal(white.report.verdict, 'pass', white.output);
+  assert.equal(black.report.verdict, 'warn', black.output);
+  assert.equal(auto.report.verdict, 'warn', auto.output);
+  assert.equal(auto.code, 1, auto.output);
+  assert.ok(auto.report.media.notes.some((n: string) => n.includes('#000000')), auto.report.media.notes.join(' | '));
+});
+
 test('still transparent sticker passes without flash-on-dark-background', () => {
   const file = join(OUT, 'transparent-still.gif');
   writeFileSync(file, makeGif(16, 16, [{ color: 0, delay: 10, transparent: true }], null));

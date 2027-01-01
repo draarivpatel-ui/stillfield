@@ -838,6 +838,44 @@ test('a changed dangling PNG symlink is left out as before', () => {
 });
 
 
+test('a changed PNG symlink is followed inside a missing pull request head', () => {
+  const dir = join(OUT, 'action-commit-png-link');
+  const git = initOneCommitRepo(dir);
+  mkdirSync(join(dir, 'stored'), { recursive: true });
+  writeFileSync(join(dir, 'stored', 'loop.png'), flashingApngBytes());
+  git('add', 'stored/loop.png');
+  git('commit', '-qm', 'target');
+  const base = git('rev-parse', 'HEAD');
+  symlinkSync('stored/loop.png', join(dir, 'poster.png'));
+  git('add', 'poster.png');
+  git('commit', '-qm', 'link');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', base);
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL poster\.png/);
+  assert.doesNotMatch(r.stdout, /NOT SCREENED|No changed media files/);
+  assert.match(r.output, /verdict=fail/);
+});
+
+test('a changed PNG symlink missing from the Git objects is named as not screened', () => {
+  const dir = join(OUT, 'action-commit-dangling-png-link');
+  const c = changedFileCase(dir, 'poster.png', (path) => symlinkSync('missing-target.png', path));
+  c.git('checkout', '-q', c.base);
+  const event = writePrEvent(dir, c.base, c.head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning file=poster\.png,title=stillfield could not screen::[^\n]*symbolic link/);
+  assert.match(r.summary, /poster\.png.*NOT SCREENED,[^\n]*symbolic link/);
+  assert.match(r.output, /verdict=none/);
+
+  const strict = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_EXTENSIONS: 'gif png' });
+  assert.equal(strict.code, 2, strict.stdout + strict.stderr);
+  assert.match(strict.stdout, /::error file=poster\.png,[^\n]*symbolic link/);
+});
+
+
 function calmApngBytes(): Buffer {
   return Buffer.from(makeApngRgba(8, 8, [
     { width: 8, height: 8, data: solid(8, 8, [100, 100, 100, 255]), delayNum: 500 },
@@ -933,12 +971,17 @@ for (const eventName of changedEventNames) {
     assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'not-screened' && x.level === 'warning'));
   });
 
-  test(`a changed dangling APNG symlink is left out (${eventName})`, () => {
+  test(`a changed dangling APNG symlink is never silent (${eventName})`, () => {
     const dir = join(OUT, `action-dangling-apng-${eventName}`);
     const c = changedFileCase(dir, 'link.apng', (path) => symlinkSync('missing-target.apng', path));
     const r = runChangedEvent(dir, c.git, c.base, c.head, eventName);
     assert.equal(r.code, 0, r.stdout + r.stderr);
-    assert.doesNotMatch(r.stdout + r.summary, /link\.apng/);
+    if (eventName === 'pull_request_target') {
+      assert.match(r.stdout, /::warning file=link\.apng,title=stillfield could not screen::[^\n]*symbolic link/);
+      assert.match(r.summary, /link\.apng.*NOT SCREENED,[^\n]*symbolic link/);
+    } else {
+      assert.doesNotMatch(r.stdout + r.summary, /link\.apng/);
+    }
     assert.match(r.output, /verdict=none/);
   });
 }

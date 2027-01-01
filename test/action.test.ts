@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
 import { animatedAvifBytes } from './avif-sequence-media.ts';
+import { heicSequenceBytes, stillAvifBytes, stillHeicBytes, tiledHeicBytes } from './still-image-media.ts';
 import { PNG } from 'pngjs';
 import omggif from 'omggif';
 import { deflateSync } from 'node:zlib';
@@ -1089,6 +1090,22 @@ function writeStaticWebp(path: string): void {
   assert.equal(r.status, 0, r.stderr);
 }
 
+function writeSingleFrameGif(path: string): void {
+  const bytes = new Uint8Array(1 << 16);
+  const writer = new omggif.GifWriter(bytes, 32, 32, { palette: [0, 0xffffff] });
+  writer.addFrame(0, 0, 32, 32, new Array(32 * 32).fill(0), { delay: 20 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
+function encodeSoundOnlyContainer(kind: 'webm' | 'm4a', out: string): void {
+  const real = `${out}.${kind}`;
+  const codec = kind === 'webm' ? ['-c:a', 'libopus'] : ['-c:a', 'aac'];
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', ...codec, real], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  copyFileSync(real, out);
+  rmSync(real);
+}
+
 test('changed GIF and video bytes under image names are screened by content', async () => {
   const dir = join(OUT, 'action-moving-bytes-image-names');
   const git = initOneCommitRepo(dir);
@@ -1097,6 +1114,7 @@ test('changed GIF and video bytes under image names are screened by content', as
   encodeMovingContainer('webm', join(dir, 'webm-as.apng'));
   encodeMovingContainer('avi', join(dir, 'avi-as.png'));
   writeFileSync(join(dir, 'avif-as.webp'), animatedAvifBytes());
+  writeFileSync(join(dir, 'heic-sequence-as.png'), heicSequenceBytes());
   writeFileSync(join(dir, 'still.png'), staticPngBytes());
   git('add', '.');
   git('commit', '-qm', 'media');
@@ -1107,6 +1125,7 @@ test('changed GIF and video bytes under image names are screened by content', as
   assert.match(r.stdout, /PASS webm-as\.apng/);
   assert.match(r.stdout, /PASS avi-as\.png/);
   assert.match(r.stdout, /PASS avif-as\.webp/);
+  assert.match(r.stdout, /PASS heic-sequence-as\.png/);
   assert.doesNotMatch(r.stdout, /still\.png/);
   assert.doesNotMatch(r.summary, /No changed media files/);
 });
@@ -1119,6 +1138,25 @@ test('a video named as a picture is screened from a missing pull request head', 
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /PASS video-as\.png/);
   assert.doesNotMatch(r.summary, /No changed media files/);
+});
+
+
+test('still pictures and sound-only containers under image names stay silent in the default scan', () => {
+  const dir = join(OUT, 'action-still-container-image-names');
+  const git = initOneCommitRepo(dir);
+  writeFileSync(join(dir, 'still-avif-as.png'), stillAvifBytes());
+  writeFileSync(join(dir, 'still-heic-as.webp'), stillHeicBytes());
+  writeFileSync(join(dir, 'tiled-heic-as.png'), tiledHeicBytes());
+  writeSingleFrameGif(join(dir, 'one-picture-as.png'));
+  encodeSoundOnlyContainer('webm', join(dir, 'sound-webm-as.png'));
+  encodeSoundOnlyContainer('m4a', join(dir, 'sound-m4a-as.webp'));
+  git('add', '.');
+  git('commit', '-qm', 'still containers');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout + r.summary, /still-avif-as|still-heic-as|tiled-heic-as|one-picture-as|sound-webm-as|sound-m4a-as/);
+  assert.match(r.summary, /No changed media files/);
+  assert.match(r.output, /verdict=none/);
 });
 
 test('two thousand ordinary still pictures stay silent in the default scan', () => {

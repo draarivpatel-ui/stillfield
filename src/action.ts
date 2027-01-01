@@ -10,6 +10,7 @@ import { screenMany } from './node/screen-many.ts';
 import { isApng, isLfsPointer, movingMediaSignature, parseDisplay, pngFiles } from './node/sources.ts';
 import { ANIMATED_WEBP_NOT_CHECKED, isWebp, UNCERTAIN_WEBP_NOT_CHECKED, webpAnimationState } from './core/webp.ts';
 import { MISNAMED_APNG_NOT_CHECKED } from './core/apng.ts';
+import { GifDecoder } from './core/gif.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -204,7 +205,16 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
       bytes = readFileSync(file);
     }
     if (isLfsPointer(bytes)) return 'pointer';
-    if (movingMediaSignature(bytes)) return 'screen';
+    const moving = movingMediaSignature(bytes);
+    if (moving === 'gif') {
+      try {
+        const gif = new GifDecoder(bytes);
+        if (gif.frameCount === 1 && !gif.truncated) return 'skip';
+      } catch {
+        // A GIF whose blocks cannot be counted may be moving; leave it to the decoder's own message.
+      }
+    }
+    if (moving) return 'screen';
     if (isWebp(bytes)) {
       const state = webpAnimationState(bytes);
       if (state === 'animated') return 'webp-animated';

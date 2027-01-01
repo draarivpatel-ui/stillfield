@@ -240,10 +240,17 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 ## 6. Media handling
 
 - **Container signatures**: moving media bytes win over a misleading picture extension. A file starting with the
-  GIF87a or GIF89a header is decoded as a GIF. One starting with the EBML header (WebM or Matroska), an ISO BMFF
-  `ftyp` box (MP4, MOV, M4V or an AVIF sequence), or an AVI RIFF header is decoded by ffmpeg as video. This applies
-  when the file is named `.png`, `.apng` or `.webp`, both on the command line and in the Action's default scan. PNG,
-  APNG and WebP signatures do not overlap these bytes, so their existing rules still decide those files.
+  GIF87a or GIF89a header is decoded as a GIF. One starting with an AVI RIFF header is decoded by ffmpeg as video.
+  For ISO BMFF, Stillfield reads the major and compatible brands of the `ftyp` box. The sequence brands `msf1`,
+  `avis`, `hevc`, `hevx`, `hevm`, `hevs` and the matching registered HEIF sequence brands mean video; still HEIF
+  major brands such as `avif`, `heic`, `heix`, `mif1` and `miaf`, and the sound-only major brands `M4A `, `M4B `
+  and `M4P `, do not. Generic or unknown brands such as `isom` and `mp42` stay video because they do not say
+  whether the file holds pictures or sound. For EBML (WebM or Matroska), Stillfield reads the track table and only
+  a file with a video track is video. In the Action's default scan a still AVIF or HEIF/HEIC photo, a sound-only
+  container and a complete GIF of one picture are skipped as still files. On the command line such a file named
+  `.png` or `.apng` follows the picture path and is refused because it is not PNG or APNG; as in 0.8.1, one named
+  `.webp` whose bytes are not WebP still falls through to ffmpeg. PNG, APNG and WebP signatures do not overlap
+  these bytes, so their existing rules still decide those files.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
   while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the

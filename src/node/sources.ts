@@ -171,18 +171,124 @@ export function isPngFile(file: string): boolean {
   }
 }
 
+function ascii4(bytes: Uint8Array, at: number): string {
+  return String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+}
+
+function uint32(bytes: Uint8Array, at: number): number {
+  return ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
+}
+
+const HEIF_SEQUENCE_BRANDS = new Set(['msf1', 'avis', 'hevc', 'hevx', 'hevm', 'hevs', 'vvis', 'avcs', 'evbs', 'evms', 'jpgs', 'j2ks', 'j2is', 'jxss']);
+const HEIF_STILL_MAJOR_BRANDS = new Set(['mif1', 'mif2', 'mif3', 'miaf', 'avif', 'heic', 'heix', 'heim', 'heis', 'vvic', 'avci', 'evbi', 'evmi', 'jpeg', 'j2ki', 'jxsi', '1pic']);
+const AUDIO_MAJOR_BRANDS = new Set(['M4A ', 'M4B ', 'M4P ']);
+
+/**
+ * Whether an ISO BMFF brand set is timed visual media. Still HEIF brands are items, not tracks; the generic
+ * isom/mp42 brands are left as video because they do not say whether the tracks are pictures or sound.
+ */
+function ftypMovingPicture(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false;
+  const size = uint32(bytes, 0);
+  if (size < 16) return true;
+  const major = ascii4(bytes, 8);
+  const available = Math.min(size, bytes.length);
+  const brands = [major];
+  for (let at = 16; at + 4 <= available; at += 4) brands.push(ascii4(bytes, at));
+  if (brands.some((brand) => HEIF_SEQUENCE_BRANDS.has(brand))) return true;
+  if (bytes.length < size) return true;
+  if (HEIF_STILL_MAJOR_BRANDS.has(major) || AUDIO_MAJOR_BRANDS.has(major)) return false;
+  return true;
+}
+
+interface EbmlElement {
+  id: number;
+  dataStart: number;
+  dataEnd: number;
+  next: number;
+}
+
+function vintLength(first: number): number {
+  for (let n = 1; n <= 8; n++) if (first & (1 << (8 - n))) return n;
+  return 0;
+}
+
+function readEbmlElement(bytes: Uint8Array, at: number, end: number): EbmlElement | null {
+  if (at + 2 > end) return null;
+  const idLength = vintLength(bytes[at]);
+  if (!idLength || idLength > 4 || at + idLength >= end) return null;
+  let id = 0;
+  for (let i = 0; i < idLength; i++) id = id * 256 + bytes[at + i];
+  const sizeAt = at + idLength;
+  const sizeLength = vintLength(bytes[sizeAt]);
+  if (!sizeLength || sizeAt + sizeLength > end) return null;
+  let size = bytes[sizeAt] & ((1 << (8 - sizeLength)) - 1);
+  for (let i = 1; i < sizeLength; i++) size = size * 256 + bytes[sizeAt + i];
+  const unknown = size === Math.pow(2, sizeLength * 7) - 1;
+  const dataStart = sizeAt + sizeLength;
+  const dataEnd = unknown ? end : Math.min(end, dataStart + size);
+  return { id, dataStart, dataEnd, next: unknown ? end : dataEnd };
+}
+
+function ebmlChildren(bytes: Uint8Array, start: number, end: number): EbmlElement[] {
+  const out: EbmlElement[] = [];
+  for (let at = start; at < end;) {
+    const element = readEbmlElement(bytes, at, end);
+    if (!element || element.next <= at) break;
+    out.push(element);
+    if (element.next === end) break;
+    at = element.next;
+  }
+  return out;
+}
+
+/** True for an EBML video track, false when the track table is complete without one, null when the table is not here. */
+function ebmlHasVideoTrack(bytes: Uint8Array): boolean | null {
+  const segment = ebmlChildren(bytes, 0, bytes.length).find((x) => x.id === 0x18538067);
+  if (!segment) return null;
+  const tracks = ebmlChildren(bytes, segment.dataStart, segment.dataEnd).find((x) => x.id === 0x1654ae6b);
+  if (!tracks) return null;
+  let sawEntry = false;
+  for (const entry of ebmlChildren(bytes, tracks.dataStart, tracks.dataEnd)) {
+    if (entry.id !== 0xae) continue;
+    sawEntry = true;
+    for (const field of ebmlChildren(bytes, entry.dataStart, entry.dataEnd)) {
+      if (field.id === 0x83 && field.dataStart < field.dataEnd && bytes[field.dataStart] === 1) return true;
+    }
+  }
+  return sawEntry ? false : null;
+}
+
 /** The moving container a file really starts with, independent of the name it was given. */
 export function movingMediaSignature(bytes: Uint8Array): 'gif' | 'video' | null {
   if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
     (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'gif';
   if (bytes.length < 12) return null;
   // Matroska and WebM start with the EBML header. ISO BMFF (MP4, MOV, M4V and AVIF sequences) has ftyp at byte 4.
-  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video';
-  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'video';
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return ebmlHasVideoTrack(bytes) === false ? null : 'video';
+  }
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    return ftypMovingPicture(bytes) ? 'video' : null;
+  }
   // RIFF holds both WebP and AVI; only AVI is video ffmpeg can screen here.
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
     bytes[8] === 0x41 && bytes[9] === 0x56 && bytes[10] === 0x49 && bytes[11] === 0x20) return 'video';
   return null;
+}
+
+/** Reads the small container headers needed before a picture extension chooses a decoder. */
+function readContainerStart(file: string): Buffer {
+  const first = readStart(file, 16);
+  if (first.length >= 12 && first[4] === 0x66 && first[5] === 0x74 && first[6] === 0x79 && first[7] === 0x70) {
+    const size = uint32(first, 0);
+    if (size > first.length && size <= 1024) return readStart(file, size);
+    return first;
+  }
+  if (first.length >= 4 && first[0] === 0x1a && first[1] === 0x45 && first[2] === 0xdf && first[3] === 0xa3) {
+    return readStart(file, 64 * 1024);
+  }
+  return first;
 }
 
 /** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
@@ -209,7 +315,7 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   const ext = extname(input).toLowerCase();
   const pictureName = IMAGE_EXT.has(ext) || ext === '.webp';
-  const start = st.isFile() ? readStart(input, 12) : null;
+  const start = st.isFile() ? readContainerStart(input) : null;
   const moving = start && pictureName ? movingMediaSignature(start) : null;
   if (moving === 'gif') return openGif(input, display, opts);
   if (moving === 'video') return openVideo(input, display, opts);

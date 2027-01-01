@@ -391,12 +391,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const media = { source: name, kind: 'video', width: W, height: H } as const;
     const cuts: Reason[] = isCut ? [{ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` }] : [];
     const reasons = [...cuts];
-    if (rate?.videoTracks && rate.videoTracks > 1 && rate.trackCertain === false) {
-      reasons.push({
-        code: 'incomplete',
-        level: 'warn',
-        message: `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`,
-      });
+    if (rate?.trackCertain === false) {
+      const message = rate.videoTracks && rate.videoTracks > 1
+        ? `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`
+        : `The video track named by this browser does not match a playable video track in the file. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`;
+      reasons.push({ code: 'incomplete', level: 'warn', message });
     }
     if (!lengthKnown) {
       reasons.push({
@@ -754,7 +753,7 @@ function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
 
 /** Timestamps for analysing an animated image while looping, with a final hold marker. */
 function loopAnimationFrames(animation: WebAnimation): { frame: number; t: number }[] {
-  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.plays);
+  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.truncated || animation.memoryLimited ? 1 : animation.plays);
 }
 
 async function sendAnimationFrames(
@@ -780,9 +779,8 @@ async function sendAnimationFrames(
   post(w, { type: 'end', endTime: total });
 }
 
-async function screenAnimation(blob: Blob, name: string, signal: AbortSignal, kind: 'gif' | 'apng'): Promise<void> {
+async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSignal, kind: 'gif' | 'apng'): Promise<void> {
   const s = settings();
-  const bytes = new Uint8Array(await blob.arrayBuffer());
   if (signal.aborted) return;
   const decode = async (background?: [number, number, number]): Promise<WebAnimation> =>
     kind === 'gif' ? fromGif(decodeGif(bytes, { background })) : fromApng(await decodeApng(bytes, { background }));
@@ -795,7 +793,7 @@ async function screenAnimation(blob: Blob, name: string, signal: AbortSignal, ki
   const total = animation.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / animation.frames.length);
   const fps = seq.length / total;
   const baseNotes: string[] = animation.notes.filter((n) => !n.includes('decoded picture memory'));
-  if (animation.looping && animation.frames.length > 1) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
+  if (animation.looping && animation.frames.length > 1 && seq.length > animation.frames.length) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (animation.delayClamped) baseNotes.push(animation.delayNote);
   if (extraFilesNote) {
     baseNotes.push(extraFilesNote);
@@ -894,12 +892,12 @@ async function screenBlob(blob: Blob, name: string, signal: AbortSignal): Promis
   const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
   if (signal.aborted) return;
   const isGif = head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46;
-  if (isGif) return screenAnimation(blob, name, signal, 'gif');
+  if (isGif) return screenAnimation(new Uint8Array(await blob.arrayBuffer()), name, signal, 'gif');
   const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
   if (isPng) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (signal.aborted) return;
-    if (isApngBytes(bytes)) return screenAnimation(new Blob([bytes]), name, signal, 'apng');
+    if (isApngBytes(bytes)) return screenAnimation(bytes, name, signal, 'apng');
   }
   return screenVideo(blob, name, signal);
 }

@@ -306,17 +306,23 @@ function playableVideoTracks(moov: Uint8Array, allTraks: Box[]): Box[] {
  */
 function chooseMp4VideoTrack(moov: Uint8Array, preferredTrack?: number | string): Mp4VideoChoice {
   const top = { type: 'moov', start: 0, end: moov.length };
-  const traks = playableVideoTracks(moov, boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak'));
+  const allTraks = boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak');
+  const allVideos = allTraks.filter((trak) => videoHandler(moov, trak));
+  const traks = playableVideoTracks(moov, allTraks);
   const count = traks.length;
   if (!count) return { traks, count, certain: true };
   const wanted = typeof preferredTrack === 'number' ? preferredTrack :
     preferredTrack && /^\d+$/.test(preferredTrack) ? Number(preferredTrack) : NaN;
+  let preferredIsAttachment = false;
   if (Number.isSafeInteger(wanted) && wanted > 0) {
     const chosen = traks.find((trak) => trackId(moov, trak) === wanted);
     if (chosen) return { traks, trak: chosen, count, certain: true };
+    // Browser track IDs are not container IDs in every browser, so an unknown positive ID is ignored. An ID that is
+    // in the file but was sorted out as cover art is real evidence that the playable fallback is not confirmed.
+    preferredIsAttachment = allVideos.some((trak) => trackId(moov, trak) === wanted);
   }
   const enabled = traks.filter((trak) => trackEnabled(moov, trak));
-  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 };
+  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 && !preferredIsAttachment };
 }
 
 /** Frame durations of the video track of an MP4 or MOV, in its timescale. */
@@ -368,7 +374,7 @@ export function mp4Rate(moov: Uint8Array, collect = false, preferredTrack?: numb
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 || !choice.certain ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
   }
   return null;
 }
@@ -695,7 +701,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       container: 'mp4',
       ...(index && { samples: index }),
       ...(stbl ? mp4Color(moov, stbl) : {}),
-      ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
+      ...(choice.count > 1 || !choice.certain ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
     };
   }
   return null;

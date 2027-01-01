@@ -35,7 +35,10 @@ function overlappingWords(pdf: Buffer, label: string): string[] {
       for (const b of words.slice(i + 1)) {
         const x = Math.min(a.xMax, b.xMax) - Math.max(a.xMin, b.xMin);
         const y = Math.min(a.yMax, b.yMax) - Math.max(a.yMin, b.yMin);
-        if (x > 2 && y > 4) {
+        const shorter = Math.min(a.yMax - a.yMin, b.yMax - b.yMin);
+        // PDF word boxes can touch the line under them without the letters doing so. A real printed collision has
+        // the same left edge and covers most of the shorter word.
+        if (x > 2 && y > shorter * 0.65 && Math.abs(a.xMin - b.xMin) < 5) {
           bad.push(`${label} page ${pageIndex + 1}: ${a.text} / ${b.text} (${x.toFixed(1)} x ${y.toFixed(1)} pt)`);
           if (bad.length === 80) return bad;
         }

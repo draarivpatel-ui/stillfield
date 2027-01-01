@@ -23,11 +23,11 @@ const STATES: Record<string, (page: Page) => Promise<unknown>> = {
   empty: async () => undefined,
   report: async (page) => {
     await page.click('button[data-name="fail-full-4hz"]');
-    await page.waitForSelector('#report:not([hidden])', { timeout: 0 });
+    await page.waitForSelector('#report:not([hidden])', { timeout: 90000 });
   },
   refused: async (page) => {
     await page.setInputFiles('#file', refused);
-    await page.waitForSelector('#error:not([hidden])', { timeout: 0 });
+    await page.waitForSelector('#error:not([hidden])', { timeout: 90000 });
   },
 };
 
@@ -93,20 +93,26 @@ test('a phone with text at 200% shows the whole value of a setting, also after a
   await page.close();
 });
 
-test('the Stop control keeps its place with text at 200%', async () => {
-  for (const width of [320, 1440]) {
-    const page = await large.newPage({ viewport: { width, height: 800 } });
+test('the Stop control keeps its place when a long progress line comes in', async () => {
+  for (const [name, from] of [['100%', browser], ['200%', large]] as const) {
+    const page = await from.newPage({ viewport: { width: 320, height: 800 } });
     await page.goto(`${base}/index.html`);
     // the page's own progress line, before the first details and with them
-    const places = await page.evaluate(() => {
+    await page.evaluate(() => {
       document.querySelector<HTMLElement>('#empty')!.hidden = true;
       document.querySelector<HTMLElement>('#busy')!.hidden = false;
-      return ['Starting', '0:04.33 of 0:08.00 screened, 105 frames, 3.8 s'].map((text) => {
-        document.querySelector('#busy-detail')!.textContent = text;
-        return document.querySelector('#cancel')!.getBoundingClientRect().y;
-      });
     });
-    assert.equal(places[1], places[0], `${width} px`);
+    const moved: string[] = [];
+    for (let width = 320; width <= 1440; width += 20) {
+      await page.setViewportSize({ width, height: 800 });
+      const places = await page.evaluate(() => ['Starting', '4:59.99 of 5:00.00 screened, 9000 frames, 312.4 s'].map((text) => {
+        document.querySelector('#busy-detail')!.textContent = text;
+        const busy = document.querySelector('#busy')!.getBoundingClientRect();
+        return document.querySelector('#cancel')!.getBoundingClientRect().y - busy.y;
+      }));
+      if (places[1] !== places[0]) moved.push(`${width} px: from ${places[0]} to ${places[1]}`);
+    }
+    assert.deepEqual(moved, [], name);
     await page.close();
   }
 });
@@ -138,7 +144,9 @@ test('a control that gets the keyboard focus is in view, going forwards and back
           el.focus();
           const box = (el.id === 'file' ? document.querySelector('.drop-target')! : el).getBoundingClientRect();
           const rail = document.querySelector('.rail')!.getBoundingClientRect().bottom;
-          if (box.top < rail - 1 || box.bottom > innerHeight + 1) bad.push(`${way}: ${el.id || el.dataset.name || el.textContent}`);
+          // the left column scrolls by itself and cuts what is outside
+          const column = el.closest('.intake')?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+          if (box.top < Math.max(rail, column.top) - 1 || box.bottom > Math.min(innerHeight, column.bottom) + 1) bad.push(`${way}: ${el.id || el.dataset.name || el.textContent}`);
         }
       }
       return bad;
@@ -146,4 +154,43 @@ test('a control that gets the keyboard focus is in view, going forwards and back
     assert.deepEqual(hidden, [], `${width} x ${height}`);
     await page.close();
   }
+});
+
+test('the left column stays in view beside a report, and all of it can be scrolled to', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${base}/index.html`);
+  await STATES.report(page);
+  const column = () => page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.intake')!;
+    const box = el.getBoundingClientRect();
+    const rail = document.querySelector('.rail')!.getBoundingClientRect().bottom;
+    return { inView: box.top >= rail && box.bottom <= innerHeight, scrolls: el.scrollHeight > el.clientHeight, sideways: el.scrollWidth > el.clientWidth };
+  });
+  await page.evaluate(() => scrollTo(0, 700));
+  assert.deepEqual(await column(), { inView: true, scrolls: true, sideways: false }, '900 px high');
+  await page.evaluate(() => document.querySelector('.intake')!.scrollTo(0, 1e6));
+  const last = await page.evaluate(() => document.querySelector('.privacy')!.getBoundingClientRect().bottom <= innerHeight);
+  assert.ok(last, 'the end of the column');
+  // no scroll bar of its own where everything fits
+  await page.setViewportSize({ width: 1440, height: 1200 });
+  assert.deepEqual(await column(), { inView: true, scrolls: false, sideways: false }, '1200 px high');
+  await page.close();
+});
+
+test('a finished report is drawn once', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${base}/index.html`);
+  await page.evaluate(() => {
+    const w = window as unknown as { __drawn: number };
+    w.__drawn = 0;
+    new MutationObserver(() => { w.__drawn++; }).observe(document.querySelector('#rate-chart')!, { childList: true });
+  });
+  await STATES.report(page);
+  await page.waitForTimeout(600);
+  const drawn = () => page.evaluate(() => (window as unknown as { __drawn: number }).__drawn);
+  assert.equal(await drawn(), 1);
+  // another width is a reason to draw again
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.waitForFunction(() => (window as unknown as { __drawn: number }).__drawn === 2, undefined, { timeout: 10000 });
+  await page.close();
 });

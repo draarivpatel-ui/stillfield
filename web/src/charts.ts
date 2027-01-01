@@ -52,12 +52,15 @@ function stepPath(t: number[], v: number[], x: (t: number) => number, y: (v: num
 
 function timeTicks(duration: number): number[] {
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  if (K > 1) steps.push(600, 1200, 1800, 3600, 7200);
   const maxTicks = Math.max(3, Math.floor(W / (80 * K)));
   // with large text three ticks can be too many: the longest label, in 11 px mono, needs its own width and a gap
   const fits = (s: number) => (s / duration) * (W - 66 * K) >= (6.6 * Math.max(...[s, Math.floor(duration / s) * s].map((t) => fmtT(t).length)) + 6) * K;
-  const step = steps.find((s) => duration / s <= maxTicks && (K <= 1 || fits(s))) ?? 600;
+  const step = steps.find((s) => duration / s <= maxTicks && (K <= 1 || fits(s))) ?? (K > 1 ? Infinity : 600);
   const out: number[] = [];
   for (let t = 0; t <= duration + 1e-9; t += step) out.push(Math.round(t * 100) / 100);
+  // no step fits beside the 0: then the last whole second, so that the axis still has a length
+  if (out.length < 2 && duration >= 1) out.push(Math.floor(duration));
   return out;
 }
 

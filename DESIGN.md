@@ -153,15 +153,14 @@ report line, tables and code.
 
 ## Layout
 
-Two columns on desktop: a 340 px intake column (sticky under the rail) and a fluid result sheet, max width 1480 px,
-24 px gutters. Inside the sheet: verdict row, reasons, charts at full width, then worst windows and the field printout
-side by side, then the filter. Below 1100 px the side by side panels stack; below 860 px everything is one column with
-16 px side gutters, the rail keeps only the current link, and a finished result scrolls into view. Charts are drawn at
-the pixel width they are shown at.
+Two columns on desktop: a 340 px intake column (sticky under the rail, and scrolling by itself where the window is too
+low for all of it) and a fluid result sheet, max width 1480 px, 24 px gutters. Inside the sheet: verdict row, reasons,
+charts at full width, then worst windows and the field printout side by side, then the filter. Below 1100 px the side by
+side panels stack; below 860 px everything is one column with 16 px side gutters, the rail keeps only the current link,
+and a finished result scrolls into view. Charts are drawn at the pixel width they are shown at.
 
 The sizes here are those at the usual text size of 16 px. In the style sheet sizes of text are in rem and the width
-queries in em, so at 200% text a 1440 px window gets the layout of a 720 px one. The intake column is only sticky
-where the window is high enough for all of it (1100 px).
+queries in em, so at 200% text a 1440 px window gets the layout of a 720 px one.
 
 ## Elevation & Depth
 

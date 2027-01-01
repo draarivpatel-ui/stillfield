@@ -244,14 +244,14 @@ td .lvl.warn { background: var(--warn); }
   .rule-figure svg { max-width: 420px; }
 }
 /* the same where only the text is large, not the unit of the query above */
-@container (max-width: 42.9rem) {
+@container (max-width: 41rem) {
   .rule-list { position: static; display: grid; gap: var(--space-3); margin-top: var(--space-4); }
   .rule-list div { position: static; transform: none; }
   .fig-lead { display: none; }
   .rule-figure svg { max-width: 420px; }
 }
 /* room for the details of the progress, so that Stop stays where it is when they come in */
-@container (max-width: 29.5rem) {
+@container (max-width: 33rem) {
   #busy-detail { min-height: 3em; }
 }
 @media (max-width: 26.875em) {
@@ -286,9 +286,10 @@ td .lvl.warn { background: var(--warn); }
   .field-pair { grid-template-columns: 1fr; }
   .foot { padding: var(--space-5) var(--space-4) var(--space-6); }
 }
-/* the column stays in view only where all of it fits under the rail: a stuck control below the edge cannot be scrolled to */
-@media (min-width: 53.7625em) and (min-height: 68.75em) {
-  .intake { position: sticky; top: calc(var(--rail-height) + 24px); }
+/* The column stays in view beside a report. Where the window is too low for all of it, it scrolls by itself, from the
+   rail to the edge of the window. The padding, taken back by the margin, holds the gaps, the focus rings and the bar. */
+@media (min-width: 53.7625em) {
+  .intake { position: sticky; top: var(--rail-height); max-height: calc(100vh - var(--rail-height)); margin: -24px -16px -24px -6px; padding: 24px 16px 24px 6px; overflow-y: auto; scroll-padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

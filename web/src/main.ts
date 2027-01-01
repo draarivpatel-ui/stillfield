@@ -1075,10 +1075,15 @@ function nearestStill(stills: Still[], t: number, region: WorstWindow['region'] 
   return best;
 }
 
+/** The width and the text size of the drawings on screen. */
+let drawn = '';
+const drawingSize = () => `${$('rate-chart').clientWidth} ${textScale()}`;
+
 function select(i: number): void {
   if (!current?.before.media.frames) return;
   const rep = current.before;
   selected = i;
+  drawn = drawingSize();
   const w: WorstWindow | undefined = rep.worstWindows[i];
   ($('windows') as HTMLTableElement).tBodies[0].querySelectorAll('tr').forEach((tr) => tr.setAttribute('aria-selected', String(Number(tr.dataset.i) === i)));
   const peak = w ? w.peakTime : (rep.general.worstTime ?? rep.red.worstTime ?? rep.media.duration / 2);
@@ -1207,8 +1212,9 @@ function setup(): void {
 
 setup();
 let resizeTimer = 0;
-// a new window width changes the size of the charts, and so does a new text size in the browser
+// A new window width changes the size of the charts, and so does a new text size in the browser. Nothing is drawn
+// again without one of them: the result is a live region, and a screen reader may read it twice.
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => current && !$('report').hidden && select(selected), 150);
+  resizeTimer = window.setTimeout(() => current && !$('report').hidden && drawn !== drawingSize() && select(selected), 150);
 }).observe($('rate-chart'));

@@ -65,18 +65,69 @@ function mkvmerge(out: string, input: string): boolean {
 }
 
 
-function makeElementUnknownLength(file: string, out: string, idHex: string): void {
-  const bytes = Buffer.from(readFileSync(file));
-  const at = bytes.lastIndexOf(Buffer.from(idHex, 'hex'));
-  assert.notEqual(at, -1, `element ${idHex} not found`);
-  const sizeAt = at + Buffer.from(idHex, 'hex').length;
-  const first = bytes[sizeAt];
+function ebmlSizeWidth(first: number): number {
   let width = 1;
   while (width <= 8 && !(first & (1 << (8 - width)))) width++;
   assert.ok(width <= 8, 'invalid EBML size');
-  bytes[sizeAt] = (1 << (9 - width)) - 1;
-  bytes.fill(0xff, sizeAt + 1, sizeAt + width);
-  writeFileSync(out, bytes);
+  return width;
+}
+
+function ebmlSizeValue(bytes: Buffer, at: number, width: number): number {
+  let value = bytes[at] & ((1 << (8 - width)) - 1);
+  for (let i = 1; i < width; i++) value = value * 256 + bytes[at + i];
+  return value;
+}
+
+function writeUnknownEbmlSize(bytes: Buffer, at: number, width: number): void {
+  bytes[at] = (1 << (9 - width)) - 1;
+  bytes.fill(0xff, at + 1, at + width);
+}
+
+function writeEbmlSize(bytes: Buffer, at: number, value: number, width: number): void {
+  let rest = BigInt(value);
+  for (let i = width - 1; i >= 1; i--) {
+    bytes[at + i] = Number(rest & 255n);
+    rest >>= 8n;
+  }
+  bytes[at] = Number(rest) | (1 << (8 - width));
+}
+
+function makeTrailingTagsUnknownLength(file: string, out: string): void {
+  const bytes = Buffer.from(readFileSync(file));
+  const segmentAt = bytes.indexOf(Buffer.from('18538067', 'hex'));
+  assert.notEqual(segmentAt, -1, 'Segment not found');
+  const segmentSizeAt = segmentAt + 4;
+  const segmentWidth = ebmlSizeWidth(bytes[segmentSizeAt]);
+  const unknownFirst = (1 << (9 - segmentWidth)) - 1;
+  assert.equal(bytes[segmentSizeAt], unknownFirst, 'the pipe-written WebM Segment is not unknown-length');
+  assert.ok(bytes.subarray(segmentSizeAt + 1, segmentSizeAt + segmentWidth).every((byte) => byte === 0xff));
+
+  const id = Buffer.from('1254c367', 'hex');
+  const at = bytes.lastIndexOf(id);
+  assert.notEqual(at, -1, 'Tags element not found');
+  const sizeAt = at + id.length;
+  const width = ebmlSizeWidth(bytes[sizeAt]);
+  const size = ebmlSizeValue(bytes, sizeAt, width);
+  const total = id.length + width + size;
+  const tag = Buffer.from(bytes.subarray(at, at + total));
+  writeUnknownEbmlSize(tag, id.length, width);
+
+  let voidWidth = 0;
+  let voidPayload = 0;
+  for (let choice = 1; choice <= 8; choice++) {
+    const payload = total - 1 - choice;
+    if (payload >= 0 && payload < 2 ** (7 * choice) - 1) {
+      voidWidth = choice;
+      voidPayload = payload;
+      break;
+    }
+  }
+  assert.notEqual(voidWidth, 0, `cannot replace a ${total}-byte Tags element with a Void`);
+  const voidElement = Buffer.alloc(total);
+  voidElement[0] = 0xec;
+  writeEbmlSize(voidElement, 1, voidPayload, voidWidth);
+  voidElement.copy(bytes, at);
+  writeFileSync(out, Buffer.concat([bytes, tag]));
 }
 
 function faultLineMatcher(): RegExp {
@@ -113,12 +164,15 @@ test('zero-filled holes in a finished Matroska file are incomplete', (t) => {
 test('an unknown-length Tags element in a live-style WebM is complete', () => {
   const plain = join(OUT, '081-live-tags-plain.webm');
   const file = join(OUT, '081-live-tags.webm');
-  ff('-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=10:d=4', ...passthroughArgs(),
-    '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k', '-metadata', 'comment=live', plain);
-  makeElementUnknownLength(plain, file, '1254c367');
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=10:d=4', ...passthroughArgs(),
+    '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k', '-metadata', 'comment=live', '-f', 'webm', 'pipe:1'], { maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(made.status, 0, made.stderr.toString());
+  writeFileSync(plain, made.stdout);
+  makeTrailingTagsUnknownLength(plain, file);
   const probeRun = spawnSync('ffmpeg', ['-v', 'info', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
   assert.equal(probeRun.status, 0, probeRun.stderr.slice(-500));
   assert.match(probeRun.stderr, /Found unknown-length element 0x1254c367 other than a cluster/i);
+  assert.notMatch(probeRun.stderr, /exceeds containing master element|invalid as first byte of an EBML number/i);
   passingVideo(file);
 
   const matcher = faultLineMatcher();

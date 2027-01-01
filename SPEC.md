@@ -291,8 +291,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   built; some cut files end as an input error with exit code 2 instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
-  last frame to first frame wrap. A GIF whose structure is cut short is not joined to its own start: the readable
-  play is screened once and the file is incomplete. When a GIF has transparent pixels, no `--background` was given, and the screen
+  last frame to first frame wrap. A looping GIF whose structure is cut short is analysed the same way over the frames
+  that can be read, because measured browsers loop those frames even when the trailer or the end of the last picture is
+  missing; the file is incomplete. When a GIF has transparent pixels, no `--background` was given, and the screen
   over white passes, Stillfield screens it a second time over `#000000` and fails with `flash-on-dark-background`
   (naming `#000000` and `--background ffffff`) if that run fails; `--fix` then flattens onto `#000000` as well.
   Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
@@ -328,8 +329,10 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   ms play as 100 ms, and delay_den 0 means 100 as the specification says. This is checked against real browsers and
   noted in the report. `num_plays` means the total number of plays, with 0 for ever (unlike a GIF loop count, which
   counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
-  a finite animation is never played more times than its own count. A cut APNG, and a page decode stopped by the
-  decoded-picture memory limit, is screened for the readable play once rather than joined to its own start. Transparent APNGs get the same second screen
+  a finite animation is never played more times than its own count. A looping APNG whose chunk structure is cut short is
+  analysed while looping over the frames that can be read, because measured browsers loop those frames; the file is
+  incomplete. A page decode stopped by the decoded-picture memory limit is screened for the readable play once rather
+  than joined to its own start, because the browser continues with frames the page has not read. Transparent APNGs get the same second screen
   over `#000000` as transparent GIFs.
   Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
   number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is

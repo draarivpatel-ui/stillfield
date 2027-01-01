@@ -181,7 +181,10 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    256 MiB are kept in memory; larger animations are decoded picture by picture and the compressed input is decoded again for
    each loop. On the web page, an APNG past the same 256 MiB decoded-picture limit is reported incomplete instead of being
    materialised without bound. Up to four GIFs of one command are screened at the same time and share that memory; APNGs
-   screen one at a time. Compressed input bytes, frame metadata and analyzer timelines still grow with input length.
+   screen one at a time. A cut looping GIF or APNG is still analysed while looping over the frames that could be read,
+   as browsers play them, and is marked incomplete. On the web page, a decode stopped by the memory limit is not joined
+   at its missing seam because the browser continues with frames the page has not read. Compressed input bytes, frame
+   metadata and analyzer timelines still grow with input length.
 
 ### Proof
 

@@ -91,6 +91,8 @@ export interface Probe {
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
   videoStartTime?: number;
+  /** Positive Matroska DURATION tag before container-clock interpretation. */
+  matroskaDurationTag?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
   /** Position of the video stream in the file, for ffmpeg's -map, and how many moving pictures the file holds. */
@@ -120,11 +122,13 @@ function localPath(file: string): string {
   return file.startsWith('-') ? `./${file}` : file;
 }
 
-/**
- * First presentation time among the video's first packets. ffmpeg's Matroska demuxer reports stream start_time
- * as zero when another stream starts earlier, so the packet timestamps are the only honest start for those files.
- * Sixty-four packets cover ordinary B-frame reordering without reading the whole file.
- */
+// A copied writer name cannot prove length or end, so use the smaller reading; an unclear number is no proof of a cut.
+function matroskaTagLength(tagDuration: number, start: number): number {
+  const asEnd = tagDuration - start;
+  return asEnd > 0 ? Math.min(tagDuration, asEnd) : tagDuration;
+}
+
+/** First presentation time among up to 64 selected video packets, used only when decoding leaves the start unknown. */
 function firstVideoPacketStart(file: string, streamIndex: number): number | null {
   const r = spawnSync(
     bin('ffprobe'),
@@ -132,7 +136,11 @@ function firstVideoPacketStart(file: string, streamIndex: number): number | null
     { encoding: 'utf8', maxBuffer: 1 << 20 },
   );
   if (r.error || r.status !== 0) return null;
-  const times = r.stdout.trim().split('\n').filter(Boolean).map(Number).filter(Number.isFinite);
+  const times: number[] = [];
+  for (const line of r.stdout.split('\n')) {
+    const time = Number(line.split(',', 1)[0]);
+    if (line.trim() && Number.isFinite(time)) times.push(time);
+  }
   return times.length ? Math.min(...times) : null;
 }
 
@@ -140,7 +148,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,color_range,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,color_range,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
@@ -166,50 +174,28 @@ export function probe(file: string): Probe {
     .map((s: { codec_name?: string }) => s.codec_name ?? '');
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  let videoStartTime = Number(v.start_time) || 0;
+  const videoStartTime = Number(v.start_time) || 0;
   const matroskaFamily = j.format?.format_name?.includes('matroska');
-  if (matroskaFamily) {
-    const packetStart = firstVideoPacketStart(file, v.index ?? 0);
-    if (packetStart !== null) videoStartTime = packetStart;
-  }
-  // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION; mkvmerge writes
-  // its length. Matroska tag names can carry a language suffix, so compare their base names.
-  const tagValue = (tags: Record<string, string> | undefined, name: string): string | undefined => {
-    for (const [k, val] of Object.entries(tags ?? {})) {
-      const upper = k.toUpperCase();
-      if (upper === name || upper.startsWith(`${name}-`)) return val;
-    }
-    return undefined;
-  };
-  const streamTags = v.tags as Record<string, string> | undefined;
-  const formatTags = j.format?.tags as Record<string, string> | undefined;
-  const tag = /^(\d+):(\d+):([\d.]+)$/.exec(tagValue(streamTags, 'DURATION') ?? '');
+  const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
-  const formatEncoder = formatTags?.ENCODER ?? formatTags?.encoder;
-  const ffmpegMatroska = matroskaFamily && /^Lavf/.test(formatEncoder ?? '');
-  // mkvmerge dates fresh statistics tags at the container's own writing time. A later ffmpeg remux can copy
-  // the tags, but then their date is old or the container has no date; those stale statistics do not make
-  // ffmpeg's rewritten end tag a length. (mkvtoolnix, "Track statistics tags".)
-  const statisticsDate = Date.parse((tagValue(streamTags, '_STATISTICS_WRITING_DATE_UTC') ?? '').replace(' ', 'T') + 'Z');
-  const containerDate = Date.parse(tagValue(formatTags, 'CREATION_TIME') ?? '');
-  const freshStatistics = Number.isFinite(statisticsDate) && Number.isFinite(containerDate) && Math.abs(statisticsDate - containerDate) <= 1500;
   const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
-  // When the start is past the stated end, the number cannot be an end at all; it is already a length.
-  const endDuration = tagDuration - videoStartTime;
-  const taggedDuration = freshStatistics ? tagDuration : ffmpegMatroska && endDuration > 0 ? endDuration : tagDuration;
+  const validTagDuration = Number.isFinite(tagDuration) && tagDuration > 0 ? tagDuration : null;
+  const taggedDuration = matroskaFamily && validTagDuration !== null
+    ? matroskaTagLength(validTagDuration, videoStartTime)
+    : null;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length,
   // so an understood DURATION tag wins there.
   const streamDuration = Number(v.duration);
   const videoDuration =
-    matroskaFamily && Number.isFinite(taggedDuration) && taggedDuration > 0
+    matroskaFamily && taggedDuration !== null
       ? taggedDuration
       : Number.isFinite(streamDuration) && streamDuration > 0
         ? streamDuration
-        : Number.isFinite(taggedDuration) && taggedDuration > 0
-          ? taggedDuration
+        : validTagDuration !== null
+          ? validTagDuration
           : frames && fps
             ? frames / fps
             : !hasAudio && Number(j.format?.duration) > 0
@@ -235,6 +221,7 @@ export function probe(file: string): Probe {
     hasAudio,
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
+    matroskaDurationTag: matroskaFamily ? validTagDuration ?? undefined : undefined,
     movDuration,
     streamIndex: v.index ?? 0,
     videoStreams: pool.length,
@@ -272,6 +259,9 @@ export interface DecodeStatus {
   truncatedMp4?: boolean;
   /** ffmpeg passed through the times of an MP4 but left out its final zero length picture. */
   zeroLengthFinalMp4?: { declared: number; read: number };
+  /** First decoded container time, and the Matroska length after it is known. */
+  firstT?: number;
+  videoDuration?: number;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -280,7 +270,7 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
-const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture|invalid as first byte of an EBML number|exceeds max length|exceeds containing master element|Unknown-sized element|unknown length, yet the length|no syntax for parsing|Invalid element|Read error|Error parsing frame sizes|Error parsing a wavpack block|Error parsing a prores block)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
@@ -515,6 +505,7 @@ export async function* decodeVideo(
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const { info } = opts;
+  const probeFormatStart = info.startTime ?? 0;
   const fps = info.fps > 0 ? info.fps : 30;
   const toSrgb = srgbConverter(info.transfer, info.primaries, opts.background ?? [255, 255, 255]);
   const channels = info.alpha ? 4 : 3;
@@ -603,8 +594,19 @@ export async function* decodeVideo(
         data = flat.rgb;
         if (flat.transparent) status.transparent = true;
       }
-      let t = await waitTime(index);
+      const shownT = await waitTime(index);
+      let t = shownT;
       if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
+      if (status.firstT === undefined && shownT !== undefined && Number.isFinite(shownT)) {
+        // ffmpeg normalizes a positive stream start away when it is the whole container's start.
+        const normalized = probeFormatStart > 0.05 && shownT < probeFormatStart - 0.05;
+        status.firstT = normalized ? shownT + probeFormatStart : shownT;
+        if (info.movDuration === undefined && info.matroskaDurationTag !== undefined) {
+          info.videoStartTime = status.firstT;
+          info.videoDuration = matroskaTagLength(info.matroskaDurationTag, status.firstT);
+          status.videoDuration = info.videoDuration;
+        }
+      }
       lastPts = t;
       if (firstPts === null) firstPts = t;
       const relative = t - firstPts;
@@ -635,6 +637,17 @@ export async function* decodeVideo(
   if (startError && index === 0) throw notStarted(startError);
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
+  const readEnd = status.lastEnd ?? status.lastT + 1 / fps;
+  if (code === 0 && status.errors.length === 0 && index > 0 &&
+      info.movDuration === undefined && info.matroskaDurationTag !== undefined &&
+      status.firstT === undefined && info.videoDuration !== null && readEnd + 0.5 < info.videoDuration) {
+    const packetStart = firstVideoPacketStart(file, info.streamIndex);
+    if (packetStart !== null) {
+      info.videoStartTime = packetStart;
+      info.videoDuration = matroskaTagLength(info.matroskaDurationTag, packetStart);
+      status.videoDuration = info.videoDuration;
+    }
+  }
   if (info.movDuration !== undefined) {
     const structure = mp4Structure(file);
     if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
@@ -815,7 +828,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
   requireFfmpeg();
   // The video timestamps are already relative to the input start. Apply the same origin to the original audio.
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-copyts', '-f', 'matroska', '-i', 'pipe:0'];
-  const nominalDuration = legacyTrackDuration(input, info);
+  let nominalDuration: number | undefined;
   const encoder = startEncoder([...args, ...videoOutputArgs(out, {
     audioFrom: info.hasAudio ? input : undefined,
     audioCodec: info.audioCodec,
@@ -827,7 +840,10 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
   let last = -1;
   let pending: { frame: Uint8Array; time: number } | undefined;
   async function writeFrame(frame: Uint8Array, time: number, duration: number) {
-    if (last < 0) await encoder.write(timedRgbHeader(width, height, nominalDuration));
+    if (last < 0) {
+      nominalDuration ??= legacyTrackDuration(input, info);
+      await encoder.write(timedRgbHeader(width, height, nominalDuration));
+    }
     const tick = Math.max(last + 1, Math.round(time * TICKS_PER_SECOND));
     const hold = Math.max(1, Math.round(duration * TICKS_PER_SECOND));
     await encoder.write(timedRgbFrameHeader(frame.length, tick, hold));

@@ -10,7 +10,7 @@ import { OUT, lastMdat, runCli, writeClip } from './helpers.ts';
 import { screenMany } from '../src/node/screen-many.ts';
 import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
-import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
+import { ffmpegVersion, passthroughArgs, probe } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming, mp4Structure } from '../src/node/mp4-timing.ts';
 import { srgbConverter } from '../src/node/pixels.ts';
 import { patchMp4FinalHold } from './vfr-media.ts';
@@ -25,6 +25,20 @@ const ff = (...a: string[]) => {
 const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
+const passingVideo = (file: string) => {
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 0, r.stderr + r.stdout.slice(0, 300));
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, true, codes(rep));
+  return rep;
+};
+const incompleteVideo = (file: string) => {
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 2, r.stderr + r.stdout.slice(0, 300));
+  const rep = JSON.parse(r.stdout);
+  assert.ok(rep.schema === 'stillfield/not-screened@1' || rep.complete === false, r.stdout.slice(0, 200));
+  return rep;
+};
 
 test('--red-floor changes detection of dark red flashes in a video', () => {
   const raw = join(OUT, 'dark-red.rgb');
@@ -105,16 +119,9 @@ test('a Matroska video that starts after its audio is read in full by older ffmp
   assert.equal(rows.length, 6);
   assert.ok(Math.abs(rows[0][0] - 10) < 0.1, `video starts at ${rows[0][0]}`);
   assert.ok(rows.at(-1)![1] >= 1.9, `final hold ${rows.at(-1)![1]}`);
-
-  const r = runCli([input, '--json']);
-  assert.equal(r.code, 0, r.stderr + r.stdout.slice(0, 400));
-  const rep = JSON.parse(r.stdout);
-  assert.equal(rep.complete, true, codes(rep));
-  assert.equal(rep.media.frames, 6);
+  assert.equal(passingVideo(input).media.frames, 6);
 
   // A browser MediaRecorder writes a streaming WebM: no track DURATION tag and no written length.
-  // Piping makes ffmpeg's WebM muxer use the same non-seekable shape. The decoder still sees every frame,
-  // so absence of a stated length must not become an incompleteness warning.
   const browserLike = join(OUT, 'browser-recording.webm');
   const wr = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=10', '-frames:v', '30',
     '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '100k', '-pix_fmt', 'yuv420p', '-f', 'webm', '-'],
@@ -124,56 +131,51 @@ test('a Matroska video that starts after its audio is read in full by older ffmp
   const browserMeta = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags', '-of', 'json', browserLike], { encoding: 'utf8' });
   assert.equal(browserMeta.status, 0, browserMeta.stderr);
   assert.doesNotMatch(browserMeta.stdout, /"DURATION/);
-  const browserRun = runCli([browserLike, '--json']);
-  assert.equal(browserRun.code, 0, browserRun.stderr + browserRun.stdout.slice(0, 400));
-  assert.equal(JSON.parse(browserRun.stdout).complete, true, codes(JSON.parse(browserRun.stdout)));
+  passingVideo(browserLike);
 
-  // With a second video stream, the packet-start query must use the stream ffprobe chose, not always v:0.
+  // Only the second video is default; it is the delayed six-frame track players choose.
   const side = join(OUT, 'unusual-start-side-video.mkv');
   ff('-f', 'lavfi', '-i', 'testsrc=s=32x32:r=1', '-frames:v', '3', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', side);
   const dual = join(OUT, 'unusual-start-two-videos.mkv');
-  ff('-copyts', '-itsoffset', '10', '-i', base, '-i', side, '-map', '0:v', '-map', '1:v', '-c', 'copy', dual);
-  const dualRun = runCli([dual, '--json']);
-  assert.equal(dualRun.code, 0, dualRun.stderr + dualRun.stdout.slice(0, 400));
-  const dualReport = JSON.parse(dualRun.stdout);
-  assert.equal(dualReport.complete, true, codes(dualReport));
+  ff('-copyts', '-itsoffset', '10', '-i', base, '-i', side, '-map', '1:v', '-map', '0:v',
+    '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', dual);
+  const dualInfo = probe(dual);
+  assert.equal(dualInfo.streamIndex, 1);
+  assert.equal(dualInfo.videoStreams, 2);
+  const dualReport = passingVideo(dual);
   assert.equal(dualReport.media.frames, 6);
+  assert.ok(Math.abs(dualReport.media.duration - 2.7) < 0.25, `chosen video duration ${dualReport.media.duration}`);
 
-  // ffmpeg can copy an mkvmerge statistics tag while rewriting the file. The tag still belongs to ffmpeg then,
-  // so it is the track end on the container clock, not an mkvmerge length.
+  // Copied writer and statistics metadata cannot prove whether DURATION is a length or an end.
   const copiedTags = join(OUT, 'unusual-start-copied-tags.mkv');
   ff('-i', input, '-map', '0', '-c', 'copy', '-metadata:s:v:0', '_STATISTICS_WRITING_APP=mkvmerge', copiedTags);
   const copiedMeta = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags', '-of', 'json', copiedTags], { encoding: 'utf8' });
   assert.equal(copiedMeta.status, 0, copiedMeta.stderr);
   assert.match(copiedMeta.stdout, /_STATISTICS_WRITING_APP/);
-  const copiedRun = runCli([copiedTags, '--json']);
-  assert.equal(copiedRun.code, 0, copiedRun.stderr + copiedRun.stdout.slice(0, 400));
-  assert.equal(JSON.parse(copiedRun.stdout).complete, true, codes(JSON.parse(copiedRun.stdout)));
+  passingVideo(copiedTags);
 
-  // mkvmerge writes the video length in DURATION. At this start that length is before the container-clock
-  // start, so it cannot be mistaken for ffmpeg's end without calling the healthy file incomplete.
+  const muxVersion = spawnSync('mkvmerge', ['--version'], { encoding: 'utf8' });
+  const hasMkvmerge = (muxVersion.error as { code?: string } | undefined)?.code !== 'ENOENT';
+  if (!hasMkvmerge) t.diagnostic('mkvmerge is unavailable; its cases are not run');
+  else assert.equal(muxVersion.status, 0, muxVersion.stderr);
+  const mux = (out: string, args: string[]) => {
+    if (!hasMkvmerge) return;
+    const r = spawnSync('mkvmerge', ['-o', out, ...args, input], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
   const merged = join(OUT, 'unusual-start-mkvmerge.mkv');
-  const mux = spawnSync('mkvmerge', ['-o', merged, input], { encoding: 'utf8' });
-  if (mux.status === 0) {
-    const mergedRun = runCli([merged, '--json']);
-    assert.equal(mergedRun.code, 0, mergedRun.stderr + mergedRun.stdout.slice(0, 400));
-    assert.equal(JSON.parse(mergedRun.stdout).complete, true, codes(JSON.parse(mergedRun.stdout)));
-    // An ffmpeg copy of that file keeps the old statistics tags, but they no longer belong to the new
-    // writing application, so the rewritten end is still read as an end.
+  const noGlobal = join(OUT, 'unusual-start-mkvmerge-no-global.mkv');
+  mux(merged, []);
+  mux(noGlobal, ['--no-global-tags']);
+  if (hasMkvmerge) {
+    passingVideo(merged);
+    passingVideo(noGlobal);
     const copied = join(OUT, 'unusual-start-ffmpeg-after-mkvmerge.mkv');
     ff('-i', merged, '-map', '0', '-c', 'copy', copied);
-    const copiedBackRun = runCli([copied, '--json']);
-    assert.equal(copiedBackRun.code, 0, copiedBackRun.stderr + copiedBackRun.stdout.slice(0, 400));
-    assert.equal(JSON.parse(copiedBackRun.stdout).complete, true, codes(JSON.parse(copiedBackRun.stdout)));
-    const noGlobal = join(OUT, 'unusual-start-mkvmerge-no-global.mkv');
-    const muxNoGlobal = spawnSync('mkvmerge', ['-o', noGlobal, '--no-global-tags', input], { encoding: 'utf8' });
-    assert.equal(muxNoGlobal.status, 0, muxNoGlobal.stderr);
-    const noGlobalRun = runCli([noGlobal, '--json']);
-    assert.equal(noGlobalRun.code, 0, noGlobalRun.stderr + noGlobalRun.stdout.slice(0, 400));
-    assert.equal(JSON.parse(noGlobalRun.stdout).complete, true, codes(JSON.parse(noGlobalRun.stdout)));
+    passingVideo(copied);
   }
 
-  // Repair and byte-cut checks use the same video without the sound track, so AAC priming does not move the container origin.
+  // Repair uses the same video without sound, so AAC priming does not move the container origin.
   const videoOnly = join(OUT, 'unusual-start-video-only.mkv');
   ff('-copyts', '-itsoffset', '10', '-i', base, '-map', '0:v', '-c:v', 'copy', videoOnly);
   const output = join(OUT, 'unusual-start-video-only.reduced.mkv');
@@ -191,41 +193,77 @@ test('a Matroska video that starts after its audio is read in full by older ffmp
     assert.ok(Math.abs(after[i] - before[i]) < 0.001, `frame ${i}: ${before[i]} became ${after[i]}`);
   }
 
-  // A 99 percent byte cut must still remove real video time, so this copy is long. Its final hold is 2 s too.
+  // A long copy exercises the same end interpretation beyond a few frames.
   const long = join(OUT, 'unusual-start-long.mkv');
   ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=3', '-frames:v', '300', '-vf', 'setpts=10/TB+N',
     ...passthroughArgs(), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p',
-    '-bsf:v', "setts=duration='if(eq(N\,299)\,DURATION*6\,DURATION)'", long);
-  const whole = runCli([long, '--json']);
-  assert.equal(whole.code, 0, whole.stdout.slice(0, 300) + whole.stderr);
-  assert.equal(JSON.parse(whole.stdout).complete, true, codes(JSON.parse(whole.stdout)));
-  const buf = readFileSync(long);
-  for (const pct of [50, 90, 99]) {
-    const cut = join(OUT, `unusual-start-long-cut${pct}.mkv`);
-    writeFileSync(cut, buf.subarray(0, Math.floor((buf.length * pct) / 100)));
-    const c = runCli([cut, '--json']);
-    assert.equal(c.code, 2, `${pct}%: ${c.stdout.slice(0, 300) + c.stderr}`);
-    const cutReport = JSON.parse(c.stdout);
-    assert.ok(cutReport.schema === 'stillfield/not-screened@1' || cutReport.complete === false,
-      `${pct}% must be incomplete: ${c.stdout.slice(0, 200)}`);
-  }
-
-  if (mux.status === 0) {
+    '-bsf:v', "setts=duration='if(eq(N\\,299)\\,DURATION*6\\,DURATION)'", long);
+  passingVideo(long);
+  if (hasMkvmerge) {
     const longMerged = join(OUT, 'unusual-start-long-mkvmerge.mkv');
     const muxLong = spawnSync('mkvmerge', ['-o', longMerged, long], { encoding: 'utf8' });
     assert.equal(muxLong.status, 0, muxLong.stderr);
-    const wholeMerged = runCli([longMerged, '--json']);
-    assert.equal(wholeMerged.code, 0, wholeMerged.stdout.slice(0, 300) + wholeMerged.stderr);
-    assert.equal(JSON.parse(wholeMerged.stdout).complete, true, codes(JSON.parse(wholeMerged.stdout)));
-    const mergedBuf = readFileSync(longMerged);
-    for (const pct of [50, 90, 99]) {
-      const cut = join(OUT, `unusual-start-long-mkvmerge-cut${pct}.mkv`);
-      writeFileSync(cut, mergedBuf.subarray(0, Math.floor((mergedBuf.length * pct) / 100)));
-      const c = runCli([cut, '--json']);
-      assert.equal(c.code, 2, `mkvmerge ${pct}%: ${c.stdout.slice(0, 300) + c.stderr}`);
-      const cutReport = JSON.parse(c.stdout);
-      assert.ok(cutReport.schema === 'stillfield/not-screened@1' || cutReport.complete === false,
-        `mkvmerge ${pct}% must be incomplete: ${c.stdout.slice(0, 200)}`);
+    passingVideo(longMerged);
+  }
+});
+
+test('a transparent VP9 WebM with Opus and a late start is read in full', () => {
+  const alpha = join(OUT, 'unusual-start-alpha-opus.webm');
+  ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'color=c=black@0.5:s=64x64:r=10:d=2',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3', '-map', '0:v', '-map', '1:a',
+    '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-c:a', 'libopus', alpha);
+  const meta = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags=alpha_mode', '-of', 'json', alpha], { encoding: 'utf8' });
+  assert.equal(meta.status, 0, meta.stderr);
+  assert.match(meta.stdout, /"alpha_mode":\s*"1"/);
+  assert.equal(passingVideo(alpha).media.frames, 20);
+});
+
+test('zero-filled Matroska holes and prefix cuts stay incomplete', (t) => {
+  const source = join(OUT, 'mkv-hole-source.mkv');
+  ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'testsrc2=s=48x32:r=4:d=20',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=33', '-map', '0:v', '-map', '1:a', ...passthroughArgs(),
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '4', '-c:a', 'pcm_s16le', source);
+  const version = spawnSync('mkvmerge', ['--version'], { encoding: 'utf8' });
+  if ((version.error as { code?: string } | undefined)?.code === 'ENOENT') {
+    t.skip('mkvmerge is unavailable');
+    return;
+  }
+  assert.equal(version.status, 0, version.stderr);
+  const joined = join(OUT, 'mkv-hole-joined.mkv');
+  const noGlobal = join(OUT, 'mkv-hole-noglobal.mkv');
+  for (const [out, extra] of [[joined, []], [noGlobal, ['--no-global-tags']]] as const) {
+    const mux = spawnSync('mkvmerge', ['-o', out, ...extra, source], { encoding: 'utf8' });
+    assert.equal(mux.status, 0, mux.stderr);
+  }
+  const parents = [source, joined, noGlobal];
+  for (const file of parents) passingVideo(file);
+
+  const zeroRange = (file: string, out: string, from: number, to: number) => {
+    const original = readFileSync(file);
+    const damaged = Buffer.from(original);
+    const lo = Math.floor((original.length * from) / 100 / 4096) * 4096;
+    const hi = Math.floor((original.length * to) / 100 / 4096) * 4096;
+    damaged.fill(0, lo, hi);
+    writeFileSync(out, damaged);
+  };
+  const holes: [string, string, number, number][] = [
+    ['end', joined, 75, 95],
+    ['middle-source', source, 50, 75],
+    ['middle-noglobal', noGlobal, 50, 75],
+  ];
+  for (const [name, file, from, to] of holes) {
+    const out = join(OUT, `mkv-${name}.mkv`);
+    zeroRange(file, out, from, to);
+    const rep = incompleteVideo(out);
+    if (name === 'end') assert.match(JSON.stringify(rep.reasons), /invalid as first byte of an EBML number/i);
+  }
+
+  for (const [i, file] of parents.entries()) {
+    const original = readFileSync(file);
+    for (const pct of [30, 60, 90, 99]) {
+      const out = join(OUT, `mkv-prefix-${i}-${pct}.mkv`);
+      writeFileSync(out, original.subarray(0, Math.floor((original.length * pct) / 100)));
+      incompleteVideo(out);
     }
   }
 });

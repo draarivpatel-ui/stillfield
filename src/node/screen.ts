@@ -152,7 +152,8 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     const frameDur = src.fps > 0 ? 1 / src.fps : 0;
     const ownEnd = src.status?.lastEnd ?? null;
     const readSeconds = ownEnd !== null && ownEnd >= lastT ? ownEnd : lastT + frameDur;
-    const missingS = exp.duration !== null ? exp.duration - readSeconds : 0;
+    const statedDuration = st?.videoDuration ?? exp.duration;
+    const missingS = statedDuration !== null ? statedDuration - readSeconds : 0;
     const missingFrames = exp.frames !== null ? exp.frames - frames : 0;
     // Without each frame's own duration (ffmpeg before 6.0), a long held last frame looks like a gap; then reading
     // every stated frame counts as no gap. A fragmented MP4 can state only the frames of the fragments read,
@@ -160,15 +161,15 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     const allFrames = ownEnd === null && !st?.fragmentedMp4 && exp.frames !== null && frames >= exp.frames;
     // The frame count is used only when the length is unknown: an edit list (a stream copy cut) hides frames
     // that the count still includes.
-    if ((!allFrames && missingS > 0.5) || (exp.duration === null && exp.frames !== null && missingFrames > Math.max(2, 0.5 * src.fps))) {
+    if ((!allFrames && missingS > 0.5) || (statedDuration === null && exp.frames !== null && missingFrames > Math.max(2, 0.5 * src.fps))) {
       out.push({
         code: 'incomplete',
         level: 'warn',
         start: round3(readSeconds),
-        end: exp.duration !== null ? round3(exp.duration) : undefined,
+        end: statedDuration !== null ? round3(statedDuration) : undefined,
         message:
           `Decoding stopped early: ${frames} frames (${readSeconds.toFixed(2)} s) were read, but the file says it holds ` +
-          `${[exp.frames !== null ? `${exp.frames} frames` : '', exp.duration !== null ? `${exp.duration.toFixed(2)} s` : ''].filter(Boolean).join(', ')}. ` +
+          `${[exp.frames !== null ? `${exp.frames} frames` : '', statedDuration !== null ? `${statedDuration.toFixed(2)} s` : ''].filter(Boolean).join(', ')}. ` +
           'The rest was not screened; the file may be truncated or damaged.',
       });
     }

@@ -58,12 +58,9 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
       );
       return { report: dark.report, variableTiming: dark.variableTiming };
     }
-    const whiteNoteIndex = white.report.media.notes.findIndex((n) =>
-      /transparent pixels; they were screened over white\./i.test(n),
+    white.report.media.notes = white.report.media.notes.map((n) =>
+      n.replace('they were screened over white.', 'they were screened over white and over #000000.'),
     );
-    const bothNote = 'Transparent pixels were screened over white and over #000000.';
-    if (whiteNoteIndex >= 0) white.report.media.notes[whiteNoteIndex] = bothNote;
-    else white.report.media.notes.push(bothNote);
   }
   return { report: white.report, variableTiming: white.variableTiming };
 }
@@ -141,6 +138,13 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       code: 'incomplete',
       level: 'warn',
       message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
+    });
+  }
+  if (st?.truncatedMp4 && st.errors.length === 0) {
+    out.push({
+      code: 'incomplete',
+      level: 'warn',
+      message: 'The end of this video file is missing, so pictures after the last one read can be missing too.',
     });
   }
   if (st && st.errors.length) {

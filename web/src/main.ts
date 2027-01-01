@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { cutShort, detectFrameRate, type CutShort } from './framerate.ts';
+import { cutShort, detectFrameRate, type CutShort, type FrameRate } from './framerate.ts';
 import { ownRateText } from './messages.ts';
 import { decodeVideo } from './decode.ts';
 import { FrameReader } from './seek.ts';
@@ -91,6 +91,15 @@ function fail(message: string, cli?: string): void {
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
+
+/** How the report names timing read from the container, without inventing a rate the file does not give. */
+function fileRateNote(rate: FrameRate | null | undefined, readFrom = true): string {
+  if (!rate) return '';
+  const where = rate.container === 'mp4' ? 'MP4' : 'WebM';
+  const lastLengthUnknown = rate.frames?.lastHoldUnknown ? ', last picture length unknown' : '';
+  if (!(rate.fps > 0)) return ` (frame times read from the ${where} file, which gives no frame rate${lastLengthUnknown})`;
+  return ` (frame rate ${rate.fps.toFixed(3)} fps${readFrom ? `, read from the ${where} file` : ''}${lastLengthUnknown})`;
+}
 const changingPlace = (w: WorstWindow) => w.code === 'general-spatial-flash' || w.code === 'red-spatial-flash';
 
 // ------------------------------------------------------------------ settings
@@ -406,7 +415,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     runJob(signal, async (w) => {
       try {
         if (!saved && rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
-          const own = [`Decoded by this browser with WebCodecs at each frame's own time (frame rate ${rate.fps.toFixed(3)} fps).`, ...notes];
+          const own = [`Decoded by this browser with WebCodecs at each frame's own time${fileRateNote(rate, false)}.`, ...notes];
           let started = false;
           const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, () => {
             post(w, { ...start, media: { ...media, notes: own }, reasons });
@@ -440,7 +449,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
           if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
           if (rate && missed) {
-            const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
+            const how = every.length ? '' : ` when it was sampled at ${fpsText} fps${rate.fps > 0 ? ` (its frame rate is ${rate.fps.toFixed(2)})` : ''}`;
             return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
           }
           if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
@@ -450,7 +459,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
           return `The video has ${ownRateText(rate)} ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
         };
-        notes.unshift(`Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`);
+        notes.unshift(`Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${fileRateNote(rate)}.`);
         post(w, { ...start, media: { ...media, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
@@ -768,10 +777,9 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
                     });
                     return false;
                   }
-                  const whiteNoteIndex = white.before.media.notes.indexOf('Transparent pixels were screened over white.');
-                  const bothNote = 'Transparent pixels were screened over white and over #000000.';
-                  if (whiteNoteIndex >= 0) white.before.media.notes[whiteNoteIndex] = bothNote;
-                  else white.before.media.notes.push(bothNote);
+                  white.before.media.notes = white.before.media.notes.map((n) =>
+                    n.replace('were screened over white.', 'were screened over white and over #000000.'),
+                  );
                   current = white;
                   render(current);
                   return true;

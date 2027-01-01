@@ -1,7 +1,7 @@
 // Messages the page shows about a video's frame rate, shared with the tests.
 
 export interface RateInfo {
-  /** Typical frame rate (from the median frame duration). */
+  /** Typical frame rate (from the median frame duration), or 0 when the file gives frame times but no positive frame duration. */
   fps: number;
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second. */
   maxFps: number;

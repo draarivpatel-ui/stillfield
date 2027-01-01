@@ -130,12 +130,28 @@ test('a printed report does not write texts or pictures over each other at 16, 2
     await page.emulateMedia({ media: 'print' });
     const session = await page.context().newCDPSession(page);
 
+    async function paintInk(): Promise<void> {
+      await page.evaluate(() => {
+        const colour = 'rgb(255, 0, 255)';
+        for (const canvas of document.querySelectorAll<HTMLCanvasElement>('#report canvas')) {
+          canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+          canvas.style.background = colour;
+        }
+        for (const chart of document.querySelectorAll<HTMLElement>('#report .chart')) {
+          chart.replaceChildren();
+          chart.style.background = colour;
+        }
+      });
+    }
+
     async function printAll(ink: boolean): Promise<void> {
       for (const size of [16, 24, 32]) {
         await session.send('Page.setFontSizes', { fontSizes: { standard: size } });
         await page.waitForTimeout(450);
         for (const landscape of [false, true]) {
           const label = `${size}-${landscape ? 'landscape' : 'portrait'}`;
+          // The page draws the charts and stills again when the text size changes, so paint after that work.
+          if (ink) await paintInk();
           const pdf = await page.pdf({ format: 'A4', landscape, printBackground: true });
           if (!ink) {
             bad.push(...overlappingWords(pdf, label));
@@ -151,19 +167,6 @@ test('a printed report does not write texts or pictures over each other at 16, 2
     }
 
     await printAll(false);
-    // Keep the boxes exactly where layout put them, but make every picture and chart place one flat colour. Any dark
-    // pixel inside that colour is writing printed across it. The normal word check above still uses the real charts.
-    await page.evaluate(() => {
-      const colour = 'rgb(255, 0, 255)';
-      for (const canvas of document.querySelectorAll<HTMLCanvasElement>('#report canvas')) {
-        canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
-        canvas.style.background = colour;
-      }
-      for (const chart of document.querySelectorAll<HTMLElement>('#report .chart')) {
-        chart.replaceChildren();
-        chart.style.background = colour;
-      }
-    });
     await printAll(true);
   } finally {
     await page.close();

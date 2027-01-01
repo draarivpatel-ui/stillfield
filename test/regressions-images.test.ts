@@ -42,8 +42,8 @@ test('image bytes read as animated, a known still format, or unknown', async () 
   assert.equal(imageKind(gif), 'animated');
   assert.equal(imageKind(STILL_WEBP), 'still');
   assert.equal(imageKind(ANIMATED_WEBP), 'animated');
-  // In page mode an inconsistent WebP animation header counts as possibly animated, never as a known still.
-  assert.equal(imageKind(WEBP_ANIM_WITHOUT_FLAG), 'animated');
+  // In page mode an inconsistent WebP animation header is unknown, never a known still or a known animation.
+  assert.equal(imageKind(WEBP_ANIM_WITHOUT_FLAG), 'unknown');
   assert.equal(imageKind(Buffer.from('<!doctype html><title>Sign in</title>')), 'unknown');
   assert.equal(imageKind(Buffer.alloc(0)), 'unknown');
 });

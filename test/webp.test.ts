@@ -10,6 +10,7 @@ import { OUT, runCli } from './helpers.ts';
 import {
   ANIMATED_WEBP,
   STILL_WEBP,
+  STILL_WEBP_ODD_PADDING,
   WEBP_ANIM_WITHOUT_FLAG,
   WEBP_ANIM_WITHOUT_VP8X,
   WEBP_CUT,
@@ -30,6 +31,20 @@ test('the WebP container check is exact about animation and cautious about doubt
   assert.equal(webpAnimationState(WEBP_ANIM_WITHOUT_VP8X), 'uncertain');
   assert.equal(webpAnimationState(WEBP_CUT), 'uncertain');
   assert.equal(webpAnimationState(Buffer.from('not webp')), 'not-webp');
+});
+
+test('a RIFF size that omits only a present final padding byte still reads as still, but impossible sizes do not', () => {
+  assert.equal(webpAnimationState(STILL_WEBP_ODD_PADDING), 'still');
+  const correctSize = STILL_WEBP_ODD_PADDING.readUInt32LE(4);
+  const sized = (size: number) => {
+    const bytes = Buffer.from(STILL_WEBP_ODD_PADDING);
+    bytes.writeUInt32LE(size, 4);
+    return bytes;
+  };
+  assert.equal(webpAnimationState(sized(correctSize - 1)), 'still');
+  for (const size of [0, 4, 11, correctSize - 10]) {
+    assert.equal(webpAnimationState(sized(size)), 'uncertain', `RIFF size ${size}`);
+  }
 });
 
 test('animated WebP is not checked by the command line, whatever its file extension is', () => {

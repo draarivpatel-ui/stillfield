@@ -108,11 +108,13 @@ jobs:
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. In changed file mode a pointer-only `.png` is named in a warning because it is not known whether it is animated; pointer-only GIF, APNG and video files remain errors.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. In changed file mode a pointer-only `.png` or `.apng` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
 
-The Action now also looks at changed `.png` and `.apng` files. Static pictures are skipped. An animated PNG that flashes too fast now fails the job, and a damaged one gives exit 2. To leave them out, set `extensions` without png and apng. When `extensions: png` is set by hand, a static PNG can give `verdict=none` rather than 0.7.2's `pass`, because no screen ran; the exit code is 0 in both.
+The default changed-file list includes `.png` and `.apng`. Static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. To leave them out, set `extensions` without png and apng.
+An animated PNG over 16,777,216 pixels is refused with exit 2.
+A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. In changed file mode PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
+Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The default written by hand in another order counts as hand-set, so PNG files are screened strictly rather than skipped and the result is never weaker than 0.7.2. With the exact default list in changed file mode, PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 

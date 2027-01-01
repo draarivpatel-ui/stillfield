@@ -1,5 +1,5 @@
 // GitHub Action entry point (run by action.yml with Node 22.18 or newer, which runs TypeScript directly).
-import { appendFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -116,14 +116,14 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
-type ChangedPng = 'screen' | 'skip' | 'pointer';
+type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing';
 
 /** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
 function changedPngState(file: string, eventHead?: string): ChangedPng {
   try {
     let bytes: Buffer;
     if (eventHead) {
-      const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 64 << 20 });
+      const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
       if (r.status !== 0) return 'screen'; // Let screening itself report a file that cannot be read.
       bytes = r.stdout;
     } else {
@@ -132,15 +132,24 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
     if (isLfsPointer(bytes)) return 'pointer';
     return isApng(bytes) ? 'screen' : 'skip';
   } catch (e) {
-    // A dangling symlink cannot hold an animated PNG here. PNG files were not changed-media input in 0.7.2,
-    // so this rare broken link stays outside the screen rather than turning a healthy build red.
-    if (!eventHead && (e as { code?: string }).code === 'ENOENT') return 'skip';
+    // Only a real dangling symlink stays outside the screen. Another missing file can be animated,
+    // so it is warned about below rather than mistaken for a static picture.
+    if (!eventHead && (e as { code?: string }).code === 'ENOENT') {
+      try {
+        if (lstatSync(file).isSymbolicLink()) return 'skip';
+      } catch {
+        // A missing regular file is warned about below.
+      }
+      return 'missing';
+    }
     return 'screen'; // Let screening itself report a file that cannot be read.
   }
 }
 
 const PNG_LFS_POINTER_WARNING =
   'only a Git LFS pointer, so it is not known whether it is animated. Get the real file with actions/checkout "lfs: true" and "fetch-depth: 2" on a checkout that has the commit being screened.';
+const PNG_MISSING_WARNING =
+  'not present in the checkout, so it is not known whether it is animated. Check out the file (for a sparse checkout, include it) so it can be screened.';
 
 function checkoutHasCommit(sha: string): boolean {
   for (const rev of ['HEAD', 'HEAD^2']) {
@@ -200,8 +209,11 @@ function rate(channel: Report['general']): string {
   return `${channel.maxFlashesPerSecond}${channel.rateIsMinimum ? '+' : ''}`;
 }
 
+const DEFAULT_EXTENSIONS = 'mp4 mov m4v webm mkv avi gif apng png';
+
 async function main(): Promise<number> {
-  const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif apng png').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
+  const extensions = env('INPUT_EXTENSIONS', DEFAULT_EXTENSIONS) || DEFAULT_EXTENSIONS;
+  const exts = new Set(extensions.split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
   const area = (env('INPUT_AREA', 'wcag') || 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`area must be wcag, understanding or frame (got "${area}")`);
@@ -214,12 +226,14 @@ async function main(): Promise<number> {
     ? payload.pull_request.head.sha
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
-  const pointerOnlyPngs = new Set<string>();
-  if (!patterns.length) {
+  const unscreenedChangedPngs = new Map<string, string>();
+  // Extensions set by hand ask for those files by name, so everything stays as strict as it was in 0.7.2.
+  if (!patterns.length && extensions === DEFAULT_EXTENSIONS) {
     files = files.filter((f) => {
-      if (extname(f).toLowerCase() !== '.png') return true;
+      if (!/\.a?png$/i.test(f)) return true;
       const state = changedPngState(f, materializeHead);
-      if (state === 'pointer') pointerOnlyPngs.add(f);
+      if (state === 'pointer') unscreenedChangedPngs.set(f, PNG_LFS_POINTER_WARNING);
+      if (state === 'missing') unscreenedChangedPngs.set(f, PNG_MISSING_WARNING);
       return state !== 'skip';
     });
   }
@@ -240,10 +254,11 @@ async function main(): Promise<number> {
   const options = { areaRule: area, display, timeline: false };
   const screened = materializeHead ? null : screenMany(files, options);
   for (const [index, f] of files.entries()) {
-    if (pointerOnlyPngs.has(f)) {
-      inputErrors.push(notScreenedResult(f, PNG_LFS_POINTER_WARNING, 'warning'));
-      rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED, ${escapeCell(PNG_LFS_POINTER_WARNING)} | | | | |`);
-      console.log(`::warning file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(PNG_LFS_POINTER_WARNING)}`);
+    const unscreenedWarning = unscreenedChangedPngs.get(f);
+    if (unscreenedWarning) {
+      inputErrors.push(notScreenedResult(f, unscreenedWarning, 'warning'));
+      rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED, ${escapeCell(unscreenedWarning)} | | | | |`);
+      console.log(`::warning file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(unscreenedWarning)}`);
       continue;
     }
     try {
@@ -272,7 +287,8 @@ async function main(): Promise<number> {
     '## Stillfield',
     '',
     files.length
-      ? `Screened ${reports.length} file${reports.length === 1 ? '' : 's'} against WCAG 2.2 SC 2.3.1 (area rule \`${area}\`).`
+      ? `Screened ${reports.length} file${reports.length === 1 ? '' : 's'} against WCAG 2.2 SC 2.3.1 (area rule \`${area}\`).` +
+        (inputErrors.length ? ` ${inputErrors.length} file${inputErrors.length === 1 ? ' was' : 's were'} not screened.` : '')
       : 'No changed media files to screen.',
     '',
     ...(rows.length

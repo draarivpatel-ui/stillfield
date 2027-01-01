@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. PNG files are checked for animation before screening.
+    description: File extensions treated as media when finding changed files. With the default list, PNG files are checked for animation before screening.
     required: false
     default: 'mp4 mov m4v webm mkv avi gif apng png'
   area:

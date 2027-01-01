@@ -2,12 +2,12 @@
 
 ## 0.8.0
 
-Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. Memory use is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing.
+Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. Transparent APNGs are checked over white and #000000 like transparent GIFs. Memory for decoded pictures is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing.
 A general flash failure now also says whether a measured whole search field or only a measured quarter of one flashed as a whole. The fact is measurement only and does not change the result.
-The Action now also looks at changed `.png` and `.apng` files. Static pictures are skipped. An animated PNG that flashes too fast now fails the job, and a damaged one gives exit 2. To leave them out, set `extensions` without png and apng. A changed `.png` that is only a Git LFS pointer is named in a warning, never counted as screened and never passed, because it is not known whether it is animated. Pointer-only GIF, APNG and video files remain errors. When `extensions: png` is set by hand, a static PNG can give `verdict=none` rather than 0.7.2's `pass`, because no screen ran; the exit code is 0 in both.
-APNG damage that browsers still play is screened and marked incomplete: a readable frame control before the animation control, a damaged separate default image, and a nonempty IEND. A file with no IDAT is refused because the measured browsers do not play it. Bytes after the end of a zlib stream are ignored as the PNG text says; a stream that ends early stays damaged. Fully inflated frame data whose Adler bytes are wrong is screened because all three measured browsers show it, and it is still counted as damaged.
-A cut looping GIF or APNG is screened while looping over the frames that can be read, because measured browsers loop those frames even when the end of the file is missing; the file remains incomplete. When the web page's decoded-picture memory limit stops an APNG early, its readable frames are still screened only once because the browser continues with frames the page has not read.
-The added mean-field measurement uses exact endpoint comparisons and refreshes sparse running sums from exact block sums. Ten pictures of 0.1 s are treated as one second when floating point addition lands just below it. Neither changes the WCAG verdict.
+The Action also looks at changed `.png` and `.apng` files. With the default extension list, static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. To leave them out, set `extensions` without png and apng. A changed `.png` or `.apng` that is only a Git LFS pointer is named in a warning, never counted as screened and never passed, because it is not known whether it is animated. Pointer-only GIF and video files remain errors.
+A damaged APNG that browsers still play is screened and marked incomplete.
+A cut looping APNG is screened while looping over the frames that can be read, because measured browsers loop those frames even when the end of the file is missing; the file remains incomplete. When the web page's decoded-picture memory limit stops an APNG early, its readable frames are still screened only once because the browser continues with frames the page has not read.
+The added mean-field measurement never alters the WCAG verdict. Ten pictures of 0.1 s are treated as one second when floating point addition lands just below it.
 When a browser's shown MP4 track ID names cover art rather than a playable video track, the track choice is not treated as certain.
 
 ## 0.7.2
@@ -28,7 +28,7 @@ A reduced MOV written by ffmpeg's fallback MPEG-4 encoder no longer stretches th
 The web page reads the timing of the video track expected to be shown. With several video tracks in an MP4 or MOV it warns when it cannot confirm that track, also when the browser marks more than one as selected, so it never gives a clean pass from uncertain timing.
 A JPEG or PNG cover that ffmpeg stores in an MP4 as a track of its own is not counted as a second video.
 With ffmpeg 8.0, HDR and wide gamut 4:2:0 video shown at its own height (`--display native`, `--crop`, `--fix`) is no longer read with wrong colours, which hid red flashes and gave `--fix` copies wrong colours.
-A segment index that lists media bytes past the end of an MP4 now makes the command incomplete even when the file stops exactly at a box boundary.
+A segment index that lists media bytes past the end of a fragmented MP4 now makes the command incomplete even when the file stops exactly at a box boundary.
 
 ## 0.7.1
 

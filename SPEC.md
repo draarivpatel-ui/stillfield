@@ -471,6 +471,5 @@ picture size), `media` (source, fps, frames, duration, notes), `disclaimer`.
 
 One input writes one object and several inputs write an array in input order. An input that cannot be decoded at all
 cannot honestly use `Report`: there is no verdict and no screened part. Its entry is `NotScreened`,
-`schema: "stillfield/not-screened@1"`, with `tool`, `source` and `error`. A warning rather than an error may carry
-`level: "warning"`; when the field is absent the input is an error. SARIF represents it with rule `not-screened` at the
-matching level.
+`schema: "stillfield/not-screened@1"`, with `tool`, `source` and `error`. SARIF represents it with rule `not-screened`,
+as an error unless the input was only warned about.

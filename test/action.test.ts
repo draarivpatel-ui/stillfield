@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OUT, writeClip, writePngFolder, writeSmallFlashingGif, writeSoundOnlyContainer, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
+import { OUT, writeClip, writePngFolder, writeLoopingFlashingGif, writeSoundOnlyContainer, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
 import { animatedAvifBytes } from './avif-sequence-media.ts';
 import { heicSequenceBytes, stillAvifBytes, stillHeicBytes, tiledHeicBytes } from './still-image-media.ts';
@@ -54,13 +54,14 @@ test('explicit paths: fails the job on a failing clip and writes SARIF, summary 
   assert.equal(sarif.runs[0].results[0].ruleId, 'general-flash');
 });
 
-test('a flashing GIF named .webp keeps the base ffmpeg path in explicit paths', () => {
+test('a looping GIF named .webp is screened as a GIF in explicit paths', () => {
   const dir = join(OUT, 'action-webp-gif-explicit');
   mkdirSync(dir, { recursive: true });
-  writeSmallFlashingGif(join(dir, 'flash-as.webp'));
+  writeLoopingFlashingGif(join(dir, 'flash-as.webp'));
   const r = runAction(dir, { INPUT_PATHS: 'flash-as.webp' });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL flash-as\.webp/);
+  assert.match(r.summary, /\| FAIL \| 5 \|/);
 });
 
 test('a sound-only picture name keeps its no-video message in explicit paths', () => {
@@ -1115,6 +1116,40 @@ function writeSingleFrameGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
+function writeLoopingGifNames(dir: string): void {
+  const first = join(dir, 'pulse.gif');
+  writeFlashingGif(first);
+  const bytes = readFileSync(first);
+  for (const ext of ['png', 'apng', 'webp']) writeFileSync(join(dir, `pulse.${ext}`), bytes);
+}
+
+function assertLoopingGifNamesFail(r: ReturnType<typeof runAction>): void {
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  for (const ext of ['gif', 'png', 'apng', 'webp']) assert.match(r.stdout, new RegExp(`FAIL pulse\\.${ext}`));
+}
+
+test('a looping GIF has the same answer under picture and WebP names in a checked-out Action scan', () => {
+  const dir = join(OUT, 'action-webp-gif-checked-out');
+  const git = initOneCommitRepo(dir);
+  writeLoopingGifNames(dir);
+  git('add', '.');
+  git('commit', '-qm', 'pictures');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
+  assertLoopingGifNamesFail(r);
+});
+
+test('a looping GIF has the same answer under picture and WebP names from a missing pull request head', () => {
+  const dir = join(OUT, 'action-webp-gif-missing-head');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  writeLoopingGifNames(dir);
+  git('add', '.');
+  git('commit', '-qm', 'pictures');
+  const head = git('rev-parse', 'HEAD');
+  const r = runChangedEvent(dir, git, base, head, 'pull_request_target');
+  assertLoopingGifNamesFail(r);
+});
+
 test('changed GIF and video bytes under image names are screened by content', async () => {
   const dir = join(OUT, 'action-moving-bytes-image-names');
   const git = initOneCommitRepo(dir);
@@ -1167,6 +1202,7 @@ test('still pictures and sound-only containers under image names stay silent in 
   writeFileSync(join(dir, 'still-heic-as.webp'), stillHeicBytes());
   writeFileSync(join(dir, 'tiled-heic-as.png'), tiledHeicBytes());
   writeSingleFrameGif(join(dir, 'one-picture-as.png'));
+  copyFileSync(join(dir, 'one-picture-as.png'), join(dir, 'one-picture-as.webp'));
   writeSoundOnlyContainer('webm', join(dir, 'sound-webm-as.png'));
   writeSoundOnlyContainer('mka', join(dir, 'sound-mka-as.png'));
   writeSoundOnlyContainer('m4a', join(dir, 'sound-m4a-as.webp'));

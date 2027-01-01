@@ -39,6 +39,15 @@ export function writeSmallFlashingGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
+/** A 64 x 64 GIF with two 0.1 s pictures. One play is too short to screen, but a browser loops it at five flashes a second. */
+export function writeLoopingFlashingGif(path: string): void {
+  const bytes = new Uint8Array(1 << 20);
+  const writer = new omggif.GifWriter(bytes, 64, 64, { loop: 0, palette: [0, 0xffffff] });
+  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(0), { delay: 10 });
+  writer.addFrame(0, 0, 64, 64, new Array(64 * 64).fill(1), { delay: 10 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
 /** Writes a sound-only container and then renames it to the caller's chosen misleading name. */
 export function writeSoundOnlyContainer(kind: 'webm' | 'mka' | 'm4a' | 'mp4' | 'mov' | 'avi', out: string): void {
   const real = `${out}.${kind}`;

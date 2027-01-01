@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlink
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSmallFlashingGif, writeSoundOnlyContainer, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeLoopingFlashingGif, writeSoundOnlyContainer, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -67,14 +67,40 @@ test('GIF and video bytes named .png are opened by content', async () => {
   assert.equal(mp4.wcag231, 'pass');
 });
 
-test('a flashing GIF named .webp keeps the base ffmpeg path on the command line', () => {
-  const file = join(OUT, 'small-flash-as.webp');
-  writeSmallFlashingGif(file);
+test('the same looping flashing GIF bytes are a GIF as .gif, .png, .apng and .webp', () => {
+  const source = join(OUT, 'looping-flash-source.bin');
+  writeLoopingFlashingGif(source);
+  for (const ext of ['gif', 'png', 'apng', 'webp']) {
+    const file = join(OUT, `looping-flash-as.${ext}`);
+    copyFileSync(source, file);
+    const r = runCli([file, '--json']);
+    const report = JSON.parse(r.stdout);
+    assert.equal(r.code, 1, `${ext}: ${r.stderr}`);
+    assert.equal(report.media.kind, 'gif', ext);
+    assert.equal(report.media.frames, 60, ext);
+    assert.equal(report.media.duration, 6, ext);
+    assert.equal(report.wcag231, 'fail', ext);
+  }
+});
+
+test('a healthy GIF named .webp is a pass as a GIF', async () => {
+  const file = join(OUT, 'healthy-as.webp');
+  copyFileSync(await writeClip('pass-slow-fade', '.gif'), file);
   const r = runCli([file, '--json']);
   const report = JSON.parse(r.stdout);
-  assert.equal(r.code, 1, r.stderr);
-  assert.equal(report.media.kind, 'video');
-  assert.equal(report.wcag231, 'fail');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(report.media.kind, 'gif');
+  assert.equal(report.wcag231, 'pass');
+});
+
+test('--fix refuses a GIF named .webp before writing', () => {
+  const file = join(OUT, 'fix-refusal.webp');
+  writeLoopingFlashingGif(file);
+  const r = runCli([file, '--fix']);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--fix works on video files and GIFs only/);
+  assert.equal(existsSync(join(OUT, 'fix-refusal.reduced.mp4')), false);
+  assert.equal(existsSync(join(OUT, 'fix-refusal.reduced.gif')), false);
 });
 
 test('sound-only bytes named .png keep the no-video message on the command line', () => {

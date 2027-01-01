@@ -159,6 +159,10 @@ side by side, then the filter. Below 1100 px the side by side panels stack; belo
 16 px side gutters, the rail keeps only the current link, and a finished result scrolls into view. Charts are drawn at
 the pixel width they are shown at.
 
+The sizes here are those at the usual text size of 16 px. In the style sheet sizes of text are in rem and the width
+queries in em, so at 200% text a 1440 px window gets the layout of a 720 px one. The intake column is only sticky
+where the window is high enough for all of it (1100 px).
+
 ## Elevation & Depth
 
 Flat. Separation comes from the sheet against the ground, 1 px hairlines and spacing. No shadows except the inset

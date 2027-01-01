@@ -119,11 +119,17 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
 /** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
 function changedPngIsApng(file: string, eventHead?: string): boolean {
   try {
+    let bytes: Buffer;
     if (eventHead) {
       const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 64 << 20 });
-      return r.status === 0 && isApng(r.stdout);
+      if (r.status !== 0) return true; // Let screening itself report a file that cannot be read.
+      bytes = r.stdout;
+    } else {
+      bytes = readFileSync(file);
     }
-    return isApng(readFileSync(file));
+    // The object in git is only the pointer when LFS smudge has written the real file. Keep it so screening
+    // either reads the real bytes or names the missing download instead of silently skipping the file.
+    return isLfsPointer(bytes) || isApng(bytes);
   } catch {
     return true; // Let screening itself report a file that cannot be read.
   }
@@ -201,7 +207,7 @@ async function main(): Promise<number> {
     ? payload.pull_request.head.sha
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
-  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead ?? eventHead));
+  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead));
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
     if (sameFile(file, sarifPath)) return true;

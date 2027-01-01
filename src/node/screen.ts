@@ -40,7 +40,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   ) {
     const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
     const label = white.report.media.kind === 'apng' ? 'APNG' : 'GIF';
-    const selected = selectBackgroundReport(white.report, dark.report, label);
+    const selected = selectBackgroundReport(white.report, dark.report, label, true);
     return { report: selected, variableTiming: selected === dark.report ? dark.variableTiming : white.variableTiming };
   }
   return { report: white.report, variableTiming: white.variableTiming };

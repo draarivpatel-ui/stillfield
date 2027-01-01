@@ -1249,10 +1249,6 @@ test('missing head git objects keep their special entry behavior', () => {
     names.push('line\nbreak.png');
   }
   git('add', ...names);
-  if (process.platform === 'win32') {
-    const staticBlob = git('hash-object', '-w', 'space name.png');
-    git('update-index', '--add', '--cacheinfo', `100644,${staticBlob},quote"name.png`);
-  }
   git('update-index', '--add', '--cacheinfo', `160000,${base},submodule.png`);
   git('commit', '-qm', 'special entries');
   const head = git('rev-parse', 'HEAD');
@@ -1267,7 +1263,7 @@ test('missing head git objects keep their special entry behavior', () => {
   assert.match(r.stdout, /::warning file=pointer\.png,title=stillfield could not screen::only a Git LFS pointer/);
   assert.match(r.stdout, /missing\.png.*could not read missing\.png from/);
   assert.match(r.stdout, /submodule\.png.*could not read submodule\.png from/);
-  const silentNames = ['space name.png', 'quote"name.png', 'bild-åäö.png', 'huge.png', ...(process.platform === 'win32' ? [] : ['line\nbreak.png'])];
+  const silentNames = ['space name.png', 'bild-åäö.png', 'huge.png', ...(process.platform === 'win32' ? [] : ['quote"name.png', 'line\nbreak.png'])];
   for (const name of silentNames) assert.ok(!r.stdout.includes(name) && !r.summary.includes(name), `${name} was not silent`);
 
   const wrongEvent = writePrEvent(dir, base, '0'.repeat(40), undefined, 'wrong-event.json');

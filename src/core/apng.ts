@@ -17,7 +17,7 @@ export interface ApngFrames {
   transparent: boolean;
   /** True when the chunk structure stops before IEND or the declared frames are not all present. */
   truncated: boolean;
-  /** Frames whose picture data could not be read in full; a transparent frame rectangle is used for them, as browsers show it. */
+  /** Frames whose picture data is damaged. Fully inflated checksum-damaged pictures are screened; unreadable frames use a transparent rectangle. */
   damagedFrames: number;
   /** Leniently accepted structure that is worth telling the person about. */
   notes: string[];
@@ -1259,7 +1259,7 @@ export function memoryLimitedApngMessage(readFrames: number, frameCount: number)
 
 /** The warning for a number of damaged APNG frames. */
 export function damagedApngCountMessage(damagedFrames: number, frameCount: number): string {
-  return `The picture data of ${damagedFrames} of ${frameCount} frames could not be read in full, so the file is damaged and those frames were only partly screened.`;
+  return `The picture data of ${damagedFrames} of ${frameCount} frames is damaged, so the file is incomplete.`;
 }
 
 /** The warning for an APNG with damaged frames, in the command line and on the web page. */

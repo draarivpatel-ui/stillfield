@@ -310,6 +310,40 @@ test('IDAT after fdAT is ignored but always said', async () => {
   assert.ok(decoded.notes.some((n) => n.includes('IDAT') && n.includes('fdAT')));
 });
 
+
+test('IDAT in a later frame is ignored and named, just as after fdAT in the same frame', async () => {
+  const bytes = makeApngRgba(4, 4, [
+    { width: 4, height: 4, data: solid(4, 4, red) },
+    { width: 4, height: 4, data: solid(4, 4, green) },
+    { width: 4, height: 4, data: solid(4, 4, blue) },
+  ], { separateDefault: true });
+  let at = -1;
+  let seen = 0;
+  for (let p = 8; p + 8 <= bytes.length;) {
+    const len = new DataView(bytes.buffer, bytes.byteOffset + p).getUint32(0);
+    const type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
+    if (type === 'fdAT') {
+      seen++;
+      if (seen === 2) {
+        at = p;
+        break;
+      }
+    }
+    p += 12 + len;
+  }
+  assert.ok(at > 0, 'second fdAT found');
+  const stray = pngChunk('IDAT', new Uint8Array([0]));
+  const out = new Uint8Array(bytes.length + stray.length);
+  out.set(bytes.slice(0, at), 0);
+  out.set(stray, at);
+  out.set(bytes.slice(at), at + stray.length);
+  const decoded = await decodeApng(out);
+  assert.equal(decoded.frames.length, 3);
+  assert.equal(decoded.damagedFrames, 0, 'the stray IDAT is ignored instead of damaging the valid frame');
+  assert.deepEqual(px(decoded.frames[1], 4, 0, 0), [0, 255, 0, 255]);
+  assert.ok(decoded.notes.some((n) => n.includes('IDAT') && n.includes('not used')));
+});
+
 test('a JavaScript runtime without DecompressionStream names the browser limit and the command line', () => {
   const bytes = makeApngRgba(2, 2, [{ width: 2, height: 2, data: solid(2, 2, red) }]);
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'DecompressionStream');

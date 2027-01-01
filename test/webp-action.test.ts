@@ -68,6 +68,21 @@ test('a flashing APNG named .webp is screened as its bytes, not skipped', () => 
   assert.doesNotMatch(r.stdout, /Animated WebP is not checked yet/);
 });
 
+
+function twoFrameFlashingApngBytes(): Buffer {
+  return Buffer.from(makeApngRgba(200, 200, [
+    { width: 200, height: 200, data: solid(200, 200, [0, 0, 0, 255]), delayNum: 100 },
+    { width: 200, height: 200, data: solid(200, 200, [255, 255, 255, 255]), delayNum: 100 },
+  ]));
+}
+
+test('a two-frame looping APNG named .webp cannot pass in the default Action scan', () => {
+  const dir = repo('action-webp-two-frame-apng', { 'anim.webp': twoFrameFlashingApngBytes() });
+  const r = runAction(dir);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL anim\.webp/);
+});
+
 test('a folder link named .webp reaches the folder reader instead of vanishing', () => {
   const dir = repo('action-webp-folder-link', {}, (checkout) => {
     mkdirSync(join(checkout, 'frames'));

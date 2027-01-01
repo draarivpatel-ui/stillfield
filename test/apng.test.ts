@@ -1,7 +1,7 @@
 // APNG decoding: frame control, disposal, blending, PNG colour formats, damage and looping.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { decodeApng, loopApngFrames, FlashAnalyzer } from '../src/core/index.ts';
@@ -761,6 +761,54 @@ test('known red flash rates are measured in small and large APNGs', () => {
         }
       }
     }
+  }
+});
+
+
+function twoFrameFlashingApng(): Uint8Array {
+  return makeApngRgba(200, 200, [
+    { width: 200, height: 200, data: solid(200, 200, [0, 0, 0, 255]), delayNum: 100 },
+    { width: 200, height: 200, data: solid(200, 200, [255, 255, 255, 255]), delayNum: 100 },
+  ]);
+}
+
+test('a two-frame looping APNG fails as APNG under WebP, video and uppercase PNG names', () => {
+  const bytes = twoFrameFlashingApng();
+  for (const name of ['byte-routed.webp', 'byte-routed.mp4', 'byte-routed.PNG']) {
+    const file = join(OUT, name);
+    writeFileSync(file, bytes);
+    const r = runCli([file, '--json']);
+    assert.equal(r.code, 1, `${name}: ${r.stdout}${r.stderr}`);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.media.kind, 'apng', name);
+    assert.equal(report.wcag231, 'fail', name);
+  }
+});
+
+test('a steady APNG named as WebP passes through the APNG reader', () => {
+  const file = join(OUT, 'steady-renamed.webp');
+  writeFileSync(file, makeApngRgba(64, 64, [
+    { width: 64, height: 64, data: solid(64, 64, red), delayNum: 100 },
+    { width: 64, height: 64, data: solid(64, 64, red), delayNum: 100 },
+  ]));
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.media.kind, 'apng');
+  assert.equal(report.wcag231, 'pass');
+});
+
+test('--fix refuses a misnamed APNG plainly and writes nothing', () => {
+  const bytes = twoFrameFlashingApng();
+  for (const name of ['fix-apng-renamed.webp', 'fix-apng-renamed.mp4']) {
+    const file = join(OUT, name);
+    const out = join(OUT, `${name}.reduced.mp4`);
+    writeFileSync(file, bytes);
+    rmSync(out, { force: true });
+    const r = runCli([file, '--fix', '--fix-out', out]);
+    assert.equal(r.code, 2, `${name}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /cannot write a reduced flash APNG/);
+    assert.equal(existsSync(out), false, name);
   }
 });
 

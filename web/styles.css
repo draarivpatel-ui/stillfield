@@ -303,6 +303,7 @@ td .lvl.warn { background: var(--warn); }
   .report > * + * { margin-top: var(--space-5); }
   .panel > * + *, .verdict-row > * + *, .figures > * + *, .reasons > * + *, .panel-head > * + *, .split > * + *, .field-pair > * + *, .fix-grid > * + *, .stills > * + *, .report-actions > * + * { margin-top: var(--space-3); }
   .chart, .stills figure, .field-pair > canvas { break-inside: avoid; page-break-inside: avoid; }
+  .still, .fieldmap { max-width: 640px; }
   .table-wrap, .code { overflow-x: visible; }
   th, td { white-space: normal; overflow-wrap: anywhere; }
   .code { white-space: pre-wrap; overflow-wrap: anywhere; }

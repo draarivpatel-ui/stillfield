@@ -1,5 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
+import { posix, win32 } from 'node:path';
 import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
@@ -119,9 +120,12 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
-// Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
+// ffmpeg reads a colon before the first slash as a protocol, and a leading dash as an option. Make every relative
+// local name explicit; the name in messages stays the one the caller gave.
 export function localPath(file: string): string {
-  return file.startsWith('-') ? `./${file}` : file;
+  if (file.startsWith('./') || file.startsWith('../') || file.startsWith('.\\') || file.startsWith('..\\')) return file;
+  if (posix.isAbsolute(file) || win32.isAbsolute(file)) return file;
+  return `./${file}`;
 }
 
 export function probe(file: string): Probe {
@@ -488,7 +492,7 @@ export async function* decodeVideo(
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-i', file);
+  args.push('-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
   // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
@@ -710,7 +714,7 @@ function videoOutputArgs(
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    args.push('-i', localPath(opts.audioFrom), '-map', '0:v', '-map', '1:a?');
     const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
     for (const [i, codec] of codecs.entries()) {
       const stream = opts.audioCodecs ? `:a:${i}` : ':a';

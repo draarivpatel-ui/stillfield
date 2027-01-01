@@ -220,14 +220,13 @@ function passSize(width: number, height: number, pass: readonly [number, number,
 }
 
 function inflatedSize(width: number, height: number, bitDepth: number, colorType: number, interlace: number): number {
-  const bits = width === 0 || height === 0 ? 0 : samplesPerPixel(colorType) * bitDepth;
   const passes = interlace ? ADAM7 : [[0, 0, 1, 1]] as const;
   let total = 0;
   for (const pass of passes) {
     const [pw, ph] = passSize(width, height, pass);
     if (pw && ph) total += ph * (1 + scanlineBytes(pw, samplesPerPixel(colorType) * bitDepth));
   }
-  return total + (bits === 0 ? 0 : 0);
+  return total;
 }
 
 function paeth(a: number, b: number, c: number): number {
@@ -372,15 +371,319 @@ function rasterise(
   return out;
 }
 
+
+/** Bit reader for the deflate bit order: bits of each byte are read least significant first. */
+class DeflateBitReader {
+  private readonly bytes: Uint8Array;
+  bitPos: number;
+  constructor(bytes: Uint8Array, bytePos: number) {
+    this.bytes = bytes;
+    this.bitPos = bytePos * 8;
+  }
+  bit(): number {
+    const byte = this.bitPos >> 3;
+    if (byte >= this.bytes.length) throw new Error('deflate data ends early');
+    const bit = (this.bytes[byte] >> (this.bitPos & 7)) & 1;
+    this.bitPos++;
+    return bit;
+  }
+  bits(n: number): number {
+    let out = 0;
+    for (let i = 0; i < n; i++) out |= this.bit() << i;
+    return out;
+  }
+  align(): void {
+    this.bitPos = (this.bitPos + 7) & ~7;
+  }
+  bytePos(): number {
+    return this.bitPos >> 3;
+  }
+}
+
+type InflateHuffman = (reader: DeflateBitReader) => number;
+
+/** Canonical Huffman decoding for deflate. Code bits are read in their transmitted most significant first order. */
+function inflateHuffman(lengths: ArrayLike<number>): InflateHuffman {
+  let maxLength = 0;
+  for (let i = 0; i < lengths.length; i++) maxLength = Math.max(maxLength, lengths[i]);
+  if (!maxLength) return () => { throw new Error('deflate Huffman table is empty'); };
+  const count = new Array<number>(maxLength + 1).fill(0);
+  for (let i = 0; i < lengths.length; i++) count[lengths[i]]++;
+  count[0] = 0;
+  const next = new Array<number>(maxLength + 1).fill(0);
+  let code = 0;
+  for (let bits = 1; bits <= maxLength; bits++) {
+    code = (code + count[bits - 1]) << 1;
+    next[bits] = code;
+  }
+  const codes = new Map<number, number>();
+  for (let symbol = 0; symbol < lengths.length; symbol++) {
+    const length = lengths[symbol];
+    if (length) codes.set((length << 16) | next[length]++, symbol);
+  }
+  return (reader) => {
+    let bits = 0;
+    for (let length = 1; length <= maxLength; length++) {
+      bits = (bits << 1) | reader.bit();
+      const symbol = codes.get((length << 16) | bits);
+      if (symbol !== undefined) return symbol;
+    }
+    throw new Error('deflate Huffman code is invalid');
+  };
+}
+
+const INFLATE_LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const INFLATE_DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+/**
+ * Byte position just after the Adler-32 checksum of a zlib stream, or null when its deflate structure cannot be
+ * read. This is not a second decompressor: it follows only the block and Huffman structure so bytes after the end
+ * of the zlib stream can be ignored exactly as the PNG specification asks.
+ */
+function zlibStreamEnd(data: Uint8Array): number | null {
+  try {
+    if (data.length < 6) return null;
+    const cmf = data[0];
+    const flg = data[1];
+    if ((cmf & 15) !== 8 || cmf >> 4 > 7 || ((cmf << 8) + flg) % 31 !== 0) return null;
+    let start = 2;
+    if (flg & 0x20) start += 4; // preset dictionary identifier
+    const reader = new DeflateBitReader(data, start);
+    const fixedLiteral = inflateHuffman(Array.from({ length: 288 }, (_, i) => i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8));
+    const fixedDistance = inflateHuffman(new Array<number>(32).fill(5));
+    for (;;) {
+      const finalBlock = reader.bit();
+      const type = reader.bits(2);
+      if (type === 0) {
+        reader.align();
+        if (reader.bytePos() + 4 > data.length) return null;
+        const length = data[reader.bytePos()] | (data[reader.bytePos() + 1] << 8);
+        const inverted = data[reader.bytePos() + 2] | (data[reader.bytePos() + 3] << 8);
+        if ((length ^ 0xffff) !== inverted) return null;
+        reader.bits(32);
+        reader.bitPos += length * 8;
+        if (reader.bytePos() > data.length) return null;
+      } else {
+        let literal: InflateHuffman;
+        let distance: InflateHuffman;
+        if (type === 1) {
+          literal = fixedLiteral;
+          distance = fixedDistance;
+        } else if (type === 2) {
+          const literalCount = reader.bits(5) + 257;
+          const distanceCount = reader.bits(5) + 1;
+          const codeLengthCount = reader.bits(4) + 4;
+          const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+          const lengthLengths = new Array<number>(19).fill(0);
+          for (let i = 0; i < codeLengthCount; i++) lengthLengths[order[i]] = reader.bits(3);
+          const lengthHuffman = inflateHuffman(lengthLengths);
+          const lengths = new Array<number>(literalCount + distanceCount).fill(0);
+          let at = 0;
+          while (at < lengths.length) {
+            const symbol = lengthHuffman(reader);
+            if (symbol <= 15) {
+              lengths[at++] = symbol;
+            } else if (symbol === 16) {
+              if (!at) return null;
+              const repeat = 3 + reader.bits(2);
+              if (at + repeat > lengths.length) return null;
+              lengths.fill(lengths[at - 1], at, at + repeat);
+              at += repeat;
+            } else if (symbol === 17) {
+              const repeat = 3 + reader.bits(3);
+              if (at + repeat > lengths.length) return null;
+              at += repeat;
+            } else if (symbol === 18) {
+              const repeat = 11 + reader.bits(7);
+              if (at + repeat > lengths.length) return null;
+              at += repeat;
+            } else {
+              return null;
+            }
+          }
+          literal = inflateHuffman(lengths.slice(0, literalCount));
+          distance = inflateHuffman(lengths.slice(literalCount));
+        } else {
+          return null;
+        }
+        for (;;) {
+          const symbol = literal(reader);
+          if (symbol < 256) continue;
+          if (symbol === 256) break;
+          if (symbol > 285) return null;
+          reader.bits(INFLATE_LENGTH_EXTRA[symbol - 257]);
+          const d = distance(reader);
+          if (d > 29) return null;
+          reader.bits(INFLATE_DISTANCE_EXTRA[d]);
+        }
+      }
+      if (finalBlock) {
+        reader.align();
+        const end = reader.bytePos() + 4; // Adler-32 checksum
+        return end <= data.length ? end : null;
+      }
+    }
+  } catch {
+    return null;
+  }
+}
+
+function concatenateParts(parts: Uint8Array[]): Uint8Array {
+  let length = 0;
+  for (const part of parts) length += part.length;
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+
+const INFLATE_LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const INFLATE_DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+
+function adler32(bytes: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a += bytes[i];
+    b += a;
+    if ((i & 2047) === 2047) {
+      a %= 65521;
+      b %= 65521;
+    }
+  }
+  return ((b % 65521) << 16 | (a % 65521)) >>> 0;
+}
+
 interface InflateResult {
   data: Uint8Array;
   length: number;
   ended: boolean;
   extra: boolean;
+  checksumDamaged?: boolean;
+}
+
+
+/**
+ * Inflates one complete zlib stream in JavaScript. This exists for damaged input only: DecompressionStream is the
+ * normal reader, but it withholds a fully inflated picture when the final Adler bytes do not match. Measured browsers
+ * show that picture, so screening it is the browser-visible choice; the frame is still counted as damaged.
+ */
+function inflateZlibFallback(data: Uint8Array, maxBytes: number): InflateResult | null {
+  try {
+    if (data.length < 6) return null;
+    const cmf = data[0];
+    const flg = data[1];
+    if ((cmf & 15) !== 8 || cmf >> 4 > 7 || ((cmf << 8) + flg) % 31 !== 0 || (flg & 0x20)) return null;
+    const reader = new DeflateBitReader(data, 2);
+    const fixedLiteral = inflateHuffman(Array.from({ length: 288 }, (_, i) => i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8));
+    const fixedDistance = inflateHuffman(new Array<number>(32).fill(5));
+    const out = new Uint8Array(maxBytes);
+    let length = 0;
+    let extra = false;
+    const write = (byte: number): boolean => {
+      if (length >= maxBytes) {
+        extra = true;
+        return false;
+      }
+      out[length++] = byte;
+      return true;
+    };
+    for (;;) {
+      const finalBlock = reader.bit();
+      const type = reader.bits(2);
+      if (type === 0) {
+        reader.align();
+        if (reader.bytePos() + 4 > data.length) return null;
+        const len = data[reader.bytePos()] | (data[reader.bytePos() + 1] << 8);
+        const inverted = data[reader.bytePos() + 2] | (data[reader.bytePos() + 3] << 8);
+        if ((len ^ 0xffff) !== inverted) return null;
+        reader.bits(32);
+        for (let i = 0; i < len; i++) {
+          const byte = reader.bits(8);
+          if (!write(byte)) return { data: out, length, ended: false, extra, checksumDamaged: false };
+        }
+      } else {
+        let literal: InflateHuffman;
+        let distance: InflateHuffman;
+        if (type === 1) {
+          literal = fixedLiteral;
+          distance = fixedDistance;
+        } else if (type === 2) {
+          const literalCount = reader.bits(5) + 257;
+          const distanceCount = reader.bits(5) + 1;
+          const codeLengthCount = reader.bits(4) + 4;
+          const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+          const lengthLengths = new Array<number>(19).fill(0);
+          for (let i = 0; i < codeLengthCount; i++) lengthLengths[order[i]] = reader.bits(3);
+          const lengthHuffman = inflateHuffman(lengthLengths);
+          const lengths = new Array<number>(literalCount + distanceCount).fill(0);
+          let at = 0;
+          while (at < lengths.length) {
+            const symbol = lengthHuffman(reader);
+            if (symbol <= 15) {
+              lengths[at++] = symbol;
+            } else if (symbol === 16) {
+              if (!at) return null;
+              const repeat = 3 + reader.bits(2);
+              if (at + repeat > lengths.length) return null;
+              lengths.fill(lengths[at - 1], at, at + repeat);
+              at += repeat;
+            } else if (symbol === 17) {
+              const repeat = 3 + reader.bits(3);
+              if (at + repeat > lengths.length) return null;
+              at += repeat;
+            } else if (symbol === 18) {
+              const repeat = 11 + reader.bits(7);
+              if (at + repeat > lengths.length) return null;
+              at += repeat;
+            } else {
+              return null;
+            }
+          }
+          literal = inflateHuffman(lengths.slice(0, literalCount));
+          distance = inflateHuffman(lengths.slice(literalCount));
+        } else {
+          return null;
+        }
+        let blockEnded = false;
+        while (!blockEnded) {
+          const symbol = literal(reader);
+          if (symbol < 256) {
+            if (!write(symbol)) return { data: out, length, ended: false, extra, checksumDamaged: false };
+          } else if (symbol === 256) {
+            blockEnded = true;
+          } else {
+            if (symbol > 285) return null;
+            const copyLength = INFLATE_LENGTH_BASE[symbol - 257] + reader.bits(INFLATE_LENGTH_EXTRA[symbol - 257]);
+            const d = distance(reader);
+            if (d > 29) return null;
+            const copyDistance = INFLATE_DISTANCE_BASE[d] + reader.bits(INFLATE_DISTANCE_EXTRA[d]);
+            if (copyDistance > length) return null;
+            for (let i = 0; i < copyLength; i++) {
+              if (!write(out[length - copyDistance])) return { data: out, length, ended: false, extra, checksumDamaged: false };
+            }
+          }
+        }
+      }
+      if (finalBlock) {
+        reader.align();
+        if (reader.bytePos() + 4 > data.length) return null;
+        const expected = u32(data, reader.bytePos());
+        const checksumDamaged = adler32(out.subarray(0, length)) !== expected;
+        return { data: out, length, ended: true, extra, checksumDamaged };
+      }
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** Inflates zlib data while never keeping more than maxBytes of output. Extra output means the datastream is invalid. */
-async function inflateLimited(parts: Uint8Array[], maxBytes: number): Promise<InflateResult> {
+async function inflateOnce(parts: Uint8Array[], maxBytes: number): Promise<InflateResult> {
   if (typeof DecompressionStream === 'undefined') throw new Error('this JavaScript runtime has no DecompressionStream for PNG data');
   const stream = new DecompressionStream('deflate');
   const writer = stream.writable.getWriter();
@@ -416,6 +719,32 @@ async function inflateLimited(parts: Uint8Array[], maxBytes: number): Promise<In
   return { data: out, length, ended, extra };
 }
 
+
+/** Inflates zlib data. Bytes after the end of the zlib stream are ignored, as the PNG specification requires. */
+async function inflateLimited(parts: Uint8Array[], maxBytes: number): Promise<InflateResult> {
+  try {
+    return await inflateOnce(parts, maxBytes);
+  } catch (first) {
+    // Some DecompressionStream implementations call the permitted trailing bytes junk and reject the whole stream.
+    // Follow the deflate structure to the checksum and retry only the bytes that belong to the zlib stream.
+    const whole = concatenateParts(parts);
+    const end = zlibStreamEnd(whole);
+    if (end !== null) {
+      if (end < whole.length) {
+        try {
+          const retry = await inflateOnce([whole.subarray(0, end)], maxBytes);
+          if (retry.ended) return retry;
+        } catch {
+          // Try the damage reader below.
+        }
+      }
+      const damaged = inflateZlibFallback(whole.subarray(0, end), maxBytes);
+      if (damaged?.ended && !damaged.extra) return damaged;
+    }
+    throw first;
+  }
+}
+
 /**
  * Reads an APNG's structure once and decodes its pictures one at a time. `frames()` can be started again for another
  * loop; each pass starts from an empty picture, just as the first decoded pass did. The decoder does not retain the
@@ -443,6 +772,11 @@ export class ApngDecoder {
   private readonly colour: PngColourState;
   private readonly background: [number, number, number];
   private readonly needsRestore: boolean;
+  /** IDAT bytes of a separate default image (empty when the first frame is the default image). */
+  private readonly defaultImageParts: Uint8Array[] = [];
+  private defaultImageChecked = false;
+  private defaultImageDamaged = false;
+  private defaultIsFirstFrame = false;
 
   constructor(
     bytes: Uint8Array,
@@ -496,7 +830,10 @@ export class ApngDecoder {
     const frames: EncodedFrame[] = [];
     let expectedSequence = 0;
     let sawIend = false;
+    let iendNotEmpty = false;
     let droppedIdatAfterFdat = 0;
+    let controlBeforeAnimation = false;
+    let idatFrame: EncodedFrame | null = null;
     const unknownAncillary: string[] = [];
     const finish = () => {
       if (current) {
@@ -506,10 +843,16 @@ export class ApngDecoder {
     };
     for (const chunk of chunks.slice(1)) {
       if (chunk.type === 'acTL') {
-        if (sawIdat || sawAnimationControl || animation || chunk.data.length !== 8) throw new Error('the APNG animation control chunk is missing or damaged');
+        if (sawIdat || animation || chunk.data.length !== 8) throw new Error('the APNG animation control chunk is missing or damaged');
+        if (sawAnimationControl) {
+          // Measured in Chromium 149, Firefox 151 and WebKit 26.5: all three still play one fcTL that precedes
+          // acTL when no picture data has started. More disorder is not a browser-compatible animation.
+          if (frames.length || current?.parts.length) throw new Error('the APNG animation control chunk is missing or damaged');
+          controlBeforeAnimation = true;
+        }
         animation = { frames: u32(chunk.data, 0), plays: u32(chunk.data, 4) };
       } else if (chunk.type === 'fcTL') {
-        if (!animation) throw new Error('an APNG frame control chunk appears before the animation control chunk');
+        if (!animation && sawAnimationControl) throw new Error('an APNG frame control chunk appears before the animation control chunk');
         const sequence = u32(chunk.data, 0);
         if (sequence !== expectedSequence) throw new Error('the APNG sequence numbers are damaged or out of order');
         expectedSequence++;
@@ -524,14 +867,21 @@ export class ApngDecoder {
         }
         if (ctl.disposeOp > 2 || ctl.blendOp > 1) throw new Error('an APNG frame uses an unknown dispose or blend operation');
         current = { ctl, parts: [], dataKind: null };
+        if (firstControl && !sawIdat) {
+          idatFrame = current;
+          this.defaultIsFirstFrame = true;
+        }
         sawAnimationControl = true;
       } else if (chunk.type === 'IDAT') {
         sawIdat = true;
         sawImageData = true;
-        if (current && (!current.dataKind || current.dataKind === 'idat')) {
+        if (idatFrame && current === idatFrame && (!current.dataKind || current.dataKind === 'idat')) {
           current.dataKind = 'idat';
           current.parts.push(chunk.data);
-        } else if (current?.dataKind === 'fdat') {
+        } else if (!current && !sawAnimationControl) {
+          this.defaultImageParts.push(chunk.data);
+        } else {
+          // After a separate default image, or after fdAT data, IDAT is not frame data. Browsers ignore it.
           droppedIdatAfterFdat++;
         }
       } else if (chunk.type === 'fdAT') {
@@ -552,6 +902,7 @@ export class ApngDecoder {
         trns = chunk.data;
       } else if (chunk.type === 'IEND') {
         sawIend = true;
+        if (chunk.data.length) iendNotEmpty = true;
         finish();
         break;
       } else if (!/^[A-Za-z]{4}$/.test(chunk.type)) {
@@ -564,9 +915,12 @@ export class ApngDecoder {
     }
     finish();
     if (!animation) throw new Error('the PNG is not animated');
+    // Chromium and Firefox show a broken image for an APNG whose fdAT frames have no default-image IDAT, and the
+    // WebKit probe crashed its page. There is no browser animation to screen leniently.
+    if (!sawIdat) throw new Error('the PNG has no IDAT image data, so browsers do not play it as an animation');
     if (!animation.frames) throw new Error('the APNG declares no animation frames');
     if (!frames.length) throw new Error(parsed.truncated ? 'the APNG is cut short before its first complete frame' : 'the APNG has no animation frame data');
-    const structurallyIncomplete = parsed.truncated || !sawIend;
+    const structurallyIncomplete = parsed.truncated || !sawIend || iendNotEmpty || controlBeforeAnimation;
     let completeFrames = frames.length;
     for (let i = 0; i < frames.length; i++) {
       if (frames[i].parts.length) continue;
@@ -582,7 +936,7 @@ export class ApngDecoder {
     this.frameCount = this.framesInFile.length;
     this.declaredFrameCount = animation.frames;
     this.numPlays = animation.plays;
-    this.truncated = parsed.truncated || !sawIend || readableFrames.length !== animation.frames || badAnimationCrc.length > 0;
+    this.truncated = parsed.truncated || !sawIend || iendNotEmpty || controlBeforeAnimation || readableFrames.length !== animation.frames || badAnimationCrc.length > 0;
     if (readableFrames.length !== animation.frames) {
       if (readableFrames.length > animation.frames) {
         notes.push(`The APNG declares ${animation.frames} frames but ${readableFrames.length} readable frames are present; the extra frames are not played by browsers and the file is incomplete.`);
@@ -590,8 +944,14 @@ export class ApngDecoder {
         notes.push(`The APNG declares ${animation.frames} frames but only ${this.frameCount} readable frame${this.frameCount === 1 ? ' is' : 's are'} present; the file is incomplete.`);
       }
     }
+    if (controlBeforeAnimation) {
+      notes.push('The first APNG frame control chunk appears before the animation control chunk. Browsers still play that order, but the file is incomplete.');
+    }
+    if (iendNotEmpty) {
+      notes.push('The PNG IEND chunk has data though it must be empty. Browsers still play the animation, but the file is incomplete.');
+    }
     if (droppedIdatAfterFdat) {
-      notes.push(`The APNG has ${droppedIdatAfterFdat} IDAT chunk${droppedIdatAfterFdat === 1 ? '' : 's'} after fdAT data in a frame; that order is invalid, so the IDAT data was not used.`);
+      notes.push(`The APNG has ${droppedIdatAfterFdat} IDAT chunk${droppedIdatAfterFdat === 1 ? '' : 's'} outside the default image or after fdAT data in a frame; that order is invalid, so the IDAT data was not used.`);
     }
     if (unknownAncillary.length) {
       const names = [...new Set(unknownAncillary)].join(', ');
@@ -642,7 +1002,27 @@ export class ApngDecoder {
     };
   }
 
-  private async decodeFrame(frame: EncodedFrame): Promise<Uint8Array | null> {
+  /**
+   * True when a separate default image cannot be decoded as a whole PNG picture. The first frame is already
+   * validated as frame data when it is itself the default image, so there is nothing separate to check then.
+   */
+  async validateDefaultImage(): Promise<boolean> {
+    if (this.defaultImageChecked) return this.defaultImageDamaged;
+    this.defaultImageChecked = true;
+    if (this.defaultIsFirstFrame) return false;
+    if (!this.defaultImageParts.length) return this.defaultImageDamaged = true;
+    const max = inflatedSize(this.width, this.height, this.ihdr.bitDepth, this.ihdr.colorType, this.ihdr.interlace);
+    try {
+      const inflated = await inflateLimited(this.defaultImageParts, max);
+      this.defaultImageDamaged = !inflated.ended || inflated.extra || inflated.length < max ||
+        rasterise(inflated.data, this.width, this.height, this.ihdr, this.colour) === null;
+    } catch {
+      this.defaultImageDamaged = true;
+    }
+    return this.defaultImageDamaged;
+  }
+
+  private async decodeFrame(frame: EncodedFrame): Promise<{ picture: Uint8Array; damaged: boolean } | null> {
     const max = inflatedSize(frame.ctl.width, frame.ctl.height, this.ihdr.bitDepth, this.ihdr.colorType, this.ihdr.interlace);
     let inflated: InflateResult;
     try {
@@ -651,7 +1031,8 @@ export class ApngDecoder {
       return null;
     }
     if (!inflated.ended || inflated.extra || inflated.length < max) return null;
-    return rasterise(inflated.data, frame.ctl.width, frame.ctl.height, this.ihdr, this.colour);
+    const picture = rasterise(inflated.data, frame.ctl.width, frame.ctl.height, this.ihdr, this.colour);
+    return picture ? { picture, damaged: inflated.checksumDamaged === true } : null;
   }
 
   /** Straight alpha source-over compositing, rounded to the nearest 8 bit values. */
@@ -703,12 +1084,17 @@ export class ApngDecoder {
     for (const frame of this.framesInFile) {
       if (opts.limit !== undefined && emitted >= opts.limit) return;
       if (frame.ctl.disposeOp === 2) saved!.set(canvas);
-      let picture = await this.decodeFrame(frame);
-      if (!picture) {
+      const decoded = await this.decodeFrame(frame);
+      let picture: Uint8Array;
+      if (!decoded) {
         state.damagedFrames++;
-        // Chromium, Firefox and WebKit show a transparent rectangle for a frame whose compressed data cannot be
-        // read. Treating it as the previous picture can hide exactly the browser-visible transition we must measure.
+        // When a frame cannot produce a picture at all, Stillfield treats its rectangle as transparent. With blend
+        // SOURCE that rectangle replaces the picture; with blend OVER it changes nothing, so the previous picture
+        // stays. Browsers differ in the damage cases they repair, and the file is incomplete either way.
         picture = new Uint8Array(frame.ctl.width * frame.ctl.height * 4);
+      } else {
+        picture = decoded.picture;
+        if (decoded.damaged) state.damagedFrames++;
       }
       if (frame.ctl.blendOp === 1) {
         this.blendOver(canvas, picture, frame.ctl);
@@ -751,6 +1137,8 @@ export type ApngPlaybackMode = 'cache' | 'replay';
  * Plays an APNG either from decoded pictures kept in memory or by decoding each pass again. Production chooses the
  * mode once, from `APNG_FRAME_CACHE_BYTES`; tests can pass a mode explicitly to compare the two paths on one file.
  */
+const DEFAULT_IMAGE_DAMAGED_NOTE = 'The default PNG image could not be decoded. At least one browser still plays the animation; the readable animation was checked and the file is incomplete.';
+
 export class ApngPlayback {
   readonly width: number;
   readonly height: number;
@@ -769,7 +1157,7 @@ export class ApngPlayback {
   private replayWorkspace: ApngDecodeWorkspace | null = null;
   private replayWorkspaceBusy = false;
 
-  private constructor(decoder: ApngDecoder, mode?: ApngPlaybackMode) {
+  private constructor(decoder: ApngDecoder, mode: ApngPlaybackMode | undefined, defaultImageDamaged: boolean) {
     this.width = decoder.width;
     this.height = decoder.height;
     this.frameCount = decoder.frameCount;
@@ -777,8 +1165,8 @@ export class ApngPlayback {
     this.delays = decoder.delays;
     this.numPlays = decoder.numPlays;
     this.delayClamped = decoder.delayClamped;
-    this.truncated = decoder.truncated;
-    this.notes = decoder.notes;
+    this.truncated = decoder.truncated || defaultImageDamaged;
+    this.notes = defaultImageDamaged ? [...decoder.notes, DEFAULT_IMAGE_DAMAGED_NOTE] : decoder.notes;
     this.usesCache = (mode ?? (decoder.decodedPictureBytes <= APNG_FRAME_CACHE_BYTES ? 'cache' : 'replay')) === 'cache';
     this.decoder = this.usesCache ? null : decoder;
     this.cacheState = null;
@@ -786,7 +1174,8 @@ export class ApngPlayback {
 
   /** Creates a playback. Cache mode first materialises one pass, which is asynchronous because PNG inflation is. */
   static async create(decoder: ApngDecoder, mode?: ApngPlaybackMode): Promise<ApngPlayback> {
-    const playback = new ApngPlayback(decoder, mode);
+    const defaultImageDamaged = await decoder.validateDefaultImage();
+    const playback = new ApngPlayback(decoder, mode, defaultImageDamaged);
     if (!playback.usesCache) return playback;
     const state: ApngDecodeState = { transparent: false, damagedFrames: 0 };
     const frames: Uint8Array[] = [];
@@ -835,6 +1224,7 @@ export async function decodeApng(
   opts: { background?: [number, number, number]; clampDelays?: boolean; maxDecodedBytes?: number } = {},
 ): Promise<ApngFrames> {
   const decoder = new ApngDecoder(bytes, opts);
+  const defaultImageDamaged = await decoder.validateDefaultImage();
   const state: ApngDecodeState = { transparent: false, damagedFrames: 0 };
   const frames: Uint8Array[] = [];
   const maxDecodedBytes = opts.maxDecodedBytes ?? APNG_FRAME_CACHE_BYTES;
@@ -843,6 +1233,7 @@ export async function decodeApng(
   for await (const frame of decoder.frames(state, { limit: framesToRead })) frames.push(frame);
   const memoryLimited = frames.length < decoder.frameCount;
   const notes = [...decoder.notes];
+  if (defaultImageDamaged) notes.push(DEFAULT_IMAGE_DAMAGED_NOTE);
   if (memoryLimited) {
     notes.push(`The animated PNG needs more than ${Math.floor(maxDecodedBytes / (1024 * 1024))} MiB of decoded picture memory. Only the first ${frames.length} of ${decoder.frameCount} frames were read, so the file is incomplete.`);
   }
@@ -854,7 +1245,7 @@ export async function decodeApng(
     numPlays: decoder.numPlays,
     delayClamped: decoder.delayClamped,
     transparent: state.transparent,
-    truncated: decoder.truncated || memoryLimited,
+    truncated: decoder.truncated || memoryLimited || defaultImageDamaged,
     damagedFrames: state.damagedFrames,
     notes,
     memoryLimited,
@@ -891,5 +1282,5 @@ export function loopApngFrames(
   minSeconds = 6,
   minLoops = 2,
 ): { frame: number; t: number }[] {
-  return animationLoopTimestamps(apng.frames.length, apng.delays, apng.numPlays, minSeconds, minLoops);
+  return animationLoopTimestamps(apng.frames.length, apng.delays, apng.truncated || apng.memoryLimited ? 1 : apng.numPlays, minSeconds, minLoops);
 }

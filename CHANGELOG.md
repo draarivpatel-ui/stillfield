@@ -5,6 +5,7 @@
 Matroska cluster and block damage reported by ffmpeg itself now makes a video incomplete instead of passing silently.
 Repair of a Matroska or WebM file whose default video is not the first video now uses the selected track when preserving the final frame hold on older ffmpeg.
 A length limit beyond the end of a video that was read to its end no longer claims that part of the file was skipped.
+The README now names the delayed-picture Matroska and WebM limit and a tested MP4 stream-copy workaround.
 
 ## 0.8.0
 

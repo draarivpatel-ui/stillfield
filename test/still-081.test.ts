@@ -144,3 +144,14 @@ test('a limit past the end is unused, while real and cut-file limits still count
   assert.match(JSON.stringify(cutReport.reasons), /Decoding stopped early|end of this video file is missing|damaged or missing data/i);
 });
 
+test('the README names a tested MP4 copy command for a delayed Matroska picture', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /ffmpeg -i input\.mkv -map 0:v -map 0:a\? -c copy output\.mp4/);
+  const input = join(OUT, '081-readme-late.mkv');
+  const copy = join(OUT, '081-readme-copy.mp4');
+  ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=10:d=2',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3', '-map', '0:v', '-map', '1:a',
+    ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', input);
+  ff('-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy', copy);
+  passingVideo(copy);
+});

@@ -64,6 +64,28 @@ function mkvmerge(out: string, input: string): boolean {
   return true;
 }
 
+function makeElementUnknownLength(file: string, out: string, idHex: string): void {
+  const bytes = Buffer.from(readFileSync(file));
+  const at = bytes.lastIndexOf(Buffer.from(idHex, 'hex'));
+  assert.notEqual(at, -1, `element ${idHex} not found`);
+  const sizeAt = at + Buffer.from(idHex, 'hex').length;
+  const first = bytes[sizeAt];
+  let width = 1;
+  while (width <= 8 && !(first & (1 << (8 - width)))) width++;
+  assert.ok(width <= 8, 'invalid EBML size');
+  bytes[sizeAt] = (1 << (8 - width)) - 1;
+  bytes.fill(0xff, sizeAt + 1, sizeAt + width);
+  writeFileSync(out, bytes);
+}
+
+function faultLineMatcher(): RegExp {
+  const source = readFileSync(new URL('../src/node/ffmpeg.ts', import.meta.url), 'utf8');
+  const raw = /const FAULT = '((?:\\.|[^'])*)';/.exec(source)?.[1];
+  assert.ok(raw, 'FAULT not found');
+  const fault = raw.replace(/\\(.)/g, '$1');
+  return new RegExp(`^(?:(?:\\[[^\\]]+\\]\\s*)+.*${fault}|Error while decoding)`, 'i');
+}
+
 test('zero-filled holes in a finished Matroska file are incomplete', (t) => {
   const source = join(OUT, '081-hole-source.mkv');
   ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'testsrc2=s=48x32:r=4:d=20',
@@ -85,6 +107,28 @@ test('zero-filled holes in a finished Matroska file are incomplete', (t) => {
     const report = incompleteVideo(file);
     assert.match(JSON.stringify(report.reasons), /invalid as first byte of an EBML number/i);
   }
+});
+
+test('an unknown-length Tags element in a live-style WebM is complete', () => {
+  const plain = join(OUT, '081-live-tags-plain.webm');
+  const file = join(OUT, '081-live-tags.webm');
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=10:d=4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4',
+    '-map', '0:v', '-map', '1:a', ...passthroughArgs(), '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '160k',
+    '-c:a', 'libvorbis', '-metadata', 'title=live', plain);
+  makeElementUnknownLength(plain, file, '1254c367');
+  const probeRun = spawnSync('ffmpeg', ['-v', 'info', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
+  assert.equal(probeRun.status, 0, probeRun.stderr.slice(-500));
+  assert.match(probeRun.stderr, /Found unknown-length element 0x1254c367 other than a cluster/i);
+  passingVideo(file);
+
+  const matcher = faultLineMatcher();
+  assert.match('[matroska,webm @ 0x1] Element with ID 0xA at pos. 0x0 has unknown length, yet the length of an element of its type must be known.', matcher);
+  assert.match('[matroska,webm @ 0x1] Found unknown-length element with ID 0xA at pos. 0x0 for which no syntax for parsing is available.', matcher);
+  assert.notMatch('[matroska,webm @ 0x1] Found unknown-length element 0x1254C367 other than a cluster at 0x1b2. Spec-incompliant, but parsing will nevertheless be attempted.', matcher);
+  assert.match('[matroska,webm @ 0x1] Invalid element', matcher);
+  assert.notMatch('[aac @ 0x1] invalid element channel count', matcher);
+  assert.match('[matroska,webm @ 0x1] Read error at pos. 1 (0x1)', matcher);
+  assert.notMatch('[vorbis @ 0x1] Bitstream overread error', matcher);
 });
 
 test('repair uses the final hold of the selected video track on older ffmpeg', () => {

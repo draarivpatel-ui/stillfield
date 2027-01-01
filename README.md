@@ -57,7 +57,7 @@ stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screen
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
 
-Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful `.webp` gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused.
+Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful WebP file with a `.webp` name gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.

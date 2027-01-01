@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped and an animated or doubtful `.webp` only gets a warning.
+    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped and an animated or doubtful WebP file with a `.webp` name only gets a warning.
     required: false
     default: 'mp4 mov m4v webm mkv avi gif apng png webp'
   area:

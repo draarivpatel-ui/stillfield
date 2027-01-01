@@ -176,7 +176,20 @@ blinking detail does not trigger it.
    count of step 5 does not, the report adds a `general-spatial-flash` or `red-spatial-flash` warning with its rate,
    area, times and field. Taking the difference leaves out things that only move. It also means adjacent counterphase
    handovers, where equal areas rise and fall in the same frame, are not noticed.
-7. **Verdict.**
+7. **Mean luminance of the field, measurement only.** For the measured fact added to a general flash failure,
+   Stillfield follows the mean relative luminance of each search window as a whole. The mean is taken over the
+   linear luminance of the analysis cells inside the window. Two sizes are measured: the same rounded search
+   window of step 5, and a quarter of it (half its width and half its height, each rounded up to whole blocks).
+   Positions move in steps of three blocks, 12 CSS px at the reference scale, and always include the last position
+   flush with the right and lower edges. Each mean curve uses the peak and valley
+   rule of step 2 without change: opposing changes of 0.1 or more whose darker end is under 0.8, and 7 or more
+   transitions in one second is more than three flashes. The quarter size is measured because a uniform flash just
+   over the normative area limit can fill a quarter of a field while moving the mean of the whole field by less
+   than 0.1. This measurement never decides pass or fail and never changes `wcag231`; the report says whether a
+   whole field mean, only a quarter field mean, or neither reached that rate. It is a measurement of scale, not a
+   cause. Because the measured positions stand 12 CSS px apart at the reference scale, a negative answer means those
+   measured large means did not flash, not why the per cell count did.
+8. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.
    - `warn`, at the limit: field rate exactly 6 (3 flashes in a second). WCAG allows it; capture timing can push it
@@ -429,7 +442,9 @@ once).
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
 level, message, start, end, peak), `failSeconds` (time over either threshold, counting overlaps once),
 `general` and `red` summaries (max flashes per second, max area over the limit
-in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
+in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (`field`, `quarter` or
+`none`: whether a whole search window mean, only a quarter window mean, or neither reached the same flash rate;
+section 5 step 7), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete

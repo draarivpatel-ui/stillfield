@@ -31,6 +31,7 @@ for (const name of MP4_CASES) {
     assert.equal(r.code, e.verdict === 'fail' ? 1 : 0);
     assert.equal(rep.settings.display.width, 1024);
     assert.equal(rep.media.kind, 'video');
+    if (name === 'fail-full-4hz') assert.equal(rep.fieldMean, 'field');
   });
 }
 
@@ -59,6 +60,7 @@ test('text output, quiet output and exit codes', async () => {
   const t = runCli([file, '--no-color']);
   assert.equal(t.code, 1);
   assert.match(t.stdout, /FAIL/);
+  assert.match(t.stdout, /This does not change the result\./);
   assert.match(t.stdout, /not medical advice/);
   assert.doesNotMatch(t.stdout, /—|–/);
   const q = runCli([file, '-q']);

@@ -392,7 +392,7 @@ class MeanScale {
   /** Follows the mean luminance curve of every measured window position with the same zigzag rule as one cell. */
   step(integral: Float64Array, integralW: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
     const cutoff = time - 1 + EPS;
-    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den } = this;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums } = this;
     let i = 0;
     for (let py = 0; py < this.yH; py++) {
       const y0 = this.ys[py];
@@ -403,11 +403,8 @@ class MeanScale {
         const x0 = this.xs[px];
         const x1 = x0 + this.wb;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
-        if (sum !== sums[i]) {
-          sums[i] = sum;
-        } else {
-          continue;
-        }
+        if (frame !== 0 && sum === sums[i]) continue;
+        sums[i] = sum;
         // den is positive, so the curve can be followed in unnormalised sum units. Thresholds scale by den;
         // this keeps every compared value in Float64 and avoids one division for every changed window.
         const v = sum;

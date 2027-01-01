@@ -1009,6 +1009,10 @@ function render(r: Result): void {
     rep.verdict === 'pass' && rep.reasons.length === 0
       ? `The screen found nothing over the thresholds, so there is nothing the filter needs to fix. After the filter: <strong>${VERDICT_WORD[a.verdict].toLowerCase()}</strong>.`
       : `After the filter: <strong>${VERDICT_WORD[a.verdict].toLowerCase()}</strong>, WCAG 2.3.1 ${a.wcag231 === 'fail' ? 'still fails' : 'passes this screen'}. Peak ${rate(af)} general and ${rate(ar)} red flashes a second over an area above the limit.`;
+  // The command line refuses --fix for an animated PNG, so the page does not send anybody there.
+  const fixable = rep.media.kind !== 'apng';
+  $('fix-how').textContent = `The browser filters the frames it screened. ${fixable ? 'To write a file and screen the written file, run' : 'Stillfield cannot write a reduced flash animated PNG yet.'}`;
+  $('fix-cli').hidden = !fixable;
   $('fix-cli').textContent = r.synthetic ? 'stillfield clip.mp4 --fix' : `stillfield "${r.name.replace(/"/g, '\\"')}" --fix`;
   select(0);
 }

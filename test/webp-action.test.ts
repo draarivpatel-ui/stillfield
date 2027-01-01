@@ -2,10 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ANIMATED_WEBP_NOT_CHECKED, UNCERTAIN_WEBP_NOT_CHECKED } from '../src/core/index.ts';
+import { PNG } from 'pngjs';
 import { OUT } from './helpers.ts';
+import { makeApngRgba, solid } from './apng-media.ts';
 import { ANIMATED_WEBP, STILL_WEBP, WEBP_ANIM_WITHOUT_FLAG } from './webp-media.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
@@ -31,7 +33,7 @@ function runAction(cwd: string) {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, summary: readFileSync(summary, 'utf8') };
 }
 
-function repo(name: string, files: Record<string, Buffer>): string {
+function repo(name: string, files: Record<string, Buffer | Uint8Array>, beforeAdd?: (dir: string) => void): string {
   const dir = join(OUT, name);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -46,10 +48,36 @@ function repo(name: string, files: Record<string, Buffer>): string {
   g('add', '.');
   g('commit', '-qm', 'base');
   for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), bytes);
+  beforeAdd?.(dir);
   g('add', '.');
   g('commit', '-qm', 'pr');
   return dir;
 }
+
+function flashingApngBytes(): Buffer {
+  return Buffer.from(makeApngRgba(200, 200, Array.from({ length: 8 }, (_, i) => ({
+    width: 200, height: 200, data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]), delayNum: 100,
+  }))));
+}
+
+test('a flashing APNG named .webp is screened as its bytes, not skipped', () => {
+  const dir = repo('action-webp-named-apng', { 'anim.webp': flashingApngBytes() });
+  const r = runAction(dir);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL anim\.webp/);
+  assert.doesNotMatch(r.stdout, /Animated WebP is not checked yet/);
+});
+
+test('a folder link named .webp reaches the folder reader instead of vanishing', () => {
+  const dir = repo('action-webp-folder-link', {}, (checkout) => {
+    mkdirSync(join(checkout, 'frames'));
+    writeFileSync(join(checkout, 'frames', 'frame0.png'), PNG.sync.write(new PNG({ width: 8, height: 8 })));
+    symlinkSync('frames', join(checkout, 'link.webp'));
+  });
+  const r = runAction(dir);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PASS link\.webp/);
+});
 
 test('the default Action scan does not skip animated WebP renamed as PNG or APNG', () => {
   const dir = repo('action-webp-renamed-pngs', {

@@ -323,7 +323,6 @@ async function main(): Promise<number> {
       if (webp) {
         if (state === 'webp-animated') unscreenedChangedPngs.set(f, ANIMATED_WEBP_NOT_CHECKED);
         if (state === 'webp-uncertain') unscreenedChangedPngs.set(f, UNCERTAIN_WEBP_NOT_CHECKED);
-        return state === 'pointer' || state === 'missing' || state === 'link' || state === 'webp-animated' || state === 'webp-uncertain';
       }
       return state !== 'skip';
     });

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlink
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeLoopingFlashingGif, writeSoundOnlyContainer, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeLoopingFlashingGif, writeSoundOnlyContainer, writeWhiteFlashGif, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -81,6 +81,18 @@ test('the same looping flashing GIF bytes are a GIF as .gif, .png, .apng and .we
     assert.equal(report.media.duration, 6, ext);
     assert.equal(report.wcag231, 'fail', ext);
   }
+});
+
+test('a transparent GIF named .webp is checked on both backgrounds', () => {
+  const file = join(OUT, 'transparent-as.webp');
+  writeWhiteFlashGif(file);
+  const r = runCli([file, '--display', '200x200', '--json']);
+  const report = JSON.parse(r.stdout);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(report.media.kind, 'gif');
+  assert.equal(report.wcag231, 'fail');
+  assert.ok(report.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+  assert.ok(report.media.notes.some((x: string) => x.includes('#000000')));
 });
 
 test('a healthy GIF named .webp is a pass as a GIF', async () => {

@@ -775,7 +775,7 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
   const decode = async (background?: [number, number, number]): Promise<WebAnimation> =>
     kind === 'gif' ? fromGif(decodeGif(bytes, { background })) : fromApng(await decodeApng(bytes, { background }));
   busy(name, 0, `Reading ${kind === 'gif' ? 'GIF' : 'animated PNG'}`);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 30));
   const animation = await decode();
   if (signal.aborted) return;
   if (!animation.frames.length) throw new Error(`The ${animation.label} has no pictures to screen.`);

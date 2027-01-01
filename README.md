@@ -108,7 +108,7 @@ jobs:
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. In changed file mode a pointer-only `.png` or `.apng` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. With the default changed-file list, a pointer-only `.png` or `.apng` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
 
 The default changed-file list includes `.png` and `.apng`. Static pictures are skipped. An animated PNG that flashes too fast fails the job, and a damaged one in which no failure is found gives exit 2. To leave them out, set `extensions` without png and apng.
 An animated PNG over 16,777,216 pixels is refused with exit 2.

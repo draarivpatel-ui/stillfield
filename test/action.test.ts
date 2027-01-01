@@ -985,10 +985,18 @@ function writeCalmGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
+function writeFlashingGif(path: string): void {
+  const bytes = new Uint8Array(1 << 20);
+  const writer = new omggif.GifWriter(bytes, 200, 200, { loop: 0, palette: [0, 0xffffff] });
+  writer.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(0), { delay: 10 });
+  writer.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(1), { delay: 10 });
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
 test('an empty extensions input means the default list', () => {
   const dir = join(OUT, 'action-empty-extensions');
   const git = initOneCommitRepo(dir);
-  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  writeFlashingGif(join(dir, 'flash.gif'));
   git('add', 'flash.gif');
   git('commit', '-qm', 'gif');
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '', INPUT_EXTENSIONS: '' });

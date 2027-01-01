@@ -1,5 +1,5 @@
 // The Stillfield page. Media is decoded here frame by frame (never playing) and screened in a worker.
-import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS, isWebp, webpAnimationState, webpNotCheckedMessage } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
@@ -865,8 +865,13 @@ function isApngBytes(bytes: Uint8Array): boolean {
 }
 
 async function screenBlob(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
-  const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   if (signal.aborted) return;
+  if (isWebp(head)) {
+    const state = webpAnimationState(new Uint8Array(await blob.arrayBuffer()));
+    if (signal.aborted) return;
+    if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+  }
   const isGif = head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46;
   if (isGif) return screenAnimation(new Uint8Array(await blob.arrayBuffer()), name, signal, 'gif');
   const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;

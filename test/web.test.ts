@@ -10,6 +10,7 @@ import { PNG } from 'pngjs';
 import type { Page } from 'playwright-core';
 import { OUT, lastMdat, writeClip } from './helpers.ts';
 import { makeApngRgba, pngChunk, solid } from './apng-media.ts';
+import { ANIMATED_WEBP, STILL_WEBP } from './webp-media.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -41,6 +42,20 @@ test('a still PNG chosen on the page gets the existing video decode message', as
   await writeFile(file, PNG.sync.write(png));
   const r = await dropFile(file);
   assert.ok(r.errors.some((e) => e.includes('This browser cannot decode this video')), r.errors.join(' | '));
+});
+
+test('animated WebP chosen on the page is not checked, while still WebP keeps the old video error', async () => {
+  const animated = join(OUT, 'web-animated.webp');
+  const still = join(OUT, 'web-still-control.webp');
+  await writeFile(animated, ANIMATED_WEBP);
+  await writeFile(still, STILL_WEBP);
+  const refused = await dropFile(animated);
+  assert.equal(refused.verdict, '');
+  assert.equal(refused.rows, 0);
+  assert.ok(refused.errors.some((e) => e.includes('Animated WebP is not checked yet, so this file was not checked.')), refused.errors.join(' | '));
+  const control = await dropFile(still);
+  assert.ok(control.errors.some((e) => e.includes('This browser cannot decode this video')), control.errors.join(' | '));
+  assert.ok(!control.errors.some((e) => e.includes('not checked yet')), control.errors.join(' | '));
 });
 
 test('a seek that never finishes stops screening with an error', async () => {

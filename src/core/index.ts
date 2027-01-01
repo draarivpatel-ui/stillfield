@@ -36,6 +36,8 @@ export type { ApngFrames } from './apng.ts';
 export { ReducedFlashFilter } from './fix.ts';
 export type { FixOptions } from './fix.ts';
 export { generateClip, CLIPS } from './synth.ts';
+export { isWebp, webpAnimationState, webpNotCheckedMessage, ANIMATED_WEBP_NOT_CHECKED, UNCERTAIN_WEBP_NOT_CHECKED } from './webp.ts';
+export type { WebpAnimationState } from './webp.ts';
 export type { ClipSpec, ClipFrame } from './synth.ts';
 export { formatText } from './format.ts';
 export type * from './types.ts';

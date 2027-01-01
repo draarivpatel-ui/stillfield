@@ -1,10 +1,11 @@
 // Opens a video, GIF, PNG sequence or web page as a stream of frames with the display size to screen it at.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage } from '../core/apng.ts';
 import { animationPlaybackLoops } from '../core/animation.ts';
+import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
 import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -146,6 +147,24 @@ function refuseLfsPointer(file: string): void {
   throw new Error(`${basename(file)} is only a Git LFS pointer, the file itself was not downloaded. Run "git lfs pull", or give actions/checkout "lfs: true"`);
 }
 
+function readStart(file: string, bytes: number): Buffer {
+  const fd = openSync(file, 'r');
+  try {
+    const out = Buffer.alloc(bytes);
+    const got = readSync(fd, out, 0, bytes, 0);
+    return out.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Refuses animated or uncertain WebP before its extension sends it down another path. */
+function refuseUncheckedWebp(file: string): void {
+  if (!isWebp(readStart(file, 12))) return;
+  const state = webpAnimationState(readFileSync(file));
+  if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+}
+
 export async function openSource(input: string, opts: OpenOptions = {}): Promise<Source> {
   const display = opts.display ?? 'auto';
   if (!isUrl(input)) refuseLfsPointer(input);
@@ -156,6 +175,7 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   }
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
+  if (st.isFile()) refuseUncheckedWebp(input);
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
   if (IMAGE_EXT.has(ext)) {

@@ -57,6 +57,8 @@ stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screen
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
 
+Animated WebP is refused as not checked in the command line, the web page and the Action, and a still WebP is treated exactly as before.
+
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
 

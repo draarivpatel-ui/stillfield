@@ -352,6 +352,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   at 2^24 pixels in both places. A browser without DecompressionStream cannot check an animated PNG on the page and
   is told to use the command line. Compressed input bytes, frame metadata, analyzer times and timelines still grow
   with input length, as they do for GIF.
+- **WebP**: animated WebP is refused as not checked in the command line, the web page and the Action, as is WebP whose animation header is inconsistent or cut short; still WebP follows the same ffmpeg video path as before.
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
   over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
   exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly

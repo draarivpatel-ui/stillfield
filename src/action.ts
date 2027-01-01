@@ -1,6 +1,6 @@
 // GitHub Action entry point (run by action.yml with Node 22.18 or newer, which runs TypeScript directly).
 import { appendFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, posix, resolve, sep } from 'node:path';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
@@ -127,21 +127,182 @@ type CommitBlob =
   | { kind: 'missing' }
   | { kind: 'unresolved-link' };
 
-type CommitEntry = { mode: string; type: string };
+type CommitEntry = { mode: string; type: string; oid: string };
 
-/** Reads the tree entry for one exact path in a commit. */
-function commitEntry(sha: string, file: string): CommitEntry | null {
-  const tree = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', sha, '--', file], { maxBuffer: 1024 * 1024 });
-  if (tree.status !== 0 || !tree.stdout.length) return null;
-  const nul = tree.stdout.indexOf(0);
-  const head = tree.stdout.subarray(0, nul).toString('utf8');
-  const meta = /^(\d+) (\S+) [0-9a-f]+\t/.exec(head);
-  return meta ? { mode: meta[1], type: meta[2] } : null;
+type BatchAnswer = { oid: string; resolve: (bytes: Buffer | null) => void };
+
+/** One long-lived cat-file process. Objects are asked for by id, so a path is never a command or option. */
+class CatFileBatch {
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly queue: BatchAnswer[] = [];
+  private active: BatchAnswer | null = null;
+  private buffered: Buffer = Buffer.alloc(0);
+  private objectChunks: Buffer[] = [];
+  private objectBytes = 0;
+  private bytesNeeded: number | null = null;
+  private tooLarge = false;
+  private failed = false;
+  private closed = false;
+
+  constructor() {
+    this.child = spawn('git', ['cat-file', '--batch']);
+    this.child.stdout.on('data', (chunk: Buffer) => this.feed(chunk));
+    this.child.stderr.resume();
+    this.child.on('error', () => this.failAll());
+    this.child.on('close', () => this.failAll());
+    this.child.stdin.on('error', () => this.failAll());
+  }
+
+  read(oid: string): Promise<Buffer | null> {
+    if (this.failed || this.closed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.queue.push({ oid, resolve });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    if (this.active || this.failed || this.closed) return;
+    const next = this.queue.shift();
+    if (!next) return;
+    this.active = next;
+    this.bytesNeeded = null;
+    this.tooLarge = false;
+    try {
+      this.child.stdin.write(`${next.oid}\n`);
+    } catch {
+      this.failAll();
+    }
+  }
+
+  private finish(bytes: Buffer | null): void {
+    const active = this.active;
+    this.active = null;
+    this.bytesNeeded = null;
+    this.tooLarge = false;
+    this.objectChunks = [];
+    this.objectBytes = 0;
+    active?.resolve(bytes);
+    this.pump();
+  }
+
+  private feed(chunk: Buffer): void {
+    if (this.failed) return;
+    if (this.bytesNeeded === null) this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk;
+    else {
+      if (!this.tooLarge) this.objectChunks.push(chunk);
+      this.objectBytes += chunk.length;
+    }
+    while (this.active) {
+      if (this.bytesNeeded === null) {
+        const end = this.buffered.indexOf(0x0a);
+        if (end < 0) return;
+        const line = this.buffered.subarray(0, end).toString('utf8');
+        const rest = this.buffered.subarray(end + 1);
+        this.buffered = Buffer.alloc(0);
+        if (/ missing$/.test(line)) {
+          this.finish(null);
+          continue;
+        }
+        const header = /^[0-9a-f]+ \S+ (\d+)$/.exec(line);
+        if (!header) {
+          this.failAll();
+          return;
+        }
+        this.bytesNeeded = Number(header[1]);
+        this.tooLarge = this.bytesNeeded > 256 * 1024 * 1024;
+        this.objectChunks = rest.length && !this.tooLarge ? [rest] : [];
+        this.objectBytes = rest.length;
+      }
+      const size = this.bytesNeeded;
+      if (size === null || this.objectBytes < size + 1) return;
+      const whole = this.tooLarge ? null : Buffer.concat(this.objectChunks, this.objectBytes);
+      const bytes = whole ? whole.subarray(0, size) : null;
+      this.objectChunks = [];
+      this.objectBytes = 0;
+      this.finish(bytes);
+    }
+  }
+
+  private failAll(): void {
+    if (this.failed) return;
+    this.failed = true;
+    const active = this.active;
+    this.active = null;
+    active?.resolve(null);
+    for (const waiting of this.queue.splice(0)) waiting.resolve(null);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.failAll();
+    try {
+      this.child.stdin.end();
+    } catch {
+      // The process is already gone.
+    }
+    try {
+      this.child.kill();
+    } catch {
+      // The process is already gone.
+    }
+  }
 }
 
-function commitBlobBytes(sha: string, file: string): Buffer | null {
-  const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : null;
+/** The recursive tree of one commit, read once, with the object id of every entry. */
+class CommitReader {
+  private readonly entries = new Map<string, CommitEntry>();
+  private readonly trees = new Set<string>();
+  private batch: CatFileBatch | null = null;
+
+  constructor(sha: string) {
+    const tree = spawnSync('git', ['ls-tree', '-r', '-z', sha], { maxBuffer: 256 * 1024 * 1024 });
+    if (tree.status !== 0) return;
+    for (let at = 0; at < tree.stdout.length;) {
+      const end = tree.stdout.indexOf(0, at);
+      if (end < 0) break;
+      const item = tree.stdout.subarray(at, end);
+      at = end + 1;
+      const tab = item.indexOf(9);
+      const meta = /^(\d+) (\S+) ([0-9a-f]+)$/.exec(item.subarray(0, tab).toString('utf8'));
+      if (!meta) continue;
+      const path = item.subarray(tab + 1).toString('utf8');
+      this.entries.set(path, { mode: meta[1], type: meta[2], oid: meta[3] });
+      for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) this.trees.add(path.slice(0, slash));
+    }
+  }
+
+  entry(path: string): CommitEntry | null {
+    const exact = this.entries.get(path);
+    if (exact) return exact;
+    return this.trees.has(path) ? { mode: '040000', type: 'tree', oid: '' } : null;
+  }
+
+  blob(oid: string): Promise<Buffer | null> {
+    this.batch ??= new CatFileBatch();
+    return this.batch.read(oid);
+  }
+
+  close(): void {
+    this.batch?.close();
+  }
+}
+
+const commitReaders = new Map<string, CommitReader>();
+
+function commitReader(sha: string): CommitReader {
+  let reader = commitReaders.get(sha);
+  if (!reader) {
+    reader = new CommitReader(sha);
+    commitReaders.set(sha, reader);
+  }
+  return reader;
+}
+
+function closeCommitReaders(): void {
+  for (const reader of commitReaders.values()) reader.close();
+  commitReaders.clear();
 }
 
 type ResolvedCommitPath =
@@ -153,7 +314,7 @@ type ResolvedCommitPath =
  * Resolves a repository path as a filesystem does: every component is looked at in order, so a symlink is
  * followed before a later `..` removes part of its target. Absolute targets and loops are refused.
  */
-function resolveCommitPath(sha: string, input: string, seen: ReadonlySet<string> = new Set(), throughLink = false): ResolvedCommitPath {
+async function resolveCommitPath(reader: CommitReader, input: string, seen: ReadonlySet<string> = new Set(), throughLink = false): Promise<ResolvedCommitPath> {
   const absent = () => throughLink ? { kind: 'unresolved-link' } as const : { kind: 'missing' } as const;
   const parts = input.split('/').filter((part) => part && part !== '.');
   if (!parts.length) return absent();
@@ -166,17 +327,17 @@ function resolveCommitPath(sha: string, input: string, seen: ReadonlySet<string>
     }
     resolved.push(parts[i]);
     const currentPath = resolved.join('/');
-    const entry = commitEntry(sha, currentPath);
+    const entry = reader.entry(currentPath);
     if (!entry) return absent();
     if (entry.mode === '120000' && entry.type === 'blob') {
       if (seen.has(currentPath)) return { kind: 'unresolved-link' };
-      const bytes = commitBlobBytes(sha, currentPath);
+      const bytes = await reader.blob(entry.oid);
       const target = bytes?.toString('utf8') ?? '';
       if (!target || posix.isAbsolute(target)) return { kind: 'unresolved-link' };
       const rest = parts.slice(i + 1).join('/');
       const base = posix.dirname(currentPath);
       const nested = [base === '.' ? '' : base, target, rest].filter(Boolean).join('/');
-      return resolveCommitPath(sha, nested, new Set([...seen, currentPath]), true);
+      return resolveCommitPath(reader, nested, new Set([...seen, currentPath]), true);
     }
     const last = i === parts.length - 1;
     if ((!last && entry.type !== 'tree') || (last && entry.type !== 'blob')) return absent();
@@ -186,19 +347,21 @@ function resolveCommitPath(sha: string, input: string, seen: ReadonlySet<string>
 }
 
 /** Reads a blob at one path in a commit, following repository-internal symlinks only. */
-function readCommitBlob(sha: string, file: string): CommitBlob {
-  const resolved = resolveCommitPath(sha, file);
+async function readCommitBlob(sha: string, file: string): Promise<CommitBlob> {
+  const reader = commitReader(sha);
+  const resolved = await resolveCommitPath(reader, file);
   if (resolved.kind !== 'path') return resolved;
-  const bytes = commitBlobBytes(sha, resolved.path);
+  const entry = reader.entry(resolved.path);
+  const bytes = entry ? await reader.blob(entry.oid) : null;
   return bytes === null ? { kind: 'missing' } : { kind: 'blob', bytes };
 }
 
 /** In default changed-file mode a picture name counts when its bytes can move; ordinary still pictures stay out. */
-function changedPngState(file: string, eventHead?: string): ChangedPng {
+async function changedPngState(file: string, eventHead?: string): Promise<ChangedPng> {
   try {
     let bytes: Buffer;
     if (eventHead) {
-      const object = readCommitBlob(eventHead, file);
+      const object = await readCommitBlob(eventHead, file);
       if (object.kind === 'unresolved-link') return 'link';
       if (object.kind === 'missing') return 'screen'; // Let screening itself report a file that cannot be read.
       bytes = object.bytes;
@@ -256,7 +419,7 @@ function checkoutHasCommit(sha: string): boolean {
 
 /** Screen a blob from the event head without changing the user's checkout. */
 async function screenFromCommit(file: string, sha: string, options: Parameters<typeof screen>[1]): Promise<Report> {
-  const object = readCommitBlob(sha, file);
+  const object = await readCommitBlob(sha, file);
   if (object.kind === 'unresolved-link') throw new Error(COMMIT_LINK_ERROR);
   if (object.kind === 'missing') throw new Error(`could not read ${file} from ${sha}`);
   const bytes = object.bytes;
@@ -309,7 +472,7 @@ function rate(channel: Report['general']): string {
 
 const DEFAULT_EXTENSIONS = 'mp4 mov m4v webm mkv avi gif apng png webp';
 
-async function main(): Promise<number> {
+async function mainRun(): Promise<number> {
   const extensions = env('INPUT_EXTENSIONS', DEFAULT_EXTENSIONS) || DEFAULT_EXTENSIONS;
   const exts = new Set(extensions.split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
@@ -328,11 +491,15 @@ async function main(): Promise<number> {
   const defaultScan = !patterns.length && extensions === DEFAULT_EXTENSIONS;
   // Extensions set by hand ask for those files by name, so everything stays as strict as it was in 0.7.2.
   if (defaultScan) {
-    files = files.filter((f) => {
+    const kept: string[] = [];
+    for (const f of files) {
       const png = /\.a?png$/i.test(f);
       const webp = /\.webp$/i.test(f);
-      if (!png && !webp) return true;
-      const state = changedPngState(f, materializeHead);
+      if (!png && !webp) {
+        kept.push(f);
+        continue;
+      }
+      const state = await changedPngState(f, materializeHead);
       if (state === 'pointer') unscreenedChangedPngs.set(f, PNG_LFS_POINTER_WARNING);
       if (state === 'missing') unscreenedChangedPngs.set(f, PNG_MISSING_WARNING);
       if (state === 'link') unscreenedChangedPngs.set(f, PNG_LINK_WARNING);
@@ -341,8 +508,9 @@ async function main(): Promise<number> {
         if (state === 'webp-animated') unscreenedChangedPngs.set(f, ANIMATED_WEBP_NOT_CHECKED);
         if (state === 'webp-uncertain') unscreenedChangedPngs.set(f, UNCERTAIN_WEBP_NOT_CHECKED);
       }
-      return state !== 'skip';
-    });
+      if (state !== 'skip') kept.push(f);
+    }
+    files = kept;
   }
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
@@ -435,6 +603,14 @@ async function main(): Promise<number> {
   if (errors) return 2;
   if (worst === 'fail' || (failOn === 'warn' && worst === 'warn')) return 1;
   return 0;
+}
+
+async function main(): Promise<number> {
+  try {
+    return await mainRun();
+  } finally {
+    closeCommitReaders();
+  }
 }
 
 main().then(

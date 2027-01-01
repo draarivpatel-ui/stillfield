@@ -1201,6 +1201,76 @@ test('ordinary still pictures stay silent in the default scan', () => {
   assert.match(r.output, /verdict=none/);
 });
 
+test('two hundred missing-head pictures share one git object reader', () => {
+  const dir = join(OUT, 'action-missing-head-git-count');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  mkdirSync(join(dir, 'media', 'pics'), { recursive: true });
+  const png = staticPngBytes();
+  for (let i = 0; i < 200; i++) writeFileSync(join(dir, 'media', 'pics', `p${i}.png`), png);
+  git('add', 'media');
+  git('commit', '-qm', 'pictures');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', base);
+  const event = writePrEvent(dir, base, head);
+  const trace = join(dir, 'git.trace');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', GIT_TRACE: trace });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const starts = (readFileSync(trace, 'utf8').match(/trace: built-in: git /g) ?? []).length;
+  assert.ok(starts > 0, 'GIT_TRACE did not count the git starts');
+  assert.ok(starts <= 30, `${starts} git processes started for 200 pictures`);
+});
+
+/** A valid static PNG over 100 MiB, padded in an ancillary chunk and compressible in git. */
+function hugeStaticPngBytes(): Buffer {
+  const small = staticPngBytes();
+  const filler = pngChunk('zzZZ', Buffer.alloc(100 * 1024 * 1024));
+  return Buffer.concat([small.subarray(0, small.length - 12), filler, small.subarray(small.length - 12)]);
+}
+
+test('missing head git objects keep their special entry behavior', () => {
+  const dir = join(OUT, 'action-commit-object-table');
+  const git = initOneCommitRepo(dir);
+  const base = git('rev-parse', 'HEAD');
+  mkdirSync(join(dir, 'target'), { recursive: true });
+  writeFileSync(join(dir, 'target', 'real.png'), flashingApngBytes());
+  symlinkSync('target/real.png', join(dir, 'linked.png'));
+  symlinkSync('missing-target.png', join(dir, 'dangling.png'));
+  writeFileSync(join(dir, 'pointer.png'), writeLfsPointer(staticPngBytes()));
+  writeFileSync(join(dir, 'space name.png'), staticPngBytes());
+  writeFileSync(join(dir, 'quote"name.png'), staticPngBytes());
+  writeFileSync(join(dir, 'bild-åäö.png'), staticPngBytes());
+  writeFileSync(join(dir, 'huge.png'), hugeStaticPngBytes());
+  writeFileSync(join(dir, 'missing.png'), Buffer.from('unique missing blob bytes'));
+  const names = ['target/real.png', 'linked.png', 'dangling.png', 'pointer.png', 'space name.png', 'quote"name.png', 'bild-åäö.png', 'huge.png', 'missing.png'];
+  if (process.platform !== 'win32') {
+    writeFileSync(join(dir, 'line\nbreak.png'), staticPngBytes());
+    names.push('line\nbreak.png');
+  }
+  git('add', ...names);
+  git('update-index', '--add', '--cacheinfo', `160000,${base},submodule.png`);
+  git('commit', '-qm', 'special entries');
+  const head = git('rev-parse', 'HEAD');
+  const missingObject = git('rev-parse', `${head}:missing.png`);
+  rmSync(join(dir, '.git', 'objects', missingObject.slice(0, 2), missingObject.slice(2)), { force: true });
+  git('checkout', '-q', base);
+  const event = writePrEvent(dir, base, head);
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_SARIF: join(dir, 'out.sarif') });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL linked\.png/);
+  assert.match(r.stdout, /::warning file=dangling\.png,title=stillfield could not screen::[^\n]*symbolic link/);
+  assert.match(r.stdout, /::warning file=pointer\.png,title=stillfield could not screen::only a Git LFS pointer/);
+  assert.match(r.stdout, /missing\.png.*could not read missing\.png from/);
+  assert.match(r.stdout, /submodule\.png.*could not read submodule\.png from/);
+  const silentNames = ['space name.png', 'quote"name.png', 'bild-åäö.png', 'huge.png', ...(process.platform === 'win32' ? [] : ['line\nbreak.png'])];
+  for (const name of silentNames) assert.ok(!r.stdout.includes(name) && !r.summary.includes(name), `${name} was not silent`);
+
+  const wrongEvent = writePrEvent(dir, base, '0'.repeat(40), undefined, 'wrong-event.json');
+  const wrong = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: wrongEvent, INPUT_PATHS: '' });
+  assert.equal(wrong.code, 2, wrong.stdout + wrong.stderr);
+  assert.match(wrong.stdout, /not in the checkout and could not be fetched/);
+});
+
 test('an empty extensions input means the default list', () => {
   const dir = join(OUT, 'action-empty-extensions');
   const git = initOneCommitRepo(dir);

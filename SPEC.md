@@ -302,7 +302,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).
-- **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. On the command line an animated PNG is checked under a `.png` or `.apng` name, in any case. Under another media name it is refused as not checked with `This is an animated PNG with another name. Rename it to .png and check it again.`; in the Action's default scan one named `.webp` is warning-only. The reader checks the
+- **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. On the command line an animated PNG is checked under a `.png` or `.apng` name, in any case. Under any other name it is refused as not checked with `This is an animated PNG with another name. Rename it to .png and check it again.`; in the Action's default scan one named `.webp` is warning-only. The web page reads an animated PNG by its contents, under any name. The reader checks the
   PNG signature, increasing sequence numbers, frame bounds and the declared frame count. The normal order is acTL
   before the first fcTL. One first fcTL before acTL is read when no picture data has started, because Chromium,
   Firefox and WebKit all still play that order; the file is incomplete. More disorder is an input error. The default
@@ -356,7 +356,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
   over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
   exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
-  is detected by its chunks, not by its extension.
+  is read from its chunks, which say whether it moves.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or

@@ -365,7 +365,9 @@ class MeanScale {
     }
   }
 
-  private push(cell: number, frame: number): void {
+  private push(cell: number, frame: number, times: Float64Array, cutoff: number): void {
+    // The one-second count matters only just after a new reversal: time passing without one can only lower it.
+    this.expire(cell, times, cutoff);
     const c = this.count[cell];
     const base = cell * RING;
     if (c < RING) {
@@ -375,6 +377,7 @@ class MeanScale {
       this.ring[base + this.head[cell]] = frame;
       this.head[cell] = (this.head[cell] + 1) % RING;
     }
+    if (this.count[cell] > this.peakCount) this.peakCount = this.count[cell];
   }
 
   private expire(cell: number, times: Float64Array, cutoff: number): number {
@@ -403,13 +406,9 @@ class MeanScale {
       for (let px = 0; px < this.xW; px++, i++) {
         const x0 = this.xs[px];
         const x1 = x0 + this.wb;
-        let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
         const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
         this.sums[i] = sum;
-        if (sum === this.raw[i]) {
-          if (c > this.peakCount) this.peakCount = c;
-          continue;
-        }
+        if (sum === this.raw[i]) continue;
         this.raw[i] = sum;
         const v = sum / den[i];
         if (frame === 0) {
@@ -455,13 +454,11 @@ class MeanScale {
             const darker = d === 1 ? A[i] : E[i];
             if (span >= MIN_SPAN && darker < darkLimit) {
               C[i] = 1;
-              this.push(i, frame);
-              c = this.count[i];
+              this.push(i, frame, times, cutoff);
             }
           }
         }
         P[i] = v;
-        if (c > this.peakCount) this.peakCount = c;
       }
     }
   }
@@ -496,7 +493,6 @@ class MeanScale {
         if (px > 0) dsum += diff[at - 1];
         if (py > 0 && px > 0) dsum -= diff[at - w1 - 1];
         diff[at] = dsum;
-        let c = this.count[i] ? this.expire(i, times, cutoff) : 0;
         if (dsum !== 0) {
           const sum = sums[i] + dsum;
           sums[i] = sum;
@@ -545,14 +541,12 @@ class MeanScale {
               const darker = d === 1 ? A[i] : E[i];
               if (span >= MIN_SPAN && darker < darkLimit) {
                 C[i] = 1;
-                this.push(i, frame);
-                c = this.count[i];
+                this.push(i, frame, times, cutoff);
               }
             }
           }
           P[i] = v;
         }
-        if (c > this.peakCount) this.peakCount = c;
       }
     }
   }

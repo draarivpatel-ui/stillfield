@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { decodeApng, loopApngFrames, FlashAnalyzer } from '../src/core/index.ts';
+import { decodeApng, loopApngFrames, FlashAnalyzer, MISNAMED_APNG_NOT_CHECKED } from '../src/core/index.ts';
 import { ApngDecoder } from '../src/core/apng.ts';
 import { OUT, runCli } from './helpers.ts';
 import { makeApngRgba, makeOneFrameApng, solid, packSamples, scanlines, pngChunk } from './apng-media.ts';
@@ -772,9 +772,42 @@ function twoFrameFlashingApng(): Uint8Array {
   ]);
 }
 
-test('a two-frame looping APNG fails as APNG under WebP, video and uppercase PNG names', () => {
+function flashingPatchApng(): Uint8Array {
+  const width = 256;
+  const height = 192;
+  return makeApngRgba(width, height, Array.from({ length: 12 }, (_, i) => {
+    const data = solid(width, height, [0, 0, 0, 255]);
+    if (i % 2) {
+      for (let y = 64; y < 128; y++) for (let x = 64; x < 128; x++) data.set([255, 255, 255, 255], (y * width + x) * 4);
+    }
+    return { width, height, data, delayNum: 1, delayDen: 10 };
+  }), { plays: 1 });
+}
+
+test('the flashing patch file under a video name is refused, never passed', () => {
+  const file = join(OUT, 'patch-renamed.mp4');
+  writeFileSync(file, flashingPatchApng());
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const result = JSON.parse(r.stdout);
+  assert.equal(result.schema, 'stillfield/not-screened@1');
+  assert.equal(result.error, MISNAMED_APNG_NOT_CHECKED);
+  assert.equal(result.verdict, undefined);
+});
+
+test('a two-frame looping APNG is refused under other names and fails under a PNG name', () => {
   const bytes = twoFrameFlashingApng();
-  for (const name of ['byte-routed.webp', 'byte-routed.mp4', 'byte-routed.PNG']) {
+  for (const name of ['byte-routed.webp', 'byte-routed.mp4', 'byte-routed.gif', 'byte-routed']) {
+    const file = join(OUT, name);
+    writeFileSync(file, bytes);
+    const r = runCli([file, '--json']);
+    assert.equal(r.code, 2, `${name}: ${r.stdout}${r.stderr}`);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.schema, 'stillfield/not-screened@1', name);
+    assert.equal(result.error, MISNAMED_APNG_NOT_CHECKED, name);
+    assert.equal(result.verdict, undefined, name);
+  }
+  for (const name of ['byte-routed.png', 'byte-routed.PNG']) {
     const file = join(OUT, name);
     writeFileSync(file, bytes);
     const r = runCli([file, '--json']);
@@ -785,17 +818,17 @@ test('a two-frame looping APNG fails as APNG under WebP, video and uppercase PNG
   }
 });
 
-test('a steady APNG named as WebP passes through the APNG reader', () => {
+test('a steady APNG named as WebP is refused rather than screened', () => {
   const file = join(OUT, 'steady-renamed.webp');
   writeFileSync(file, makeApngRgba(64, 64, [
     { width: 64, height: 64, data: solid(64, 64, red), delayNum: 100 },
     { width: 64, height: 64, data: solid(64, 64, red), delayNum: 100 },
   ]));
   const r = runCli([file, '--json']);
-  assert.equal(r.code, 0, r.stdout + r.stderr);
-  const report = JSON.parse(r.stdout);
-  assert.equal(report.media.kind, 'apng');
-  assert.equal(report.wcag231, 'pass');
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const result = JSON.parse(r.stdout);
+  assert.equal(result.schema, 'stillfield/not-screened@1');
+  assert.equal(result.error, MISNAMED_APNG_NOT_CHECKED);
 });
 
 test('--fix refuses a misnamed APNG plainly and writes nothing', () => {

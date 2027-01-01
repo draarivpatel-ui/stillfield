@@ -234,13 +234,13 @@ async function main(argv: string[]): Promise<number> {
       if (!screened) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
         let animatedPng = false;
-        if (existsSync(input)) {
-          try {
+        try {
+          if (statSync(input).isFile()) {
             const pngBytes = readPngFile(input);
             animatedPng = pngBytes !== null && isApng(pngBytes);
-          } catch {
-            animatedPng = false;
           }
+        } catch {
+          animatedPng = false;
         }
         const unsupportedFixImage = /\.(?:html?|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input);
         if (

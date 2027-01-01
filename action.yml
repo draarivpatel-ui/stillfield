@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped and an animated or doubtful WebP file with a `.webp` name only gets a warning.
+    description: File extensions treated as media when finding changed files. With the default list, still pictures are skipped. An animated PNG is checked under `.png` or `.apng`; under `.webp` it only gets a warning. An animated or doubtful WebP file with a `.webp` name also only gets a warning.
     required: false
     default: 'mp4 mov m4v webm mkv avi gif apng png webp'
   area:
@@ -21,7 +21,7 @@ inputs:
     required: false
     default: auto
   fail-on:
-    description: fail (default) fails the job on a WCAG 2.3.1 failure; warn also fails it on warnings.
+    description: fail (default) fails the job on a WCAG 2.3.1 failure; warn also fails the job if a checked file gets a warning verdict. Warnings about files not checked do not count.
     required: false
     default: fail
   sarif:

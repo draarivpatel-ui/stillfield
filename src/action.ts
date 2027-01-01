@@ -9,6 +9,7 @@ import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { isApng, isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
 import { ANIMATED_WEBP_NOT_CHECKED, isWebp, UNCERTAIN_WEBP_NOT_CHECKED, webpAnimationState } from './core/webp.ts';
+import { MISNAMED_APNG_NOT_CHECKED } from './core/apng.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -117,7 +118,7 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
-type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing' | 'link' | 'webp-animated' | 'webp-uncertain';
+type ChangedPng = 'screen' | 'skip' | 'pointer' | 'missing' | 'link' | 'webp-animated' | 'webp-uncertain' | 'apng-misnamed';
 
 type CommitBlob =
   | { kind: 'blob'; bytes: Buffer }
@@ -208,7 +209,8 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
       if (state === 'animated') return 'webp-animated';
       if (state === 'uncertain') return 'webp-uncertain';
     }
-    return isApng(bytes) ? 'screen' : 'skip';
+    if (isApng(bytes)) return /\.webp$/i.test(file) ? 'apng-misnamed' : 'screen';
+    return 'skip';
   } catch (e) {
     // Only a real dangling symlink stays outside the screen. Another missing file can be animated,
     // so it is warned about below rather than mistaken for a static picture.
@@ -320,6 +322,7 @@ async function main(): Promise<number> {
       if (state === 'pointer') unscreenedChangedPngs.set(f, PNG_LFS_POINTER_WARNING);
       if (state === 'missing') unscreenedChangedPngs.set(f, PNG_MISSING_WARNING);
       if (state === 'link') unscreenedChangedPngs.set(f, PNG_LINK_WARNING);
+      if (state === 'apng-misnamed') unscreenedChangedPngs.set(f, MISNAMED_APNG_NOT_CHECKED);
       if (webp) {
         if (state === 'webp-animated') unscreenedChangedPngs.set(f, ANIMATED_WEBP_NOT_CHECKED);
         if (state === 'webp-uncertain') unscreenedChangedPngs.set(f, UNCERTAIN_WEBP_NOT_CHECKED);

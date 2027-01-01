@@ -3,7 +3,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
-import { ApngDecoder, ApngPlayback, damagedApngCountMessage } from '../core/apng.ts';
+import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
 import { animationPlaybackLoops } from '../core/animation.ts';
 import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
 import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
@@ -163,6 +163,14 @@ function hasPngSignature(bytes: Uint8Array): boolean {
     bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
 }
 
+export function isPngFile(file: string): boolean {
+  try {
+    return statSync(file).isFile() && hasPngSignature(readStart(file, 8));
+  } catch {
+    return false;
+  }
+}
+
 /** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
 export function readPngFile(file: string): Buffer | null {
   return hasPngSignature(readStart(file, 8)) ? readFileSync(file) : null;
@@ -185,10 +193,13 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   }
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
-  const pngBytes = st.isFile() ? readPngFile(input) : null;
-  if (pngBytes && isApng(pngBytes)) return openApng(input, pngBytes, display, opts);
-  if (st.isFile()) refuseUncheckedWebp(input);
   const ext = extname(input).toLowerCase();
+  const pngBytes = st.isFile() ? readPngFile(input) : null;
+  if (pngBytes && isApng(pngBytes)) {
+    if (IMAGE_EXT.has(ext)) return openApng(input, pngBytes, display, opts);
+    throw new Error(MISNAMED_APNG_NOT_CHECKED);
+  }
+  if (st.isFile()) refuseUncheckedWebp(input);
   if (ext === '.gif') return openGif(input, display, opts);
   if (IMAGE_EXT.has(ext)) {
     const bytes = pngBytes ?? readFileSync(input);

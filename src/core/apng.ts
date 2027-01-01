@@ -2,6 +2,8 @@
 // data is noticed. Works in Node and the browser through DecompressionStream; no Node APIs are used.
 import { animationLoopTimestamps, animationPlaybackLoops as sharedAnimationPlaybackLoops } from './animation.ts';
 
+export const MISNAMED_APNG_NOT_CHECKED = 'This is an animated PNG with another name. Rename it to .png and check it again.';
+
 export interface ApngFrames {
   width: number;
   height: number;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ANIMATED_WEBP_NOT_CHECKED, UNCERTAIN_WEBP_NOT_CHECKED } from '../src/core/index.ts';
+import { ANIMATED_WEBP_NOT_CHECKED, MISNAMED_APNG_NOT_CHECKED, UNCERTAIN_WEBP_NOT_CHECKED } from '../src/core/index.ts';
 import { PNG } from 'pngjs';
 import { OUT } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
@@ -54,21 +54,6 @@ function repo(name: string, files: Record<string, Buffer | Uint8Array>, beforeAd
   return dir;
 }
 
-function flashingApngBytes(): Buffer {
-  return Buffer.from(makeApngRgba(200, 200, Array.from({ length: 8 }, (_, i) => ({
-    width: 200, height: 200, data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]), delayNum: 100,
-  }))));
-}
-
-test('a flashing APNG named .webp is screened as its bytes, not skipped', () => {
-  const dir = repo('action-webp-named-apng', { 'anim.webp': flashingApngBytes() });
-  const r = runAction(dir);
-  assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /FAIL anim\.webp/);
-  assert.doesNotMatch(r.stdout, /Animated WebP is not checked yet/);
-});
-
-
 function twoFrameFlashingApngBytes(): Buffer {
   return Buffer.from(makeApngRgba(200, 200, [
     { width: 200, height: 200, data: solid(200, 200, [0, 0, 0, 255]), delayNum: 100 },
@@ -76,11 +61,14 @@ function twoFrameFlashingApngBytes(): Buffer {
   ]));
 }
 
-test('a two-frame looping APNG named .webp cannot pass in the default Action scan', () => {
+test('a two-frame looping APNG named .webp is a warning and is never counted as screened', () => {
   const dir = repo('action-webp-two-frame-apng', { 'anim.webp': twoFrameFlashingApngBytes() });
   const r = runAction(dir);
-  assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /FAIL anim\.webp/);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(`::warning file=anim.webp,title=stillfield could not screen::${MISNAMED_APNG_NOT_CHECKED}`), r.stdout);
+  assert.match(r.summary, /Screened 0 files/);
+  assert.match(r.summary, /anim\.webp.*NOT SCREENED/);
+  assert.doesNotMatch(r.stdout, /(PASS|FAIL) anim\.webp/);
 });
 
 test('a folder link named .webp reaches the folder reader instead of vanishing', () => {

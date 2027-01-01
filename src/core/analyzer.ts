@@ -1306,7 +1306,7 @@ export class FlashAnalyzer {
     let failEnd = ch.extendedPeak.rate >= FAIL_TRANSITIONS ? time : start;
     while (ch.nextExpiry < this.frame) {
       const stamp = this.times[ch.nextExpiry];
-      if (stamp + 1 >= time - EPS) break;
+      if (stamp + 1 > time + EPS) break;
       ch.nextExpiry++;
       if (stamp + 1 <= start + EPS) continue;
       if (failEnd === time) {

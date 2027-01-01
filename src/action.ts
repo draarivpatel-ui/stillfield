@@ -11,6 +11,7 @@ import { isApng, isLfsPointer, movingMediaSignature, parseDisplay, pngFiles } fr
 import { ANIMATED_WEBP_NOT_CHECKED, isWebp, UNCERTAIN_WEBP_NOT_CHECKED, webpAnimationState } from './core/webp.ts';
 import { MISNAMED_APNG_NOT_CHECKED } from './core/apng.ts';
 import { GifDecoder } from './core/gif.ts';
+import { NoVideoStreamError } from './node/ffmpeg.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -209,7 +210,7 @@ function changedPngState(file: string, eventHead?: string): ChangedPng {
     if (moving === 'gif') {
       try {
         const gif = new GifDecoder(bytes);
-        if (gif.frameCount === 1 && !gif.truncated) return 'skip';
+        if (gif.frameCount === 1 && (!gif.truncated || gif.missingOnlyTrailer)) return 'skip';
       } catch {
         // A GIF whose blocks cannot be counted may be moving; leave it to the decoder's own message.
       }
@@ -273,6 +274,7 @@ async function screenFromCommit(file: string, sha: string, options: Parameters<t
     writeFileSync(destination, bytes);
     const report = await screen(destination, options).catch((e: unknown) => {
       // The results name the file of the repository, not the copy in the temporary folder.
+      if (e instanceof NoVideoStreamError) throw new NoVideoStreamError(`${file} has no video stream`);
       throw new Error((e instanceof Error ? e.message : String(e)).replaceAll(destination, file));
     });
     report.media.source = file;
@@ -323,8 +325,9 @@ async function main(): Promise<number> {
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
   const unscreenedChangedPngs = new Map<string, string>();
+  const defaultScan = !patterns.length && extensions === DEFAULT_EXTENSIONS;
   // Extensions set by hand ask for those files by name, so everything stays as strict as it was in 0.7.2.
-  if (!patterns.length && extensions === DEFAULT_EXTENSIONS) {
+  if (defaultScan) {
     files = files.filter((f) => {
       const png = /\.a?png$/i.test(f);
       const webp = /\.webp$/i.test(f);
@@ -355,6 +358,7 @@ async function main(): Promise<number> {
   const inputErrors: NotScreened[] = [];
   const rows: string[] = [];
   let errors = 0;
+  let quietlySkipped = 0;
   const options = { areaRule: area, display, timeline: false };
   const screened = materializeHead ? null : screenMany(files, options);
   for (const [index, f] of files.entries()) {
@@ -380,6 +384,10 @@ async function main(): Promise<number> {
         console.log(`::${cmd} file=${escapeProperty(f)},title=${escapeProperty(`stillfield ${x.code}`)}::${escapeData(`${x.start !== undefined ? `${fmtTime(x.start)} to ${fmtTime(x.end ?? x.start)}: ` : ''}${x.message}`)}`);
       }
     } catch (e) {
+      if (defaultScan && /\.(?:a?png|webp)$/i.test(f) && e instanceof NoVideoStreamError) {
+        quietlySkipped++;
+        continue;
+      }
       errors++;
       inputErrors.push(notScreenedResult(f, e instanceof Error ? e.message : String(e)));
       rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED | | | | |`);
@@ -390,7 +398,7 @@ async function main(): Promise<number> {
   const summary = [
     '## Stillfield',
     '',
-    files.length
+    files.length - quietlySkipped
       ? `Screened ${reports.length} file${reports.length === 1 ? '' : 's'} against WCAG 2.2 SC 2.3.1 (area rule \`${area}\`).` +
         (inputErrors.length ? ` ${inputErrors.length} file${inputErrors.length === 1 ? ' was' : 's were'} not screened.` : '')
       : 'No changed media files to screen.',

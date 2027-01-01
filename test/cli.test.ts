@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlink
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSmallFlashingGif, writeSoundOnlyContainer, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -65,6 +65,24 @@ test('GIF and video bytes named .png are opened by content', async () => {
   assert.equal(mp4Run.code, 0, mp4Run.stderr);
   assert.equal(mp4.media.kind, 'video');
   assert.equal(mp4.wcag231, 'pass');
+});
+
+test('a flashing GIF named .webp keeps the base ffmpeg path on the command line', () => {
+  const file = join(OUT, 'small-flash-as.webp');
+  writeSmallFlashingGif(file);
+  const r = runCli([file, '--json']);
+  const report = JSON.parse(r.stdout);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(report.media.kind, 'video');
+  assert.equal(report.wcag231, 'fail');
+});
+
+test('sound-only bytes named .png keep the no-video message on the command line', () => {
+  const file = join(OUT, 'sound-only-as.png');
+  writeSoundOnlyContainer('mp4', file);
+  const r = runCli([file]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /sound-only-as\.png has no video stream/);
 });
 
 test('PNG folder input', () => {

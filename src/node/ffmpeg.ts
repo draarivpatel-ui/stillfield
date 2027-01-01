@@ -8,6 +8,9 @@ import { ANIMATED_WEBP_NOT_CHECKED } from '../core/webp.ts';
 
 export class ToolMissingError extends Error {}
 
+/** ffprobe read the container and found no showable video stream. */
+export class NoVideoStreamError extends Error {}
+
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
 }
@@ -141,7 +144,7 @@ export function probe(file: string): Probe {
   const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
   const pool = moving.length ? moving : videos;
   const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
-  if (!v) throw new Error(`${file} has no video stream`);
+  if (!v) throw new NoVideoStreamError(`${file} has no video stream`);
   if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;

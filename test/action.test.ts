@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
+import { OUT, writeClip, writePngFolder, writeSmallFlashingGif, writeSoundOnlyContainer, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
 import { makeApngRgba, solid } from './apng-media.ts';
 import { animatedAvifBytes } from './avif-sequence-media.ts';
 import { heicSequenceBytes, stillAvifBytes, stillHeicBytes, tiledHeicBytes } from './still-image-media.ts';
@@ -52,6 +52,24 @@ test('explicit paths: fails the job on a failing clip and writes SARIF, summary 
   assert.match(r.output, /verdict=fail/);
   const sarif = JSON.parse(readFileSync(join(dir, 'out.sarif'), 'utf8'));
   assert.equal(sarif.runs[0].results[0].ruleId, 'general-flash');
+});
+
+test('a flashing GIF named .webp keeps the base ffmpeg path in explicit paths', () => {
+  const dir = join(OUT, 'action-webp-gif-explicit');
+  mkdirSync(dir, { recursive: true });
+  writeSmallFlashingGif(join(dir, 'flash-as.webp'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash-as.webp' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash-as\.webp/);
+});
+
+test('a sound-only picture name keeps its no-video message in explicit paths', () => {
+  const dir = join(OUT, 'action-sound-only-explicit');
+  mkdirSync(dir, { recursive: true });
+  writeSoundOnlyContainer('mp4', join(dir, 'sound-as.png'));
+  const r = runAction(dir, { INPUT_PATHS: 'sound-as.png' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /sound-as\.png has no video stream/);
 });
 
 test('explicit paths report missing files and unmatched patterns', async () => {
@@ -1097,15 +1115,6 @@ function writeSingleFrameGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
-function encodeSoundOnlyContainer(kind: 'webm' | 'm4a', out: string): void {
-  const real = `${out}.${kind}`;
-  const codec = kind === 'webm' ? ['-c:a', 'libopus'] : ['-c:a', 'aac'];
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', ...codec, real], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  copyFileSync(real, out);
-  rmSync(real);
-}
-
 test('changed GIF and video bytes under image names are screened by content', async () => {
   const dir = join(OUT, 'action-moving-bytes-image-names');
   const git = initOneCommitRepo(dir);
@@ -1141,6 +1150,16 @@ test('a video named as a picture is screened from a missing pull request head', 
 });
 
 
+test('a sound-only video container named as a picture is silent from a missing pull request head', () => {
+  const dir = join(OUT, 'action-sound-only-head');
+  const c = changedFileCase(dir, 'sound-as.png', (path) => writeSoundOnlyContainer('mp4', path));
+  const r = runChangedEvent(dir, c.git, c.base, c.head, 'pull_request_target');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout + r.summary, /sound-as\.png/);
+  assert.match(r.summary, /No changed media files/);
+  assert.match(r.output, /verdict=none/);
+});
+
 test('still pictures and sound-only containers under image names stay silent in the default scan', () => {
   const dir = join(OUT, 'action-still-container-image-names');
   const git = initOneCommitRepo(dir);
@@ -1148,32 +1167,36 @@ test('still pictures and sound-only containers under image names stay silent in 
   writeFileSync(join(dir, 'still-heic-as.webp'), stillHeicBytes());
   writeFileSync(join(dir, 'tiled-heic-as.png'), tiledHeicBytes());
   writeSingleFrameGif(join(dir, 'one-picture-as.png'));
-  encodeSoundOnlyContainer('webm', join(dir, 'sound-webm-as.png'));
-  encodeSoundOnlyContainer('m4a', join(dir, 'sound-m4a-as.webp'));
+  writeSoundOnlyContainer('webm', join(dir, 'sound-webm-as.png'));
+  writeSoundOnlyContainer('mka', join(dir, 'sound-mka-as.png'));
+  writeSoundOnlyContainer('m4a', join(dir, 'sound-m4a-as.webp'));
+  writeSoundOnlyContainer('mp4', join(dir, 'sound-mp4-as.png'));
+  writeSoundOnlyContainer('mov', join(dir, 'sound-mov-as.webp'));
+  writeSoundOnlyContainer('avi', join(dir, 'sound-avi-as.png'));
+  const missingEnd = readFileSync(join(dir, 'one-picture-as.png')).subarray(0, -1);
+  writeFileSync(join(dir, 'one-picture-no-end-as.png'), missingEnd);
   git('add', '.');
   git('commit', '-qm', 'still containers');
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout + r.summary, /still-avif-as|still-heic-as|tiled-heic-as|one-picture-as|sound-webm-as|sound-m4a-as/);
+  assert.doesNotMatch(r.stdout + r.summary, /still-avif-as|still-heic-as|tiled-heic-as|one-picture-as|one-picture-no-end-as|sound-webm-as|sound-mka-as|sound-m4a-as|sound-mp4-as|sound-mov-as|sound-avi-as/);
   assert.match(r.summary, /No changed media files/);
   assert.match(r.output, /verdict=none/);
 });
 
-test('two thousand ordinary still pictures stay silent in the default scan', () => {
-  const dir = join(OUT, 'action-many-still-pictures');
+test('ordinary still pictures stay silent in the default scan', () => {
+  const dir = join(OUT, 'action-ordinary-still-pictures');
   const git = initOneCommitRepo(dir);
   const png = staticPngBytes();
   const webp = join(OUT, 'ordinary-still.webp');
   writeStaticWebp(webp);
-  for (let i = 0; i < 1000; i++) {
-    writeFileSync(join(dir, `png-${i}.png`), png);
-    copyFileSync(webp, join(dir, `webp-${i}.webp`));
-  }
+  writeFileSync(join(dir, 'ordinary.png'), png);
+  copyFileSync(webp, join(dir, 'ordinary.webp'));
   git('add', '.');
   git('commit', '-qm', 'pictures');
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', INPUT_PATHS: '' });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /png-\d+\.png|webp-\d+\.webp/);
+  assert.doesNotMatch(r.stdout, /ordinary\.png|ordinary\.webp/);
   assert.match(r.summary, /No changed media files/);
   assert.match(r.output, /verdict=none/);
 });

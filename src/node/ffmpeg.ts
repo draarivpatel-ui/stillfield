@@ -483,12 +483,19 @@ export async function* decodeVideo(
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
+  // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
+  // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
+  // same size it only changes how colour is spread between pixels. Any other size is scaled after that.
+  const planes = (w: string | number, h: string | number, kept: boolean) =>
+    toSrgb && kept && /420|^p01[026]/.test(info.pixFmt)
+      ? `scale=iw:ih:flags=bicubic${matrix},format=${format},scale=${w}:${h}:flags=area`
+      : `scale=${w}:${h}:flags=area${matrix}`;
   // A crop is named in the picture as shown: rotation and non square pixels are normalised first, then the
   // rectangle is cut exactly (odd positions included) and only that part is scaled to the size being screened.
   // It is cut from RGB: from an odd x, ffmpeg's crop reads the colour planes of 10 bit YUV from half a sample.
   const filters = opts.crop
-    ? `scale=${info.width}:${info.height}:flags=area${matrix},format=${format},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area,showinfo=checksum=0`
-    : `scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`;
+    ? `${planes(info.width, info.height, true)},format=${format},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area,showinfo=checksum=0`
+    : `${planes(width, height, height === info.height)},showinfo=checksum=0`;
   args.push(
     '-map', `0:${info.streamIndex}`,
     '-vf', filters,

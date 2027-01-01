@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, lastMdat } from './helpers.ts';
 import { passthroughArgs } from '../src/node/ffmpeg.ts';
-import { cutShort, detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate, mp4Rate, shownTrackId } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -1397,12 +1397,45 @@ test('an MP4 cover picture is not counted as a second video track', () => {
   assert.equal(thumbRate?.fps, 25, 'the ordinary video beside a thumbnail should still be timed');
   assert.equal(thumbRate?.videoTracks, undefined, 'a thmb reference marks its own track as a thumbnail');
 
+  const wrongWay = rateOf(track(1, 4, 'avc1', [cutBox('tref', cutBox('thmb', cutU32(2)))]), track(2, 2, 'avc1'));
+  assert.equal(wrongWay?.frames?.at.length, 4, 'a film that names its thumbnails is not the thumbnail');
+  assert.equal(wrongWay?.trackCertain, false);
+
   const first = track(1, 4);
   const second = track(2, 4);
   const pair = rateOf(first, second);
   assert.equal(pair?.fps, 25, 'two real video tracks should still be readable');
   assert.equal(pair?.videoTracks, 2, 'two real video tracks still count as two');
   assert.equal(pair?.trackCertain, false, 'two real video tracks still warn as uncertain');
+});
+
+test('a JPEG or PNG cover that ffmpeg stores as a track of its own is not a second video', async () => {
+  const film = make('cover-film.mp4', '30', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const run = (out: string, ...args: string[]) => {
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args, join(OUT, out)], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return join(OUT, out);
+  };
+  for (const kind of ['jpg', 'png']) {
+    const cover = run(`cover.${kind}`, '-i', film, '-frames:v', '1');
+    for (const ext of ['mp4', 'mov']) {
+      for (const [name, inputs] of [['after', [film, cover]], ['before', [cover, film]]] as const) {
+        const both = run(`cover-${kind}-${name}.${ext}`, '-i', inputs[0], '-i', inputs[1], '-map', '0:v', '-map', '1:v', '-c', 'copy');
+        const rate = await detectFrameRate(await openAsBlob(both));
+        assert.ok(rate && Math.abs(rate.fps - 30) < 0.02, `${ext}, ${kind} ${name} the film: the film is timed, got ${rate?.fps}`);
+        assert.equal(rate.videoTracks, undefined, `${ext}, ${kind} ${name} the film: a cover is not a second video`);
+      }
+    }
+  }
+  // A real MPEG-4 Part 2 video is an mp4v entry too. It stays a video, also with one picture.
+  const old = make('cover-mpeg4.mp4', '30', ['-c:v', 'mpeg4']);
+  const one = run('cover-one.mp4', '-i', old, '-frames:v', '1', '-c', 'copy');
+  for (const other of [old, one]) {
+    const pair = run('cover-two-films.mp4', '-i', film, '-i', other, '-map', '0:v', '-map', '1:v', '-c', 'copy');
+    const rate = await detectFrameRate(await openAsBlob(pair));
+    assert.equal(rate?.videoTracks, 2);
+    assert.equal(rate?.trackCertain, false);
+  }
 });
 
 test('an MP4 with several video tracks times the enabled track and marks the choice uncertain', async () => {
@@ -1417,4 +1450,13 @@ test('an MP4 with several video tracks times the enabled track and marks the cho
   assert.ok(Math.abs(rate.fps - 90) < 0.02, `the enabled 90 fps track should be timed, got ${rate.fps}`);
   assert.equal(rate.videoTracks, 2);
   assert.equal(rate.trackCertain, false, 'without a browser track ID the shown track is not certain');
+});
+
+test('only one selected track names the track a browser shows', () => {
+  assert.equal(shownTrackId(), undefined, 'a browser without a list');
+  assert.equal(shownTrackId([]), undefined);
+  assert.equal(shownTrackId([{ id: '2', selected: false }]), '2', 'the only track');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: true }]), '2');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: false }]), undefined);
+  assert.equal(shownTrackId([{ id: '1', selected: true }, { id: '2', selected: true }]), undefined, 'WebKit marks every switched-on track');
 });

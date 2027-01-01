@@ -206,7 +206,7 @@ export async function fix(
     throw new Error('Stillfield cannot write a reduced flash APNG yet, so nothing was written.');
   }
   const inputExt = extname(input).toLowerCase();
-  if (inputExt !== '.gif' && isGifFile(input)) {
+  if (['.webp', '.png', '.apng'].includes(inputExt) && isGifFile(input)) {
     throw new Error('the input is a GIF with another name. Rename it to .gif before writing a reduced flash version');
   }
   const out = output ?? defaultFixPath(input);

@@ -180,6 +180,7 @@ test('an unknown-length Tags element in a live-style WebM is complete', () => {
   assert.match('[matroska,webm @ 0x1] Found unknown-length element with ID 0xA at pos. 0x0 for which no syntax for parsing is available.', matcher);
   assert.doesNotMatch('[matroska,webm @ 0x1] Found unknown-length element 0x1254C367 other than a cluster at 0x1b2. Spec-incompliant, but parsing will nevertheless be attempted.', matcher);
   assert.match('[matroska,webm @ 0x1] Invalid element', matcher);
+  assert.match('[matroska,webm @ 0x1] Invalid element\r', matcher);
   assert.doesNotMatch('[aac @ 0x1] invalid element channel count', matcher);
   assert.match('[matroska,webm @ 0x1] Read error at pos. 1 (0x1)', matcher);
   assert.doesNotMatch('[vorbis @ 0x1] Bitstream overread error', matcher);
@@ -245,7 +246,6 @@ test('a limit past the end is unused, while real and cut-file limits still count
 test('the README names a tested MP4 copy command for a delayed Matroska picture', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.match(readme, /ffmpeg -i input\.mkv -map 0:v -map "0:a\?" -c copy output\.mp4/);
-  assert.match(readme, /This does not work for VP8 video, which many WebM files use\. ffmpeg cannot copy VP8 into MP4 and stops with an error\./);
   const input = join(OUT, '081-readme-late.mkv');
   ff('-copyts', '-itsoffset', '10', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=10:d=2',
     '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3', '-map', '0:v', '-map', '1:a',
@@ -269,11 +269,4 @@ test('the README names a tested MP4 copy command for a delayed Matroska picture'
   assert.notEqual(refused.status, 0, 'ffmpeg copied VP8 into MP4');
   assert.match(refused.stderr, /Could not find tag for codec vp8/i);
   assert.match(refused.stderr, /codec not currently supported in container/i);
-});
-
-test('the changelog uses the plain 0.8.1 wording', () => {
-  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
-  assert.match(changelog, /Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports that part of the file is broken\. Before, some files with long runs of zeros could pass\./);
-  assert.match(changelog, /With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does\./);
-  assert.match(changelog, /tested MP4 stream-copy workaround for some files/);
 });

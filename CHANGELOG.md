@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
-Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports that part of the file is broken. Before, some files with long runs of zeros could pass.
+Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass.
 With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does.
 A length limit beyond the end of a video that was read to its end no longer claims that part of the file was skipped.
 The README now names the delayed-picture Matroska and WebM limit and a tested MP4 stream-copy workaround for some files.

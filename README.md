@@ -106,7 +106,7 @@ jobs:
         with: { fetch-depth: 2 }
       - uses: actions/setup-node@v7
         with: { node-version: 22, package-manager-cache: false }
-      - uses: draarivpatel-ui/stillfield@v0.8.0   # screens media files changed by the pull request
+      - uses: draarivpatel-ui/stillfield@v0.8.1   # screens media files changed by the pull request
         with: { fail-on: fail }
 ```
 

@@ -410,7 +410,7 @@ test('a transparent GIF warning over black beats a pass over white', () => {
   assert.equal(result.level, 'warning');
   assert.match(result.message.text, /passes over white but warns over a dark background/);
   const rule = sarif.runs[0].tool.driver.rules[result.ruleIndex];
-  assert.equal(rule.shortDescription.text, 'This transparent animated image passes or does not fail over white but warns or fails over a dark background (#000000).');
+  assert.equal(rule.shortDescription.text, 'A transparent animated image warns or fails over a dark background (#000000) and does better over white.');
 });
 
 test('still transparent sticker passes without flash-on-dark-background', () => {

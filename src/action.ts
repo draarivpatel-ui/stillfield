@@ -177,7 +177,8 @@ function resolveCommitPath(sha: string, input: string, seen: ReadonlySet<string>
     const last = i === parts.length - 1;
     if ((!last && entry.type !== 'tree') || (last && entry.type !== 'blob')) return absent();
   }
-  return resolved.length ? { kind: 'path', path: resolved.join('/') } : absent();
+  // A path that ends in `..` names a folder, never a file.
+  return parts[parts.length - 1] === '..' ? absent() : { kind: 'path', path: resolved.join('/') };
 }
 
 /** Reads a blob at one path in a commit, following repository-internal symlinks only. */

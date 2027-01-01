@@ -903,6 +903,8 @@ export class ApngDecoder {
         expectedSequence++;
         if (!current) throw new Error('APNG frame data appears before its frame control chunk');
         if (current.dataKind === 'idat') throw new Error('an APNG frame mixes IDAT and fdAT data');
+        // The standard lets another chunk stand between fdAT parts, but Chromium ends the picture there.
+        if (current.parts.length && physicalPrevious.get(chunk) !== 'fdAT') current.interrupted = true;
         current.dataKind = 'fdat';
         current.parts.push(chunk.data.subarray(4));
       } else if (chunk.type === 'PLTE') {
@@ -950,7 +952,7 @@ export class ApngDecoder {
     const interruptedImageData = this.defaultImageInterrupted || readableFrames.some((frame) => frame.interrupted);
     this.truncated = parsed.truncated || !sawIend || iendNotEmpty || controlBeforeAnimation || readableFrames.length !== animation.frames || badAnimationCrc.length > 0 || interruptedImageData;
     if (interruptedImageData) {
-      notes.push('IDAT image data was interrupted by another chunk. IDAT chunks must be consecutive; the readable animation was checked and the file is incomplete.');
+      notes.push('PNG image data was interrupted by another chunk, where a browser can stop drawing the picture; the readable animation was checked and the file is incomplete.');
     }
     if (readableFrames.length !== animation.frames) {
       if (readableFrames.length > animation.frames) {

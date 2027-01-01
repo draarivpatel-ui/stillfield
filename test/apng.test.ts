@@ -80,7 +80,7 @@ test('a wrong zlib checksum in a separate default image is damage', async () => 
   assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'incomplete'));
 });
 
-test('IDAT image data interrupted by another chunk is damage, while split fdAT data may span ancillary chunks', async () => {
+test('image data interrupted by another chunk is damage, while adjacent split data is valid', async () => {
   const frame = { width: 4, height: 4, data: solid(4, 4, red), delayNum: 500, split: true };
   const other = { width: 4, height: 4, data: solid(4, 4, red), delayNum: 500 };
   const text = pngChunk('tEXt', new TextEncoder().encode('Author\0demo'));
@@ -91,7 +91,7 @@ test('IDAT image data interrupted by another chunk is damage, while split fdAT d
   const damaged = await decodeApng(interruptedIdat);
   assert.equal(damaged.frames.length, 2);
   assert.equal(damaged.truncated, true);
-  assert.ok(damaged.notes.some((n) => n.includes('IDAT') && n.includes('interrupted')), damaged.notes.join(' | '));
+  assert.ok(damaged.notes.some((n) => n.includes('interrupted')), damaged.notes.join(' | '));
   const damagedFile = join(OUT, 'interrupted-idat.png');
   writeFileSync(damagedFile, interruptedIdat);
   const damagedRun = runCli([damagedFile, '--json']);
@@ -101,15 +101,16 @@ test('IDAT image data interrupted by another chunk is damage, while split fdAT d
   const goodFdat = makeApngRgba(4, 4, [frame, other], { separateDefault: true, defaultImage: solid(4, 4, blue) });
   assert.equal((await decodeApng(goodFdat)).truncated, false, 'adjacent split fdAT control');
   const interruptedFdat = insertAfterChunk(goodFdat, 'fdAT', 0, text);
-  const healthy = await decodeApng(interruptedFdat);
-  assert.equal(healthy.frames.length, 2);
-  assert.equal(healthy.truncated, false);
-  assert.ok(!healthy.notes.some((n) => n.includes('interrupted')), healthy.notes.join(' | '));
-  const healthyFile = join(OUT, 'interrupted-fdat.png');
-  writeFileSync(healthyFile, interruptedFdat);
-  const healthyRun = runCli([healthyFile, '--json']);
-  assert.equal(healthyRun.code, 0, healthyRun.stdout + healthyRun.stderr);
-  assert.equal(JSON.parse(healthyRun.stdout).complete, true);
+  // Chromium ends the frame's picture at the text chunk and leaves the rest transparent, which can flash.
+  const stopped = await decodeApng(interruptedFdat);
+  assert.equal(stopped.frames.length, 2);
+  assert.equal(stopped.truncated, true);
+  assert.ok(stopped.notes.some((n) => n.includes('interrupted')), stopped.notes.join(' | '));
+  const stoppedFile = join(OUT, 'interrupted-fdat.png');
+  writeFileSync(stoppedFile, interruptedFdat);
+  const stoppedRun = runCli([stoppedFile, '--json']);
+  assert.equal(stoppedRun.code, 2, stoppedRun.stdout + stoppedRun.stderr);
+  assert.equal(JSON.parse(stoppedRun.stdout).complete, false);
 });
 
 test('a damaged ancillary chunk still interrupts a physical IDAT run', async () => {
@@ -122,7 +123,7 @@ test('a damaged ancillary chunk still interrupts a physical IDAT run', async () 
   const decoded = await decodeApng(damagedCrc);
   assert.equal(decoded.frames.length, 2);
   assert.equal(decoded.truncated, true);
-  assert.ok(decoded.notes.some((n) => n.includes('IDAT') && n.includes('interrupted')), decoded.notes.join(' | '));
+  assert.ok(decoded.notes.some((n) => n.includes('interrupted')), decoded.notes.join(' | '));
 
   const file = join(OUT, 'interrupted-idat-bad-crc.png');
   writeFileSync(file, damagedCrc);
@@ -133,7 +134,7 @@ test('a damaged ancillary chunk still interrupts a physical IDAT run', async () 
   assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'incomplete'));
 });
 
-test('text between split fdAT parts of the last frame is healthy and every frame is screened', async () => {
+test('a flash is still found when text stands between split fdAT parts of the last frame', async () => {
   const frames = Array.from({ length: 8 }, (_, i) => ({
     width: 200,
     height: 200,
@@ -146,15 +147,15 @@ test('text between split fdAT parts of the last frame is healthy and every frame
   const bytes = insertAfterChunk(good, 'fdAT', 7, text);
   const decoded = await decodeApng(bytes);
   assert.equal(decoded.frames.length, 8);
-  assert.equal(decoded.truncated, false);
+  assert.equal(decoded.truncated, true);
   assert.deepEqual(px(decoded.frames[7], 200, 0, 0), [0, 0, 0, 255]);
 
-  const file = join(OUT, 'healthy-split-last-fdat.png');
+  const file = join(OUT, 'interrupted-last-fdat.png');
   writeFileSync(file, bytes);
   const r = runCli([file, '--json']);
   assert.equal(r.code, 1, r.stdout + r.stderr);
   const rep = JSON.parse(r.stdout);
-  assert.equal(rep.complete, true);
+  assert.equal(rep.complete, false);
   assert.equal(rep.verdict, 'fail');
   assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'general-flash'));
 });

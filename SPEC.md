@@ -323,10 +323,10 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   stream cannot expand beyond the picture being decoded. Bytes after the end of the zlib stream are ignored, as the
   PNG text says; a stream that ends too early is damaged. When deflate data inflates fully but its Adler checksum is
   wrong, Chromium, Firefox and WebKit still show the inflated picture, so Stillfield screens that picture and counts
-  the frame as damaged; the same checksum damage in a separate default image is damage too. Only IDAT chunks must be
-  consecutive: IDAT data interrupted by any other chunk, whole or damaged, leaves the file incomplete. fdAT parts are
-  joined by their sequence numbers, so a text chunk between them is valid. Frames are composed in the
-  order browsers use: the canvas
+  the frame as damaged; the same checksum damage in a separate default image is damage too. IDAT or fdAT data
+  interrupted by any other chunk, whole or damaged, leaves the file incomplete. The standard asks this only of IDAT
+  and lets another chunk stand between fdAT parts, but Chromium ends the frame's picture there and leaves the rest
+  transparent, which can flash. Frames are composed in the order browsers use: the canvas
   starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
   restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
   The flattened result is composited over `--background` (default white) for screening.

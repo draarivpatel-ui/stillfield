@@ -871,7 +871,8 @@ test('a PNG link through a linked folder resolves path parts in order', () => {
   git('commit', '-qm', 'release layout');
   const base = git('rev-parse', 'HEAD');
   symlinkSync('current/../trailer.png', join(dir, 'poster.png'));
-  git('add', 'poster.png');
+  symlinkSync('releases/v2/..', join(dir, 'folder.png'));
+  git('add', 'poster.png', 'folder.png');
   git('commit', '-qm', 'poster link');
   const head = git('rev-parse', 'HEAD');
   git('checkout', '-q', base);
@@ -880,7 +881,8 @@ test('a PNG link through a linked folder resolves path parts in order', () => {
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL poster\.png/);
-  assert.doesNotMatch(r.stdout, /PASS poster\.png|NOT SCREENED|No changed media files/);
+  assert.match(r.stdout, /::warning file=folder\.png,title=stillfield could not screen::[^\n]*symbolic link/);
+  assert.doesNotMatch(r.stdout, /PASS poster\.png|No changed media files/);
   assert.match(r.output, /verdict=fail/);
 
   const reversed = 'png mp4 mov m4v webm mkv avi gif apng';

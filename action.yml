@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files. With the default list, still AVIF and HEIF or HEIC photos are skipped under `.png`, `.apng` or `.webp`. Sound-only MP4, MOV, 3GP, AVI, WebM, MKA and M4A files are skipped when ffprobe finds no video stream. Complete one-picture GIFs are skipped. Moving GIF, WebM, Matroska, AVI, AVIF and HEIC sequence bytes are screened. So are MP4, MOV, M4V and 3GP bytes with an `ftyp` box. MPEG-TS, FLV and a MOV without `ftyp` are not looked at. An animated PNG is checked under `.png` or `.apng`; under `.webp` it only gets a warning. An animated or doubtful WebP file with a `.webp` name also only gets a warning.
+    description: File extensions treated as media when finding changed files. With the default list, `.png`, `.apng` and `.webp` files are judged by what is inside, so still pictures and files with no video found are skipped without a message, moving ones are checked, and a few kinds are not recognised or cannot be checked yet (see README.md).
     required: false
     default: 'mp4 mov m4v webm mkv avi gif apng png webp'
   area:

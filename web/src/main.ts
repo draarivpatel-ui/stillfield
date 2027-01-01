@@ -2,6 +2,7 @@
 import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS, isWebp, webpAnimationState, webpNotCheckedMessage } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
+import { formatMarkers } from '../../src/core/markers.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartSize } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
@@ -1191,6 +1192,15 @@ function setup(): void {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `${current.name.replace(/[^\w.-]+/g, '_')}.stillfield.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $('download-markers').addEventListener('click', () => {
+    if (!current) return;
+    const blob = new Blob([formatMarkers([current.before], 'srt')], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${current.name.replace(/[^\w.-]+/g, '_')}.markers.srt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });

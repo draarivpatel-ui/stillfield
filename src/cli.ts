@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
+import { formatMarkers, markerFormatForPath, type MarkerFormat } from './core/markers.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
@@ -28,6 +29,8 @@ Options
   --json                 print reports as JSON (stillfield/report@1; inputs not screened use stillfield/not-screened@1)
   --sarif <file>         also write SARIF 2.1.0 results ("-" for stdout)
   --out <file>           also write the JSON report to a file
+  --markers <file>       also write failure stretches as .srt subtitles or a DaVinci Resolve .edl marker file;
+                         with several inputs, one file is written for each as <file>.N.<input name>.srt or .edl
   --timeline             include the per frame timeline in JSON output
   --display <WxH>        size the content is shown at, CSS px; or native, fullscreen, auto (default auto:
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
@@ -86,6 +89,29 @@ function realFolder(path: string): string {
   return existsSync(folder) ? realpathSync.native(folder) : resolve(folder);
 }
 
+/** Name one output in a batch. The positional number keeps same-named inputs from sharing a path. */
+function markerOutputPath(given: string, input: string, index: number, count: number): string {
+  if (count === 1) return given;
+  const ext = given.slice(-4);
+  return `${given.slice(0, -4)}.${index + 1}.${markerInputLabel(input)}${ext}`;
+}
+
+function markerInputLabel(input: string): string {
+  let name = '';
+  if (isUrl(input)) {
+    try {
+      const url = new URL(input);
+      name = basename(decodeURIComponent(url.pathname)) || url.hostname;
+    } catch {
+      name = 'page';
+    }
+  } else {
+    name = basename(input);
+  }
+  name = name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._ -]+/g, '_').trim();
+  return name || 'input';
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals: inputs } = parseArgs({
     args: argv,
@@ -94,6 +120,7 @@ async function main(argv: string[]): Promise<number> {
       json: { type: 'boolean' },
       sarif: { type: 'string' },
       out: { type: 'string' },
+      markers: { type: 'string' },
       timeline: { type: 'boolean' },
       display: { type: 'string' },
       viewport: { type: 'string' },
@@ -126,6 +153,8 @@ async function main(argv: string[]): Promise<number> {
   if (values.fix && values['max-seconds'] !== undefined) throw new Error('--max-seconds cannot be used with --fix');
   const fixOut = values['fix-out'];
   if (values.out === '') throw new Error('--out needs a filename, such as --out report.json');
+  if (values.markers === '') throw new Error('--markers needs a filename ending in .srt or .edl');
+  const markerFormat: MarkerFormat | undefined = values.markers === undefined ? undefined : markerFormatForPath(values.markers);
   if (values.sarif === '') throw new Error('--sarif needs a filename, such as --sarif report.sarif, or - for stdout');
   if (!inputs.length) {
     console.error(HELP);
@@ -165,6 +194,8 @@ async function main(argv: string[]): Promise<number> {
   const fixCount = outputs.length;
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  const markerOutputs = values.markers && markerFormat ? inputs.map((input, index) => markerOutputPath(values.markers!, input, index, inputs.length)) : [];
+  outputs.push(...markerOutputs);
   // A sequence names a directory, but each frame is an input too.
   if (outputs.length) {
     for (const input of inputs) {
@@ -225,6 +256,7 @@ async function main(argv: string[]): Promise<number> {
   /** One entry per input, whether it produced a report or could not be screened: written by --json and by --out. */
   const jsonOut: unknown[] = [];
   const inputErrors: NotScreened[] = [];
+  const markerReports: { index: number; report: Report }[] = [];
   /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
   let toolMissing = false;
   const screened = values.fix ? null : screenMany(inputs, opts);
@@ -276,6 +308,7 @@ async function main(argv: string[]): Promise<number> {
         jsonOut.push(strip(report, values.timeline));
         if (!values.json) printText(values.quiet ? quietLine(report, opts.loop) : formatText(report, { color }));
       }
+      if (markerFormat) markerReports.push({ index, report });
       if (report.verdict === 'fail' || (values.strict && report.verdict === 'warn')) code = Math.max(code, 1);
       if (values.fix && reports[reports.length - 1].wcag231 === 'fail') code = Math.max(code, 1);
       // the file could not be read in full and the part read had no failure: that is "could not run", not a pass
@@ -294,12 +327,14 @@ async function main(argv: string[]): Promise<number> {
       code = 2;
     }
   }
-  function writeReport(path: string, data: string): void {
-    if (refused.has(path)) return;
+  function writeReport(path: string, data: string): boolean {
+    if (refused.has(path)) return false;
     try {
       writeFileSync(checkedOutput(path), data);
+      return true;
     } catch (e) {
       reportError(path, e);
+      return false;
     }
   }
   const single = inputs.length === 1 && jsonOut.length === 1;
@@ -309,6 +344,20 @@ async function main(argv: string[]): Promise<number> {
     const s = JSON.stringify(toSarif(reports, process.cwd(), inputErrors), null, 2);
     if (values.sarif === '-') console.log(s);
     else writeReport(values.sarif, s);
+  }
+  if (values.markers && markerFormat) {
+    for (const item of markerReports) {
+      const path = markerOutputs[item.index];
+      const data = formatMarkers([item.report], markerFormat);
+      if (!writeReport(path, data)) continue;
+      const count = item.report.reasons.filter((x) => x.level === 'fail' && x.start !== undefined && x.end !== undefined).length;
+      const what = count ? `${count} failure ${count === 1 ? 'stretch' : 'stretches'}` : 'no failure markers';
+      console.error(inputs.length === 1
+        ? `stillfield: ${what} written to ${path}`
+        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}`);
+    }
+    const missing = inputs.length - markerReports.length;
+    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because it was not screened`);
   }
   return code;
 }

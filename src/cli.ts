@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -12,17 +12,17 @@ import { ToolMissingError } from './node/ffmpeg.ts';
 import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { parseCrop } from './node/crop.ts';
-import { cropInputError, isMediaAddress, isUrl, parseDisplay, pngFiles } from './node/sources.ts';
+import { cropInputError, isApng, isMediaAddress, isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
-Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
+Screens video, GIFs, animated PNGs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
 It screens; it does not certify. Not medical advice.
 
 Usage
   stillfield <file-or-url>... [options]
 
 Input
-  video (any format ffmpeg reads), .gif, a folder of .png frames, an http(s) URL or a local .html file
+  video (any format ffmpeg reads), .gif, .png or .apng (animated PNG), a folder of .png frames, an http(s) URL or a local .html file
 
 Options
   --json                 print reports as JSON (stillfield/report@1; inputs not screened use stillfield/not-screened@1)
@@ -40,8 +40,8 @@ Options
   --duration <s>         seconds to record a web page (default 10)
   --max-seconds <n>      screen at most this many seconds of a video (not with --fix); a partial screen is incomplete
   --settle <s>           seconds to let a web page settle first (default 1)
-  --no-loop              screen a GIF once instead of looping it
-  --background <hex>     colour behind transparent pixels (default ffffff; a GIF that passes is checked over 000000 too)
+  --no-loop              screen a GIF or APNG once instead of looping it
+  --background <hex>     colour behind transparent pixels (default ffffff; a GIF or APNG that passes is checked over 000000 too)
   --red-floor <n>        linear R+G+B under which colours count as black for the red test (default 0.01)
   --strict               exit 1 on warnings too
   --no-color             plain text
@@ -233,9 +233,18 @@ async function main(argv: string[]): Promise<number> {
       let report: Report;
       if (!screened) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
+        let animatedPng = false;
+        if (/\.a?png$/i.test(input) && existsSync(input)) {
+          try {
+            animatedPng = isApng(readFileSync(input));
+          } catch {
+            animatedPng = false;
+          }
+        }
         if (
           /^file:\/\//i.test(input) ||
-          /\.(?:html?|a?png|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          /\.(?:html?|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          (/\.a?png$/i.test(input) && !animatedPng) ||
           statSync(input).isDirectory()
         ) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
@@ -309,7 +318,7 @@ function strip(r: Report, timeline?: boolean): Report {
 }
 
 function quietLine(r: Report, loop: boolean): string {
-  const once = !loop && r.media.kind === 'gif' && r.media.frames > 1;
+  const once = !loop && (r.media.kind === 'gif' || r.media.kind === 'apng') && r.media.frames > 1;
   const crop = r.settings.crop ? ` (crop ${r.settings.crop.width}x${r.settings.crop.height} at ${r.settings.crop.x},${r.settings.crop.y} only)` : '';
   return `${r.verdict.toUpperCase()} ${r.media.source}${once ? ' (screened once)' : ''}${crop}`;
 }

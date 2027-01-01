@@ -6,6 +6,8 @@ import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OUT, writeClip, writePngFolder, writeSpatialClip, writeWhiteFlashGif } from './helpers.ts';
+import { makeApngRgba, solid } from './apng-media.ts';
+import { PNG } from 'pngjs';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
 
@@ -77,13 +79,21 @@ test('changed files mode: screens only media added by the last commit of a pull 
   g('add', '.');
   g('commit', '-qm', 'base');
   copyFileSync(await writeClip('pass-small-4hz', '.mp4'), join(dir, 'new.mp4'));
+  writeFileSync(join(dir, 'anim.png'), makeApngRgba(8, 8, [
+    { width: 8, height: 8, data: solid(8, 8, [255, 0, 0, 255]), delayNum: 500 },
+    { width: 8, height: 8, data: solid(8, 8, [127, 127, 127, 255]), delayNum: 500 },
+  ]));
+  const still = new PNG({ width: 8, height: 8 });
+  writeFileSync(join(dir, 'still.png'), PNG.sync.write(still));
   writeFileSync(join(dir, 'notes.txt'), 'not media');
   g('add', '.');
   g('commit', '-qm', 'pr');
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /PASS new\.mp4/);
+  assert.match(r.stdout, /PASS anim\.png/);
   assert.doesNotMatch(r.stdout, /old\.mp4/);
+  assert.doesNotMatch(r.stdout, /still\.png/);
   assert.match(r.output, /verdict=pass/);
 });
 

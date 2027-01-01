@@ -7,7 +7,7 @@ import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
-import { isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
+import { isApng, isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -116,6 +116,19 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
+/** In changed file mode a .png counts only when its bytes really are an APNG; static PNG assets stay out. */
+function changedPngIsApng(file: string, eventHead?: string): boolean {
+  try {
+    if (eventHead) {
+      const r = spawnSync('git', ['show', `${eventHead}:${file}`], { maxBuffer: 64 << 20 });
+      return r.status === 0 && isApng(r.stdout);
+    }
+    return isApng(readFileSync(file));
+  } catch {
+    return true; // Let screening itself report a file that cannot be read.
+  }
+}
+
 function checkoutHasCommit(sha: string): boolean {
   for (const rev of ['HEAD', 'HEAD^2']) {
     const r = spawnSync('git', ['rev-parse', rev], { encoding: 'utf8' });
@@ -175,7 +188,7 @@ function rate(channel: Report['general']): string {
 }
 
 async function main(): Promise<number> {
-  const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
+  const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif apng png').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
   const area = (env('INPUT_AREA', 'wcag') || 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`area must be wcag, understanding or frame (got "${area}")`);
@@ -183,11 +196,12 @@ async function main(): Promise<number> {
   const failOn = env('INPUT_FAIL_ON', 'fail') || 'fail';
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
   const payload = patterns.length ? {} : eventPayload();
-  const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts, payload);
+  let files = patterns.length ? explicitFiles(patterns) : changedFiles(exts, payload);
   const eventHead: string | undefined = !patterns.length && env('GITHUB_EVENT_NAME').startsWith('pull_request') && payload.pull_request?.base?.sha && payload.pull_request?.head?.sha
     ? payload.pull_request.head.sha
     : undefined;
   const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
+  if (!patterns.length) files = files.filter((f) => extname(f).toLowerCase() !== '.png' || changedPngIsApng(f, materializeHead ?? eventHead));
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
     if (sameFile(file, sarifPath)) return true;

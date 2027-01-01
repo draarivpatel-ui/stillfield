@@ -1,5 +1,5 @@
 name: Stillfield
-description: Screens videos and GIFs changed in a pull request for flashing over the WCAG 2.2 SC 2.3.1 thresholds. A screen, not a certification.
+description: Screens videos, GIFs and animated PNGs changed in a pull request for flashing over the WCAG 2.2 SC 2.3.1 thresholds. A screen, not a certification.
 branding:
   icon: eye
   color: orange
@@ -9,9 +9,9 @@ inputs:
     required: false
     default: ''
   extensions:
-    description: File extensions treated as media when finding changed files.
+    description: File extensions treated as media when finding changed files. PNG files are checked for animation before screening.
     required: false
-    default: 'mp4 mov m4v webm mkv avi gif'
+    default: 'mp4 mov m4v webm mkv avi gif apng png'
   area:
     description: Area rule, wcag (25% of any 341 x 256 CSS px field), understanding (87,296 CSS px) or frame (25% of the frame).
     required: false

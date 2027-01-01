@@ -221,7 +221,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) is a picture
   of steady stripes in the frames and is not seen. The report says when a video is interlaced.
 - When Stillfield samples (page capture, the web page seeking a video), rates under 20 fps can hide fast flashing
-  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs and PNG files the frames are the
+  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs, APNGs and PNG files the frames are the
   content, so a low frame rate is only noted (`info`).
 
 ## 6. Media handling
@@ -283,9 +283,42 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).
+- **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. The reader checks the
+  PNG signature, acTL before the first image data, increasing sequence numbers, frame bounds and the declared frame count.
+  A bad CRC in a critical PNG chunk is damage. A bad CRC in an APNG control or data chunk is decoded leniently when
+  the structure is still readable, because at least one browser still shows that animation; it always carries a note and an
+  incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks and bytes after IEND are ignored with
+  notes. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
+  data. A 16 bit sample is reduced to its high byte, the behaviour of Chromium's PNG decoder and WebKit; Firefox
+  scales instead, so one-step differences are possible there. gAMA, iCCP, sRGB and cICP are treated exactly as they
+  are for still PNG input: the numeric samples are used as sRGB and no extra colour transform is applied. The default image is decoded as the first animation
+  frame only when the first fcTL comes before IDAT, as the PNG third edition specifies; otherwise it is skipped.
+  Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib
+  stream cannot expand beyond the picture being decoded. Frames are composed in the order browsers use: the canvas
+  starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
+  restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
+  The flattened result is composited over `--background` (default white) for screening.
+  The timing rule is the browser rule: the fractional delay is read in whole milliseconds, values from 0 through 10
+  ms play as 100 ms, and delay_den 0 means 100 as the specification says. This is checked against real browsers and
+  noted in the report. `num_plays` means the total number of plays, with 0 for ever (unlike a GIF loop count, which
+  counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
+  a finite animation is never played more times than its own count. Transparent APNGs get the same second screen
+  over `#000000` as transparent GIFs.
+  Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
+  number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is
+  incomplete instead. A frame count that does not match the file, a missing IEND or a broken frame stays incomplete
+  instead: frames up to the declared count are screened, extra frames are left unplayed as browsers do, a compressed
+  frame that is corrupt, short or long is counted as damaged and its rectangle is shown as transparent, and the
+  warning never permits a plain pass. Node screening uses the same fixed 256 MiB decoded frame memory budget as GIF
+  (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for larger animations. The web page materialises at most
+  that much decoded APNG picture memory; past it the file is incomplete with a plain message. The canvas is capped
+  at 2^24 pixels in both places. A browser without DecompressionStream cannot check an animated PNG on the page and
+  is told to use the command line. Compressed input bytes, frame metadata, analyzer times and timelines still grow
+  with input length, as they do for GIF.
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
-  over `--background` (default white), as GIFs are. Animated PNG (APNG) files are refused with exit 2: the PNG
-  decoder reads only their first image, so screening them would miss the animation.
+  over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
+  exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
+  is detected by its chunks, not by its extension.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or
@@ -373,7 +406,7 @@ of the written file names the labels written.
 
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
-not be read in full or is a single frame GIF, writes to a temporary file of its own next to the output and moves it
+not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, writes to a temporary file of its own next to the output and moves it
 into place only after it was written and screened (a failure deletes only that temporary file), says when the
 written file could not be screened in full (exit 2), copies MP4 friendly
 audio and re-encodes other audio to AAC, and keeps a GIF's loop count (a GIF that plays once is written to play

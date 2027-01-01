@@ -120,6 +120,22 @@ function localPath(file: string): string {
   return file.startsWith('-') ? `./${file}` : file;
 }
 
+/**
+ * First presentation time among the video's first packets. ffmpeg's Matroska demuxer reports stream start_time
+ * as zero when another stream starts earlier, so the packet timestamps are the only honest start for those files.
+ * Sixty-four packets cover ordinary B-frame reordering without reading the whole file.
+ */
+function firstVideoPacketStart(file: string, streamIndex: number): number | null {
+  const r = spawnSync(
+    bin('ffprobe'),
+    ['-v', 'error', '-select_streams', String(streamIndex), '-show_entries', 'packet=pts_time', '-read_intervals', '%+#64', '-of', 'csv=p=0', localPath(file)],
+    { encoding: 'utf8', maxBuffer: 1 << 20 },
+  );
+  if (r.error || r.status !== 0) return null;
+  const times = r.stdout.trim().split('\n').filter(Boolean).map(Number).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
 export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
@@ -150,29 +166,55 @@ export function probe(file: string): Probe {
     .map((s: { codec_name?: string }) => s.codec_name ?? '');
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  const videoStartTime = Number(v.start_time) || 0;
-  // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
-  const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
+  let videoStartTime = Number(v.start_time) || 0;
+  const matroskaFamily = j.format?.format_name?.includes('matroska');
+  if (matroskaFamily) {
+    const packetStart = firstVideoPacketStart(file, v.index ?? 0);
+    if (packetStart !== null) videoStartTime = packetStart;
+  }
+  // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION; mkvmerge writes
+  // its length. Matroska tag names can carry a language suffix, so compare their base names.
+  const tagValue = (tags: Record<string, string> | undefined, name: string): string | undefined => {
+    for (const [k, val] of Object.entries(tags ?? {})) {
+      const upper = k.toUpperCase();
+      if (upper === name || upper.startsWith(`${name}-`)) return val;
+    }
+    return undefined;
+  };
+  const streamTags = v.tags as Record<string, string> | undefined;
+  const formatTags = j.format?.tags as Record<string, string> | undefined;
+  const tag = /^(\d+):(\d+):([\d.]+)$/.exec(tagValue(streamTags, 'DURATION') ?? '');
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
-  const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
-  const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
+  const formatEncoder = formatTags?.ENCODER ?? formatTags?.encoder;
+  const ffmpegMatroska = matroskaFamily && /^Lavf/.test(formatEncoder ?? '');
+  // mkvmerge dates fresh statistics tags at the container's own writing time. A later ffmpeg remux can copy
+  // the tags, but then their date is old or the container has no date; those stale statistics do not make
+  // ffmpeg's rewritten end tag a length. (mkvtoolnix, "Track statistics tags".)
+  const statisticsDate = Date.parse((tagValue(streamTags, '_STATISTICS_WRITING_DATE_UTC') ?? '').replace(' ', 'T') + 'Z');
+  const containerDate = Date.parse(tagValue(formatTags, 'CREATION_TIME') ?? '');
+  const freshStatistics = Number.isFinite(statisticsDate) && Number.isFinite(containerDate) && Math.abs(statisticsDate - containerDate) <= 1500;
   const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
-  const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
-  // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
-  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  // When the start is past the stated end, the number cannot be an end at all; it is already a length.
+  const endDuration = tagDuration - videoStartTime;
+  const taggedDuration = freshStatistics ? tagDuration : ffmpegMatroska && endDuration > 0 ? endDuration : tagDuration;
+  // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length,
+  // so an understood DURATION tag wins there.
+  const streamDuration = Number(v.duration);
   const videoDuration =
-    Number.isFinite(streamDuration) && streamDuration > 0
-      ? streamDuration
-      : Number.isFinite(taggedDuration) && taggedDuration > 0
-        ? taggedDuration
-        : frames && fps
-          ? frames / fps
-          : !hasAudio && Number(j.format?.duration) > 0
-            ? Number(j.format.duration)
-            : null;
+    matroskaFamily && Number.isFinite(taggedDuration) && taggedDuration > 0
+      ? taggedDuration
+      : Number.isFinite(streamDuration) && streamDuration > 0
+        ? streamDuration
+        : Number.isFinite(taggedDuration) && taggedDuration > 0
+          ? taggedDuration
+          : frames && fps
+            ? frames / fps
+            : !hasAudio && Number(j.format?.duration) > 0
+              ? Number(j.format.duration)
+              : null;
   return {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,

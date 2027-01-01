@@ -859,6 +859,37 @@ test('a changed PNG symlink is followed inside a missing pull request head', () 
   assert.match(r.output, /verdict=fail/);
 });
 
+test('a PNG link through a linked folder resolves path parts in order', () => {
+  const dir = join(OUT, 'action-commit-linked-folder-png');
+  const git = initOneCommitRepo(dir);
+  mkdirSync(join(dir, 'releases', 'v2'), { recursive: true });
+  writeFileSync(join(dir, 'releases', 'v2', 'keep.txt'), 'keep');
+  writeFileSync(join(dir, 'trailer.png'), staticPngBytes());
+  writeFileSync(join(dir, 'releases', 'trailer.png'), flashingApngBytes());
+  symlinkSync('releases/v2', join(dir, 'current'));
+  git('add', '.');
+  git('commit', '-qm', 'release layout');
+  const base = git('rev-parse', 'HEAD');
+  symlinkSync('current/../trailer.png', join(dir, 'poster.png'));
+  git('add', 'poster.png');
+  git('commit', '-qm', 'poster link');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', base);
+  const event = writePrEvent(dir, base, head);
+
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL poster\.png/);
+  assert.doesNotMatch(r.stdout, /PASS poster\.png|NOT SCREENED|No changed media files/);
+  assert.match(r.output, /verdict=fail/);
+
+  const reversed = 'png mp4 mov m4v webm mkv avi gif apng';
+  const strict = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_EXTENSIONS: reversed });
+  assert.equal(strict.code, 1, strict.stdout + strict.stderr);
+  assert.match(strict.stdout, /FAIL poster\.png/);
+  assert.doesNotMatch(strict.stdout, /PASS poster\.png/);
+});
+
 test('a changed PNG symlink missing from the Git objects is named as not screened', () => {
   const dir = join(OUT, 'action-commit-dangling-png-link');
   const c = changedFileCase(dir, 'poster.png', (path) => symlinkSync('missing-target.png', path));

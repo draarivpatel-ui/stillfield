@@ -1,7 +1,7 @@
 // GIF decoding (disposal, looping, delays) and the browser delay assumption checked in Chromium.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import { decodeGif, loopGifFrames, FlashAnalyzer } from '../src/core/index.ts';
@@ -400,6 +400,17 @@ test('a transparent GIF warning over black beats a pass over white', () => {
   assert.equal(auto.report.verdict, 'warn', auto.output);
   assert.equal(auto.code, 1, auto.output);
   assert.ok(auto.report.media.notes.some((n: string) => n.includes('#000000')), auto.report.media.notes.join(' | '));
+
+  const sarifFile = join(OUT, 'transparent-warning.sarif');
+  const sarifRun = runCli([file, '--strict', '--json', '--sarif', sarifFile]);
+  assert.equal(sarifRun.code, 1, sarifRun.stdout + sarifRun.stderr);
+  const sarif = JSON.parse(readFileSync(sarifFile, 'utf8'));
+  const result = sarif.runs[0].results.find((x: { ruleId: string }) => x.ruleId === 'flash-on-dark-background');
+  assert.ok(result, JSON.stringify(sarif.runs[0].results));
+  assert.equal(result.level, 'warning');
+  assert.match(result.message.text, /passes over white but warns over a dark background/);
+  const rule = sarif.runs[0].tool.driver.rules[result.ruleIndex];
+  assert.equal(rule.shortDescription.text, 'A transparent animated image passes or does not fail over white but warns or fails over a dark background (#000000).');
 });
 
 test('still transparent sticker passes without flash-on-dark-background', () => {

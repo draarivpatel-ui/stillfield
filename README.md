@@ -90,8 +90,7 @@ the content was not screened.
 One input writes one JSON object. Several inputs write an array with one entry for each input, in input order. A
 screened input has schema `stillfield/report@1`, and with `--fix` such a report under `before` and `after`. An input that could not be screened at all has schema
 `stillfield/not-screened@1` with `source` and `error`. It has no `verdict`, `wcag231` or `complete` field, because no
-screen ran. A not-screened input that is only a warning carries `level: "warning"`; otherwise the level is an error and the field is omitted.
-SARIF writes the same input as a result with rule `not-screened` and the matching level.
+screen ran. SARIF writes the same input as a result with rule `not-screened`, as an error unless the input was only warned about.
 
 ### GitHub Action
 

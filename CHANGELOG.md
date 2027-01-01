@@ -15,7 +15,7 @@ BT.470 gamma 2.2 and 2.8 transfer labels no longer stop `--fix`; the encoder is 
 A fragmented MP4 whose first fragment box is cut off is now incomplete, including when the first pictures were in the initial movie table.
 HDR light hidden behind fully transparent pixels no longer causes an HDR warning; partly transparent light counts only by how much can be seen.
 A reduced MOV written by ffmpeg's fallback MPEG-4 encoder no longer stretches the brightness of a full range source, and its colour note is checked against the written file and a decoded frame.
-The web page reads the timing of the video track expected to be shown. With several video tracks it warns when it cannot confirm that track, so it never gives a clean pass from uncertain timing.
+The web page reads the timing of the video track expected to be shown. With several video tracks in an MP4 or MOV it warns when it cannot confirm that track, also when the browser marks more than one as selected, so it never gives a clean pass from uncertain timing.
 A JPEG or PNG cover that ffmpeg stores in an MP4 as a track of its own is not counted as a second video.
 With ffmpeg 8.0, HDR and wide gamut 4:2:0 video shown at its own height (`--display native`, `--crop`, `--fix`) is no longer read with wrong colours, which hid red flashes and gave `--fix` copies wrong colours.
 A segment index that lists media bytes past the end of a fragmented MP4 now makes the command incomplete even when the file stops exactly at a box boundary.

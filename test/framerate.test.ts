@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, lastMdat } from './helpers.ts';
 import { passthroughArgs } from '../src/node/ffmpeg.ts';
-import { cutShort, detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate, mp4Rate, shownTrackId } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -1444,4 +1444,13 @@ test('an MP4 with several video tracks times the enabled track and marks the cho
   assert.ok(Math.abs(rate.fps - 90) < 0.02, `the enabled 90 fps track should be timed, got ${rate.fps}`);
   assert.equal(rate.videoTracks, 2);
   assert.equal(rate.trackCertain, false, 'without a browser track ID the shown track is not certain');
+});
+
+test('only one selected track names the track a browser shows', () => {
+  assert.equal(shownTrackId(), undefined, 'a browser without a list');
+  assert.equal(shownTrackId([]), undefined);
+  assert.equal(shownTrackId([{ id: '2', selected: false }]), '2', 'the only track');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: true }]), '2');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: false }]), undefined);
+  assert.equal(shownTrackId([{ id: '1', selected: true }, { id: '2', selected: true }]), undefined, 'WebKit marks every switched-on track');
 });

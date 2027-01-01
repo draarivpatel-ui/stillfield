@@ -206,7 +206,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
-- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one, the report warns and the file cannot pass cleanly.
+- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files

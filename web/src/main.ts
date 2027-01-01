@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { cutShort, detectFrameRate, type CutShort, type FrameRate } from './framerate.ts';
+import { cutShort, detectFrameRate, shownTrackId, type CutShort, type FrameRate } from './framerate.ts';
 import { ownRateText } from './messages.ts';
 import { decodeVideo } from './decode.ts';
 import { FrameReader } from './seek.ts';
@@ -331,18 +331,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     // Browser video track lists are not implemented everywhere. When one exists, its selected numeric
     // ID lets the MP4 reader time and decode the same track the player shows; otherwise several tracks
     // leave that choice unconfirmed and the report must say so.
-    const trackList = (v as HTMLVideoElement & {
-      videoTracks?: { length: number; item?: (index: number) => { id?: string; selected?: boolean } | null; [index: number]: { id?: string; selected?: boolean } | undefined };
-    }).videoTracks;
-    let selectedTrack: string | undefined;
-    if (trackList) {
-      for (let i = 0; i < trackList.length; i++) {
-        const track = trackList.item?.(i) ?? trackList[i];
-        if (track?.selected) selectedTrack = track.id;
-      }
-      if (!selectedTrack && trackList.length === 1) selectedTrack = (trackList.item?.(0) ?? trackList[0])?.id;
-    }
-    const rate = await detectFrameRate(blob, decode, selectedTrack);
+    const trackList = (v as HTMLVideoElement & { videoTracks?: ArrayLike<{ id?: string; selected?: boolean }> }).videoTracks;
+    const rate = await detectFrameRate(blob, decode, shownTrackId(trackList));
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
     const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);

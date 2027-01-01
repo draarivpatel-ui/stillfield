@@ -340,6 +340,17 @@ function playableVideoTracks(moov: Uint8Array, allTraks: Box[]): Box[] {
 }
 
 /**
+ * The ID of the track a browser says it shows, or none when it does not say. WebKit marks every switched-on
+ * video track as selected and shows the first one, so several selected tracks name no single one.
+ */
+export function shownTrackId(tracks?: ArrayLike<{ id?: string; selected?: boolean }>): string | undefined {
+  const all = Array.from(tracks ?? []);
+  const selected = all.filter((track) => track.selected);
+  if (selected.length) return selected.length === 1 ? selected[0].id : undefined;
+  return all.length === 1 ? all[0].id : undefined;
+}
+
+/**
  * Which video track a player is expected to show. ffmpeg writes the default disposition as the only
  * enabled video track in MP4; when a browser exposes its own selected numeric track ID, that choice wins.
  * With several tracks and no browser confirmation the answer is useful but not certain.

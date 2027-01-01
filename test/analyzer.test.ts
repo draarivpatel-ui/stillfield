@@ -275,6 +275,22 @@ test('field mean restart after still rows matches a plain frame by frame calcula
   assert.equal(report.fieldMean, 'field');
 });
 
+
+test('ten pictures of 0.1 s are one second apart from floating point rounding', () => {
+  const width = 6;
+  const height = 6;
+  const frames = Array.from({ length: 10 }, () => new Uint8Array(width * height).fill(255));
+  const a = new FlashAnalyzer({ width, height, format: 'luminance', fps: 10, timeline: false });
+  let t = 0;
+  for (const frame of frames) {
+    a.push(frame, t);
+    t += 0.1;
+  }
+  const r = a.finish(t);
+  assert.equal(t < 1, true, 'the accumulated floating point end really is just below one second');
+  assert.ok(!r.reasons.some((x) => x.code === 'too-short'), JSON.stringify(r.reasons));
+});
+
 test('6 transitions in one second is at the limit, 7 fails', () => {
   // 10 fps: toggles on frames 1..6 then hold: transitions at 0.1 .. 0.6 s
   const six = [0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0];

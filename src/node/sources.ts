@@ -435,6 +435,10 @@ export function isApng(buf: Uint8Array): boolean {
 function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
   const buf = bytes ?? readFileSync(file);
+  if (isWebp(buf)) {
+    const state = webpAnimationState(buf);
+    if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+  }
   if (isApng(buf)) {
     throw new Error(
       `${basename(file)} is an animated PNG (APNG). Screen it as its own file; it cannot be one frame of a PNG folder.`,

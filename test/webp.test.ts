@@ -49,6 +49,18 @@ test('animated WebP is not checked by the command line, whatever its file extens
   }
 });
 
+test('animated WebP renamed as a PNG frame in a folder is named rather than read as a damaged PNG', () => {
+  const dir = join(OUT, 'webp-png-folder');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'frame01.png'), ANIMATED_WEBP);
+  const r = runCli([dir, '--json']);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const result = JSON.parse(r.stdout);
+  assert.equal(result.schema, 'stillfield/not-screened@1');
+  assert.equal(result.error, ANIMATED_WEBP_NOT_CHECKED);
+});
+
 test('a batch counts animated WebP as not screened and still screens the still WebP control', () => {
   const animated = writeInput('animated-batch.webp', ANIMATED_WEBP);
   const still = writeInput('still-control.webp', STILL_WEBP);

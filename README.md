@@ -50,7 +50,7 @@ The commands below use `stillfield`. If you did not run `npm link`, replace it w
 ```sh
 stillfield clip.mp4                         # text report, exit 1 on a failure
 stillfield intro.gif --json > report.json   # schema stillfield/report@1
-stillfield animation.png                  # animated PNG, detected by its chunks, not its extension
+stillfield animation.png                  # animated PNG, detected by its chunks, not just its extension
 stillfield frames/ --fps 60                 # a folder of PNG frames
 stillfield https://example.com --duration 10
 stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screens the written file
@@ -90,7 +90,8 @@ the content was not screened.
 One input writes one JSON object. Several inputs write an array with one entry for each input, in input order. A
 screened input has schema `stillfield/report@1`, and with `--fix` such a report under `before` and `after`. An input that could not be screened at all has schema
 `stillfield/not-screened@1` with `source` and `error`. It has no `verdict`, `wcag231` or `complete` field, because no
-screen ran. SARIF writes the same input as an error result with rule `not-screened`.
+screen ran. A not-screened input that is only a warning carries `level: "warning"`; otherwise the level is an error and the field is omitted.
+SARIF writes the same input as a result with rule `not-screened` and the matching level.
 
 ### GitHub Action
 
@@ -108,7 +109,9 @@ jobs:
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers, and the job says so.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. In changed file mode a pointer-only `.png` is named in a warning because it is not known whether it is animated; pointer-only GIF, APNG and video files remain errors.
+
+The Action now also looks at changed `.png` and `.apng` files. Static pictures are skipped. An animated PNG that flashes too fast now fails the job, and a damaged one gives exit 2. To leave them out, set `extensions` without png and apng. When `extensions: png` is set by hand, a static PNG can give `verdict=none` rather than 0.7.2's `pass`, because no screen ran; the exit code is 0 in both.
 
 Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. In changed file mode PNG files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with

@@ -143,6 +143,7 @@ add('mp4-v05-outoffset-nosound.mp4', () => {
   }
   return out;
 }, 'output_ts_offset 0.5, no sound');
+add('mp4-frag-elst-v3-a1.mp4', () => movish('mp4-frag-elst-v3-a1.mp4', 3, 1, ['-movflags', 'frag_keyframe', '-use_editlist', '1']), 'fragmented edit list try, sound 1, picture 3');
 add('mp4-frag-v2-nosound.mp4', () => {
   const plain = join(dir, 'fragmented-plain.mp4');
   const out = join(dir, 'mp4-frag-v2-nosound.mp4');

@@ -43,6 +43,12 @@ function firstCueTimes(srt: string): [number, number] {
   return [times[0], times[1]];
 }
 
+function firstFailureCueTimes(srt: string): [number, number] {
+  const block = srt.split(/\r?\n\r?\n/).find((x) => x.includes('Stillfield fail'));
+  assert.ok(block, srt);
+  return firstCueTimes(block);
+}
+
 test('a video whose picture starts late writes the times its player shows', async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(`${base}/index.html`);
@@ -71,7 +77,7 @@ test('a video-only MP4 with a late first picture writes the clock its own player
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download-markers')]);
   const path = join(OUT, 'downloaded-video-only-late-markers.srt');
   await download.saveAs(path);
-  const [start] = firstCueTimes(await readFile(path, 'utf8'));
+  const [start] = firstFailureCueTimes(await readFile(path, 'utf8'));
   assert.ok(Math.abs(start - playerFirst) < 0.15, `cue ${start}, browser player first picture ${playerFirst}`);
   await page.close();
 });

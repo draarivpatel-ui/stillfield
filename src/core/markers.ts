@@ -161,7 +161,7 @@ function cues(report: Report, context: MarkerContext = {}): Cue[] {
   const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
   entries.forEach((entry, index) => {
     let text = failText(entry, looping, timingUncertain);
-    if (!report.complete && index === firstFrameFailure) text += '; screen incomplete, markers cover only the part screened';
+    if (!report.complete && index === firstFrameFailure) text += '; screen incomplete; markers cover only the part screened';
     out.push({ start: Math.max(0, entry.start), end: Math.max(0, entry.end), text });
   });
   return out;

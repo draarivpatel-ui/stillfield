@@ -382,7 +382,7 @@ test('an incomplete screening says so inside the marker file', async () => {
   const out = join(OUT, 'partial-markers.srt');
   const r = runCli([file, '--markers', out, '--max-seconds', '1.2']);
   assert.equal(r.code, 1, r.stderr);
-  assert.match(readFileSync(out, 'utf8'), /Stillfield note: screen incomplete/);
+  assert.match(readFileSync(out, 'utf8'), /Stillfield fail: general flashes[^\n]*; screen incomplete; markers cover only the part screened/);
 });
 
 test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {

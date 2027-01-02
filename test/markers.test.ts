@@ -162,7 +162,7 @@ test('an incomplete note joins a failure that begins on the first frame', () => 
   const srt = formatMarkers(r, 'srt');
   assert.equal((srt.match(/-->/g) ?? []).length, 1, srt);
   assert.match(srt, /Stillfield fail: general flashes/);
-  assert.match(srt, /screen incomplete/);
+  assert.match(srt, /Stillfield fail: general flashes[^\n]*; screen incomplete; markers cover only the part screened/);
   const edl = formatMarkers(r, 'edl');
   assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
   assert.match(edl, /screen incomplete/);

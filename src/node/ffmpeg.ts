@@ -468,7 +468,7 @@ export function firstPictureContainerTime(file: string, info: Probe): number | u
   // Only showinfo's own lines: a title or file name can hold the same words.
   const m = /^\[Parsed_showinfo.*?\bpts:\s*(\S+)\s+pts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
   if (!m) return undefined;
-  // pts_time is rounded to six digits, which is up to 0.05 s off after hours on a transport stream's clock.
+  // Older ffmpeg rounds pts_time to six digits, which is up to 0.05 s off after hours on a transport stream's clock.
   const base = /^\[Parsed_showinfo.*?\bconfig in time_base:\s*(\d+\/\d+)/m.exec(r.stderr ?? '');
   const timeBase = base ? ratio(base[1]) : 0;
   const time = timeBase ? Number(m[1]) * timeBase : Number(m[2]);

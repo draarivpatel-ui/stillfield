@@ -4,6 +4,7 @@ import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
+import { ANIMATED_WEBP_NOT_CHECKED } from '../core/webp.ts';
 
 export class ToolMissingError extends Error {}
 
@@ -130,6 +131,9 @@ export function probe(file: string): Probe {
   if (r.error) throw notStarted(r.error);
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
   const j = JSON.parse(r.stdout);
+  const formatNames = String(j.format?.format_name ?? '').split(',');
+  const animatedWebp = formatNames.includes('webp_anim') || (j.streams || []).some((s: { codec_name?: string }) => s.codec_name === 'webp_anim');
+  if (animatedWebp) throw new Error(ANIMATED_WEBP_NOT_CHECKED);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
   // its first picture as a stream of one frame.
   const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
@@ -238,7 +242,7 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
-const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture|invalid as first byte of an EBML number|exceeds max length|exceeds containing master element|Invalid length|unknown length, yet|for which no syntax for parsing|Unknown-sized element|considered as invalid data|Invalid element\\s*$|\\bRead error|Error parsing frame sizes|Error parsing a (?:wavpack|prores) block)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
@@ -754,7 +758,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;

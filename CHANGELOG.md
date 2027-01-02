@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.1
+
+Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass. A file with stray filler bytes before its track list, as in one official Matroska test file, now gets the same answer, because Stillfield cannot tell there whether a part is missing.
+With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does.
+A length limit beyond the end of a video that was read to its end no longer claims that part of the file was skipped.
+After an animated PNG the page no longer names a `--fix` command that the command line refuses. It says that Stillfield cannot write a reduced flash animated PNG yet.
+The README now names the delayed-picture Matroska and WebM limit and a tested MP4 stream-copy workaround for some files.
+
+## 0.8.0
+
+Animated or doubtful WebP is now reported as not checked, because Stillfield could pass one without reading all of its animation. The command line and browser page refuse it, also under a video or picture name. The Action's automatic scan warns about an animated or doubtful WebP file with a `.webp` name, gives exit 2 for one named `.png` or `.apng`, and does not look at names outside its list, such as `.jpg`. A web address is screened as a page with a warning. Still WebP works as before, unless its sizes do not add up.
+
+Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. On the command line one is checked under a `.png` or `.apng` name; under any other name it is reported as not checked. The web page reads an animated PNG by its contents, under any name. When no background is given and the white screen does not fail, a transparent APNG is screened again over #000000, as a transparent GIF is; the worse result, including a warning, counts. Transparent GIFs now use that same worst-of-two rule, so a warning over either background is no longer hidden by a pass over the other. Memory for decoded pictures is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing. An animated PNG whose picture data is interrupted by another chunk is marked incomplete, because Chromium stops drawing the picture there. `--fix` on a transparent GIF that only warns over black now writes it flattened over #000000.
+A general flash failure now also says whether a measured whole search field or only a measured quarter of one flashed as a whole. The fact is measurement only and does not change the result.
+The Action also looks at changed `.png`, `.apng` and `.webp` files. With the default extension list, static pictures are skipped. A checked video or animation fails the job when it flashes fast enough over a large enough area at the size checked. A damaged PNG animation with no failure found gives exit 2. An animated PNG under another name of the default list, such as `.mp4`, is reported as not checked with exit 2; one named `.webp` only gets a warning. This scan does not look at names outside the list, such as `.jpg`. An animated or doubtful WebP renamed `.png` or `.apng` is refused as not checked. An animated or doubtful WebP file named `.webp` gets a warning, while a still `.webp` is skipped. To leave them out, set `extensions` without png, apng and webp. Writing the exact default list in the same order behaves like the default; another order is hand-set and strict. With the default changed-file list, a changed `.png`, `.apng` or `.webp` that is only a Git LFS pointer is named in a warning, never counted as screened and never passed, because it is not known whether it is animated. Pointer-only GIF and video files remain errors.
+A damaged APNG that browsers still play is screened and marked incomplete.
+A cut looping APNG is screened while looping over the frames that can be read, because measured browsers loop those frames even when the end of the file is missing; the file remains incomplete. When the web page's decoded-picture memory limit stops an APNG early, its readable frames are still screened only once because the browser continues with frames the page has not read.
+The added mean-field measurement never alters the WCAG verdict. Ten pictures of 0.1 s are treated as one second when floating point addition lands just below it.
+When a browser's shown MP4 track ID names cover art rather than a playable video track, the track choice is not treated as certain.
+
 ## 0.7.2
 
 HDR video labelled Display P3 is now converted from Display P3. It was read as BT.2020, so a flashing pink could count as saturated red. Dark reds were read too bright in the same way: a red that is almost black can now be under the black floor, as the same red in an SDR file is.

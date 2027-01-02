@@ -1,8 +1,11 @@
 // Opens a video, GIF, PNG sequence or web page as a stream of frames with the display size to screen it at.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
-import { damagedGifCountMessage, GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
+import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
+import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
+import { animationPlaybackLoops } from '../core/animation.ts';
+import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
 import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -28,7 +31,7 @@ export interface OpenOptions {
   background?: [number, number, number];
   /** Stop reading a video after this many seconds. */
   maxSeconds?: number;
-  /** Reuse one GIF frame buffer while screening. Leave false when frames are kept or processed later. */
+  /** Reuse one GIF or APNG frame buffer while screening. Leave false when frames are kept or processed later. */
   reuseGifFrames?: boolean;
   /** The same for the frames of a video. */
   reuseVideoFrames?: boolean;
@@ -51,7 +54,7 @@ export interface Source {
   /** True when the frames are samples Stillfield took (page capture); false when they are the content's own frames. */
   sampled: boolean;
   /** What the file says it holds, to check after decoding that nothing is missing. */
-  expected?: { duration: number | null; frames: number | null; capped: boolean };
+  expected?: { duration: number | null; frames: number | null };
   /** Filled in while decoding (video only). */
   status?: DecodeStatus;
   /** Exact playback end for sources with explicit frame delays. */
@@ -144,6 +147,42 @@ function refuseLfsPointer(file: string): void {
   throw new Error(`${basename(file)} is only a Git LFS pointer, the file itself was not downloaded. Run "git lfs pull", or give actions/checkout "lfs: true"`);
 }
 
+function readStart(file: string, bytes: number): Buffer {
+  const fd = openSync(file, 'r');
+  try {
+    const out = Buffer.alloc(bytes);
+    const got = readSync(fd, out, 0, bytes, 0);
+    return out.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function hasPngSignature(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+}
+
+export function isPngFile(file: string): boolean {
+  try {
+    return statSync(file).isFile() && hasPngSignature(readStart(file, 8));
+  } catch {
+    return false;
+  }
+}
+
+/** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
+export function readPngFile(file: string): Buffer | null {
+  return hasPngSignature(readStart(file, 8)) ? readFileSync(file) : null;
+}
+
+/** Refuses animated or uncertain WebP before its extension sends it down another path. */
+function refuseUncheckedWebp(file: string): void {
+  if (!isWebp(readStart(file, 12))) return;
+  const state = webpAnimationState(readFileSync(file));
+  if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+}
+
 export async function openSource(input: string, opts: OpenOptions = {}): Promise<Source> {
   const display = opts.display ?? 'auto';
   if (!isUrl(input)) refuseLfsPointer(input);
@@ -155,8 +194,17 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   const ext = extname(input).toLowerCase();
+  const pngBytes = st.isFile() ? readPngFile(input) : null;
+  if (pngBytes && isApng(pngBytes)) {
+    if (IMAGE_EXT.has(ext)) return openApng(input, pngBytes, display, opts);
+    throw new Error(MISNAMED_APNG_NOT_CHECKED);
+  }
+  if (st.isFile()) refuseUncheckedWebp(input);
   if (ext === '.gif') return openGif(input, display, opts);
-  if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
+  if (IMAGE_EXT.has(ext)) {
+    const bytes = pngBytes ?? readFileSync(input);
+    return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop, bytes);
+  }
   return openVideo(input, display, opts);
 }
 
@@ -193,7 +241,6 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     });
   }
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
-  const capped = !!opts.maxSeconds && info.videoDuration !== null && info.videoDuration > opts.maxSeconds;
   return {
     kind: 'video',
     source: file,
@@ -206,9 +253,8 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     notes,
     sampled: false,
     expected: {
-      duration: capped ? opts.maxSeconds! : info.videoDuration,
-      frames: capped ? null : info.frames,
-      capped,
+      duration: info.videoDuration,
+      frames: info.frames,
     },
     status,
     reasons,
@@ -226,52 +272,78 @@ function transparentNote(subject: string, background?: [number, number, number])
   return `${subject} transparent pixels; they were screened over ${colour}. On the command line, use --background to set the colour behind them.`;
 }
 
-function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
-  const playback = new GifPlayback(new GifDecoder(readFileSync(file), { background: opts.background }));
-  const gif = playback;
-  const cached = playback.usesCache;
-  const crop = opts.crop ? resolveCrop(opts.crop, gif.width, gif.height) : undefined;
-  const contentWidth = crop?.width ?? gif.width;
-  const contentHeight = crop?.height ?? gif.height;
-  const d = resolveDisplay(display, contentWidth, contentHeight, 'gif');
+interface DecodeState {
+  transparent: boolean;
+  damagedFrames: number;
+}
+
+/** One animated image with alpha, GIF or APNG, in the shape the shared screening path needs. */
+interface AlphaAnimation {
+  kind: 'gif' | 'apng';
+  label: 'GIF' | 'APNG';
+  width: number;
+  height: number;
+  frameCount: number;
+  delays: number[];
+  /** Whole plays: 0 for ever, otherwise the number of times it plays. */
+  plays: number;
+  /** False when it plays exactly once. */
+  looping: boolean;
+  delayClamped: boolean;
+  delayNote: string;
+  truncated: boolean;
+  truncatedMessage: (frameCount: number) => string;
+  damagedMessage: (damagedFrames: number, frameCount: number) => string;
+  /** Leniently accepted or memory-related structure notes. */
+  structureNotes?: string[];
+  cacheState: DecodeState | null;
+  frames(state: DecodeState, opts: { reuse?: boolean }): Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
+}
+
+function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptions, animation: AlphaAnimation): Source {
+  const crop = opts.crop ? resolveCrop(opts.crop, animation.width, animation.height) : undefined;
+  const contentWidth = crop?.width ?? animation.width;
+  const contentHeight = crop?.height ?? animation.height;
+  const d = resolveDisplay(display, contentWidth, contentHeight, animation.kind);
   const loop = opts.loop ?? true;
-  const total = gif.delays.reduce((a, b) => a + b, 0);
-  // loopGifFrames adds an end marker for callers without explicit hold times; playback itself has no such frame.
-  const playLoops = gifPlaybackLoops(gif.frameCount, total, loop ? gif.loopCount : null);
+  const total = animation.delays.reduce((a, b) => a + b, 0);
+  const playLoops = animationPlaybackLoops(animation.frameCount, total, loop ? animation.plays : 1);
   const endTime = playLoops * total;
   const notes: string[] = [];
-  if (loop && gif.loopCount !== null && gif.frameCount > 1) {
-    notes.push(`GIF screened while looping: ${endTime.toFixed(2)} s, ${playLoops} loops of ${total.toFixed(2)} s.`);
-  } else if (!loop && gif.loopCount !== null && gif.frameCount > 1) {
-    notes.push(`Looping GIF screened once (${total.toFixed(2)} s).`);
-  } else if (gif.frameCount > 1) {
-    notes.push(`GIF plays once (${total.toFixed(2)} s).`);
+  if (loop && animation.looping && animation.frameCount > 1 && playLoops > 1) {
+    notes.push(`${animation.label} screened while looping: ${endTime.toFixed(2)} s, ${playLoops} loops of ${total.toFixed(2)} s.`);
+  } else if (!loop && animation.looping && animation.frameCount > 1) {
+    notes.push(`Looping ${animation.label} screened once (${total.toFixed(2)} s).`);
+  } else if (animation.frameCount > 1) {
+    notes.push(`${animation.label} plays once (${total.toFixed(2)} s).`);
   }
-  if (gif.delayClamped) {
-    notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
+  if (animation.delayClamped) {
+    notes.push(animation.delayNote);
   }
   if (crop) notes.push(cropNote(crop));
+  if (animation.structureNotes) notes.push(...animation.structureNotes);
   const reasons: Reason[] = [];
   if (opts.maxSeconds !== undefined) {
     reasons.push({
       code: 'limit-not-applied',
       level: 'info',
-      message: 'The --max-seconds limit applies to videos only and was not used for this GIF.',
+      message: `The --max-seconds limit applies to videos only and was not used for this ${animation.label}.`,
     });
   }
-  if (gif.truncated) {
+  if (animation.truncated) {
     reasons.push({
       code: 'incomplete',
       level: 'warn',
-      message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frameCount} frames were read and later frames may be missing.`,
+      message: animation.truncatedMessage(animation.frameCount),
     });
   }
   let transparent = false;
+  const cached = animation.cacheState !== null;
   if (cached) {
-    transparent = playback.cacheState!.transparent;
-    if (transparent) notes.push(transparentNote('The GIF has', opts.background));
-    if (playback.cacheState!.damagedFrames) {
-      reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(playback.cacheState!.damagedFrames, gif.frameCount) });
+    transparent = animation.cacheState!.transparent;
+    if (transparent) notes.push(transparentNote(`The ${animation.label} has`, opts.background));
+    if (animation.cacheState!.damagedFrames) {
+      reasons.push({ code: 'incomplete', level: 'warn', message: animation.damagedMessage(animation.cacheState!.damagedFrames, animation.frameCount) });
     }
   }
   const frames = (async function* () {
@@ -279,22 +351,22 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     let t = 0;
     for (let l = 0; l < playLoops; l++) {
       let i = 0;
-      for (const data of playback.frames(state, { reuse: opts.reuseGifFrames === true })) {
-        yield { data: crop ? cropPixels(data, gif.width, crop, 4) : data, t };
-        t += gif.delays[i++];
+      for await (const data of animation.frames(state, { reuse: opts.reuseGifFrames === true })) {
+        yield { data: crop ? cropPixels(data, animation.width, crop, 4) : data, t };
+        t += animation.delays[i++];
       }
     }
     if (!cached) {
       transparent = state.transparent;
-      if (transparent) notes.push(transparentNote('The GIF has', opts.background));
+      if (transparent) notes.push(transparentNote(`The ${animation.label} has`, opts.background));
       if (state.damagedFrames) {
-        reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(state.damagedFrames, gif.frameCount) });
+        reasons.push({ code: 'incomplete', level: 'warn', message: animation.damagedMessage(state.damagedFrames, animation.frameCount) });
       }
     }
   })();
-  const fps = gif.frameCount / Math.max(total, 1e-3);
+  const fps = animation.frameCount / Math.max(total, 1e-3);
   return {
-    kind: 'gif',
+    kind: animation.kind,
     source: file,
     width: contentWidth,
     height: contentHeight,
@@ -302,7 +374,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     display: d,
     fps,
     endTime,
-    mediaSize: crop ? { width: gif.width, height: gif.height } : undefined,
+    mediaSize: crop ? { width: animation.width, height: animation.height } : undefined,
     notes,
     sampled: false,
     reasons,
@@ -310,6 +382,54 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     get transparent() { return transparent; },
     frames,
   };
+}
+
+function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
+  const playback = new GifPlayback(new GifDecoder(readFileSync(file), { background: opts.background }));
+  const plays = playback.loopCount === null ? 1 : playback.loopCount === 0 ? 0 : playback.loopCount + 1;
+  return openLoopedAnimation(file, display, opts, {
+    kind: 'gif',
+    label: 'GIF',
+    width: playback.width,
+    height: playback.height,
+    frameCount: playback.frameCount,
+    delays: playback.delays,
+    plays,
+    looping: playback.loopCount !== null,
+    delayClamped: playback.delayClamped,
+    delayNote: 'Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.',
+    truncated: playback.truncated,
+    truncatedMessage: (frameCount) => `The GIF does not end with its trailer, so it was probably cut short; ${frameCount} frames were read and later frames may be missing.`,
+    damagedMessage: damagedGifCountMessage,
+    cacheState: playback.cacheState,
+    frames: (state, frameOpts) => playback.frames(state, frameOpts),
+  });
+}
+
+async function openApng(file: string, bytes: Uint8Array, display: DisplaySpec, opts: OpenOptions): Promise<Source> {
+  const playback = await ApngPlayback.create(new ApngDecoder(bytes, { background: opts.background }));
+  const structureNotes = [...playback.notes];
+  if (!playback.usesCache) {
+    structureNotes.push('The decoded pictures need more than 256 MiB, so the APNG was decoded picture by picture for each loop instead of being kept in memory.');
+  }
+  return openLoopedAnimation(file, display, opts, {
+    kind: 'apng',
+    label: 'APNG',
+    width: playback.width,
+    height: playback.height,
+    frameCount: playback.frameCount,
+    delays: playback.delays,
+    plays: playback.numPlays,
+    looping: playback.numPlays !== 1,
+    delayClamped: playback.delayClamped,
+    delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them. Other players may show them faster.',
+    truncated: playback.truncated,
+    truncatedMessage: (frameCount) => `The APNG is cut short, damaged, or does not hold its declared frames; ${frameCount} frames were read and later frames may be missing.`,
+    damagedMessage: damagedApngCountMessage,
+    structureNotes,
+    cacheState: playback.cacheState,
+    frames: (state, frameOpts) => playback.frames(state, frameOpts),
+  });
 }
 
 function naturalSort(a: string, b: string): number {
@@ -332,13 +452,16 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
-function readPng(file: string): PNG {
+function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
-  const buf = readFileSync(file);
+  const buf = bytes ?? readFileSync(file);
+  if (isWebp(buf)) {
+    const state = webpAnimationState(buf);
+    if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+  }
   if (isApng(buf)) {
     throw new Error(
-      `${basename(file)} is an animated PNG (APNG). Stillfield cannot screen APNG animation yet; it does not report a ` +
-        'result for it. Convert it to a looping GIF (for example `ffmpeg -f apng -i in.png -loop 0 out.gif`) and screen that.',
+      `${basename(file)} is an animated PNG (APNG). Screen it as its own file; it cannot be one frame of a PNG folder.`,
     );
   }
   return PNG.sync.read(buf);
@@ -348,12 +471,12 @@ export function pngFiles(path: string): string[] {
   return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
 }
 
-function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec): Source {
+function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec, firstBytes?: Buffer): Source {
   const files = statSync(path).isDirectory()
     ? pngFiles(path).sort(naturalSort)
     : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
-  const first = readPng(files[0]);
+  const first = readPng(files[0], files.length === 1 ? firstBytes : undefined);
   const crop = cropSpec ? resolveCrop(cropSpec, first.width, first.height) : undefined;
   const contentWidth = crop?.width ?? first.width;
   const contentHeight = crop?.height ?? first.height;

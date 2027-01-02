@@ -275,9 +275,10 @@ td .lvl.warn { background: var(--warn); }
 @media (max-width: 53.75em) {
   .screen { grid-template-columns: minmax(0, 1fr); padding: var(--space-4) var(--space-4) var(--space-6); }
   .result { padding: var(--space-5) var(--space-4); min-height: 0; }
-  .rail { gap: var(--space-4); padding: 0 var(--space-4); }
-  .rail nav { gap: var(--space-4); font-size: 0.875rem; }
-  .rail nav a:not([aria-current]) { display: none; }
+  /* Keep one row even with large text. Only the rail scrolls if the links no longer fit. */
+  .rail { flex-wrap: nowrap; gap: var(--space-2); padding: 0 var(--space-3); overflow-x: auto; scrollbar-width: thin; }
+  .rail nav { flex: none; gap: var(--space-2); font-size: 0.875rem; white-space: nowrap; }
+  .rail a:focus-visible { outline-offset: -3px; }
   .verdict-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .reasons li { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); }
   .reasons li .msg { grid-column: 1 / -1; }
@@ -285,6 +286,21 @@ td .lvl.warn { background: var(--warn); }
   .read-cols, .code-cols { grid-template-columns: 1fr; gap: var(--space-4); }
   .field-pair { grid-template-columns: 1fr; }
   .foot { padding: var(--space-5) var(--space-4) var(--space-6); }
+}
+/* A narrow phone with ordinary text. With large text the words keep their size and the rail scrolls. */
+@media (min-width: 19em) and (max-width: 384px) {
+  .rail { gap: 6px; padding: 0 6px; }
+  .wordmark { font-size: 1.125rem; }
+  .rail nav { gap: 6px; font-size: 0.8125rem; }
+}
+/* A click in the result focuses it; only one column needs the ring, where a start moves the focus there. */
+@media (min-width: 53.7625em) {
+  .result:focus { outline: none; }
+}
+@media (max-width: 53.75em), (pointer: coarse) {
+  .rail a, .samples button, .intake .button, #cancel { min-height: 44px; }
+  .wordmark, .drop-target .button { display: flex; align-items: center; }
+  .samples button { align-content: center; }
 }
 /* The column stays in view beside a report. Where the window is too low for all of it, it scrolls by itself, from the
    rail to the edge of the window. Not on paper, where nothing scrolls. The padding, taken back by the margin, holds the gaps, the focus rings and the bar. */

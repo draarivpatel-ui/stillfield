@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
+How it works and Command line are now in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
+On narrow pages, phones and tablets, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
+The privacy note now says files are screened on this device, whether it is a phone or a computer.
+
 ## 0.9.0 (2027-01-06)
 
 **Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. Passes and warning-only screens write no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.

@@ -43,7 +43,8 @@ function cues(reports: Report[]): Cue[] {
       });
     }
     for (const reason of failures(report)) {
-      out.push({ start: Math.max(0, reason.start!), end: Math.max(0, reason.end!), text: `${prefix}${oneLine(reason.message)}` });
+      const end = report.media.duration > 0 ? Math.min(reason.end!, report.media.duration) : reason.end!;
+      out.push({ start: Math.max(0, reason.start!), end: Math.max(0, end), text: `${prefix}${oneLine(reason.message)}` });
     }
   }
   return out;
@@ -161,10 +162,17 @@ function edlEvents(items: Cue[], rate: EdlRate): string {
   ];
   const itemsWithNotes = items.filter((x) => x.note);
   if (itemsWithNotes.length) {
-    for (const note of itemsWithNotes) lines.push(`* Incomplete screening: markers cover only the part screened.${note.text.includes('Stillfield note') ? '' : ` ${edlText(note.text)}`}`);
+    for (const note of itemsWithNotes) {
+      const text = edlText(note.text).replace(
+        'Stillfield note: this screening is not complete; markers cover only the part screened.',
+        'Incomplete screening: markers cover only the part screened.',
+      );
+      lines.push(`* ${text}`);
+    }
   }
-  lines.push('');
   const failuresOnly = items.filter((x) => !x.note);
+  if (!failuresOnly.length) lines.push('* No failure markers.');
+  lines.push('');
   failuresOnly.forEach((cue, index) => {
     const start = frameFloor(cue.start, rate);
     const end = Math.max(start + 1, frameCeil(cue.end, rate));

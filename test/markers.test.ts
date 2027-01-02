@@ -43,6 +43,7 @@ test('a pass writes an empty SRT and an EDL with no events', () => {
   assert.equal(formatMarkers([pass], 'srt'), '');
   const edl = formatMarkers([pass], 'edl');
   assert.match(edl, /^TITLE: Stillfield failure markers\nFCM: NON-DROP FRAME\n/);
+  assert.match(edl, /^\* No failure markers\.$/m);
   assert.doesNotMatch(edl, /^\d{3}/m);
 });
 
@@ -108,6 +109,11 @@ test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
   assert.match(text, /FCM: DROP FRAME/);
   assert.match(text, /^001  001      V     C        00:01:00;04 00:01:00;05 00:01:00;04 00:01:00;05$/m);
   assert.match(text, /\|D:60$/m);
+});
+
+test('a marker never runs past the end of its media', () => {
+  const text = formatMarkers([report({ duration: 2, reasons: [reason(1, 3)] })], 'srt');
+  assert.match(text, /00:00:01,000 --> 00:00:02,000/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {

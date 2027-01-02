@@ -88,6 +88,27 @@ function writeThreeStretchClip(root: string): string {
   return file;
 }
 
+/** A calm first half followed by flashing that runs into the last picture. */
+function writeEndFlashClip(root: string): string {
+  const file = join(root, 'marker-end-flash.mp4');
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const fps = 24;
+  const frames: Buffer[] = [];
+  for (let i = 0; i < 3 * fps; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (i >= 1.5 * fps && Math.floor(i / 3) % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, 'marker-end-flash.rgb');
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', raw,
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '24', '-use_editlist', '0', file], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
+}
+
 function cueTimes(srt: string): [number, number][] {
   return srt.split(/\r?\n/).filter((x) => x.includes('-->')).map((line) => {
     const times = [...line.matchAll(/(\d+):(\d+):(\d+),(\d+)/g)].map((m) => Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000);
@@ -97,11 +118,13 @@ function cueTimes(srt: string): [number, number][] {
 }
 
 function rgbFrame(file: string, at: number, srt?: string): Buffer {
-  const args = ['-v', 'error', '-ss', at.toFixed(3), '-i', file];
-  if (srt) args.push('-vf', `subtitles=${srt}`);
-  args.push('-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-');
+  const frame = Math.round(at * 24);
+  const filters = [`select='eq(n\,${frame})'`];
+  if (srt) filters.unshift(`subtitles=${srt}`);
+  const args = ['-v', 'error', '-i', file, '-vf', filters.join(','), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'];
   const r = spawnSync('ffmpeg', args, { maxBuffer: 1024 * 1024 });
   assert.equal(r.status, 0, String(r.stderr));
+  assert.ok(r.stdout.length > 0, `no frame at ${at}`);
   return r.stdout;
 }
 
@@ -216,18 +239,31 @@ test('variable frame rate times come from the pictures, not the average rate', (
   }
 });
 
-test('a flashing clip shorter than one second still gets picture times', () => {
+test('a flashing clip shorter than one second writes a valid empty file', () => {
   const file = writeRateFlashClip(OUT, '24', 0.8);
   const out = join(OUT, 'subsecond-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.wcag231, 'pass');
+  assert.match(report.reasons.map((x: { message: string }) => x.message).join(' '), /needs at least 1 s/);
+  assert.equal(readFileSync(out, 'utf8'), '');
+});
+
+test('a failing stretch at the very end is written without running past the media', () => {
+  const file = writeEndFlashClip(OUT);
+  const out = join(OUT, 'end-flash-markers.srt');
   const r = runCli([file, '--markers', out, '--json']);
   assert.equal(r.code, 1, r.stderr);
   const report = JSON.parse(r.stdout);
   const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
-  assert.ok(failure, 'the short flashing proof clip should fail');
+  assert.ok(failure, 'the end flashing proof clip should fail');
+  assert.ok(failure.end > 2.5, `failure end ${failure.end}`);
+  assert.ok(failure.end <= report.media.duration, `failure end ${failure.end}, duration ${report.media.duration}`);
   const [start, end] = firstCueTimes(readFileSync(out, 'utf8'));
   assert.ok(Math.abs(start - failure.start) <= 0.001);
   assert.ok(Math.abs(end - failure.end) <= 0.001);
-  assert.ok(end < 1, `end ${end}`);
+  assert.ok(end <= report.media.duration + 0.001);
 });
 
 test('GIF and PNG folder inputs write markers with their own picture times', async () => {

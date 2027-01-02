@@ -78,3 +78,18 @@ test('finishing a request does not pull a visitor back from a setting or a scrol
   }
   await page.close();
 });
+
+test('phone and coarse pointer controls are at least 44 px high', async () => {
+  for (const [width, hasTouch] of [[320, false], [1280, true]] as const) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch });
+    await page.goto(`${base}/index.html`);
+    await page.route('**/pending.gif', () => {});
+    await page.fill('#url', `${base}/pending.gif`);
+    await page.click('#url-form button');
+    await page.waitForSelector('#cancel');
+    const short = await page.locator('.rail a, .samples button, .intake .button, #cancel').evaluateAll((controls) =>
+      controls.filter((el) => el.getBoundingClientRect().height < 44).map((el) => el.textContent));
+    assert.deepEqual(short, [], `${width} px`);
+    await page.close();
+  }
+});

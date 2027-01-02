@@ -1,14 +1,14 @@
-// Marker file formatting: exact text and SMPTE timecode labels, without decoding media.
+// Marker file formatting: exact text, loop folding and SMPTE timecode labels, without decoding media.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatMarkers, markerFormatForPath } from '../src/core/markers.ts';
+import { countFailureMarkers, formatMarkers, markerFormatForPath } from '../src/core/markers.ts';
 import type { Reason, Report } from '../src/core/types.ts';
 
-function reason(start: number, end: number, message = '4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).'): Reason {
-  return { code: 'general-flash', level: 'fail', message, start, end, peakFlashesPerSecond: 4, peakArea: 25600 };
+function reason(start: number, end: number, message = '4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).', code: Reason['code'] = 'general-flash'): Reason {
+  return { code, level: 'fail', message, start, end, peakFlashesPerSecond: 4, peakArea: 25600 };
 }
 
-function report(parts: { fps?: number; duration?: number; complete?: boolean; reasons?: Reason[]; source?: string } = {}): Report {
+function report(parts: { fps?: number; duration?: number; complete?: boolean; reasons?: Reason[]; source?: string; kind?: Report['media']['kind'] } = {}): Report {
   return {
     schema: 'stillfield/report@1',
     tool: { name: 'stillfield', version: 'test' },
@@ -25,14 +25,14 @@ function report(parts: { fps?: number; duration?: number; complete?: boolean; re
       grid: { width: 256, height: 192, cellCss: 4 },
       thresholds: { generalDelta: 0.1, darkLimit: 0.8, redRatio: 0.8, redUvDelta: 0.2, redBlackFloor: 0.01, failTransitions: 7, extendedTransitions: 4, extendedSeconds: 4, extendedWindow: 5 },
     },
-    media: { source: parts.source ?? 'clip.mp4', kind: 'video', width: 256, height: 192, fps: parts.fps ?? 24, frames: 72, duration: parts.duration ?? 3, notes: [] },
+    media: { source: parts.source ?? 'clip.mp4', kind: parts.kind ?? 'video', width: 256, height: 192, fps: parts.fps ?? 24, frames: 72, duration: parts.duration ?? 3, notes: [] },
     disclaimer: 'test',
   } as Report;
 }
 
 test('the marker format comes only from .srt or .edl', () => {
-  assert.equal(markerFormatForPath('markers.srt'), 'srt');
-  assert.equal(markerFormatForPath('markers.EDL'), 'edl');
+  assert.equal(markerFormatForPath('clip.flashes.srt'), 'srt');
+  assert.equal(markerFormatForPath('clip.flashes.EDL'), 'edl');
   for (const path of ['markers.csv', 'markers.vtt', 'markers', 'markers.srt.txt']) {
     assert.throws(() => markerFormatForPath(path), /--markers needs a filename ending in \.srt or \.edl/);
   }
@@ -40,85 +40,155 @@ test('the marker format comes only from .srt or .edl', () => {
 
 test('a pass writes an empty SRT and an EDL with no events', () => {
   const pass = report();
-  assert.equal(formatMarkers([pass], 'srt'), '');
-  const edl = formatMarkers([pass], 'edl');
+  assert.equal(formatMarkers(pass, 'srt'), '');
+  const edl = formatMarkers(pass, 'edl');
   assert.match(edl, /^TITLE: Stillfield failure markers\nFCM: NON-DROP FRAME\n/);
   assert.match(edl, /^\* No failure markers\.$/m);
   assert.doesNotMatch(edl, /^\d{3}/m);
 });
 
-test('SRT cues carry the joined failure stretch and its plain report text', () => {
-  const text = formatMarkers([report({ reasons: [reason(1, 2.5)] })], 'srt');
+test('SRT cues use one short plain line', () => {
+  const text = formatMarkers(report({ reasons: [reason(1, 2.5)] }), 'srt');
   assert.equal(text, `1
 00:00:01,000 --> 00:00:02,500
-4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).
+Stillfield fail: general flashes, 4 a second over a large area (limit 3)
 
 `);
 });
 
+test('cue text keeps or more and never begins with a digit', () => {
+  const fast = reason(1, 2, '5 or more general (luminance) flashes per second over 25,600 CSS px.');
+  fast.peakFlashesPerSecond = 5;
+  const text = formatMarkers(report({ reasons: [fast] }), 'srt');
+  assert.match(text, /^Stillfield fail: general flashes, 5 or more a second/m);
+  assert.doesNotMatch(text, /^\d general/m);
+});
+
 test('warnings are not failure markers', () => {
   const warn: Reason = { code: 'general-spatial-flash', level: 'warn', message: 'Flashes that change place.', start: 1, end: 2 };
-  assert.equal(formatMarkers([report({ reasons: [warn] })], 'srt'), '');
+  assert.equal(formatMarkers(report({ reasons: [warn] }), 'srt'), '');
+});
+
+test('general and red entries with the same times become one entry', () => {
+  const red = reason(1, 2, '4 red flashes per second over 25,600 CSS px.', 'red-flash');
+  const both = report({ reasons: [reason(1, 2), red] });
+  assert.equal(countFailureMarkers(both), 1);
+  assert.match(formatMarkers(both, 'srt'), /Stillfield fail: general and red flashes/);
+});
+
+test('the dark background reason never duplicates an entry but can be the only one', () => {
+  const dark: Reason = { code: 'flash-on-dark-background', level: 'fail', message: 'This transparent GIF passes over white but fails over a dark background (#000000).', start: 1, end: 2, peakFlashesPerSecond: 4 };
+  const duplicate = report({ reasons: [reason(1, 2), dark] });
+  assert.equal(countFailureMarkers(duplicate), 1);
+  const only = report({ reasons: [dark] });
+  assert.equal(countFailureMarkers(only), 1);
+  assert.match(formatMarkers(only, 'srt'), /^Stillfield fail: flashes, 4 a second/m);
 });
 
 test('an incomplete screen is written inside the marker file', () => {
-  const text = formatMarkers([report({ complete: false, reasons: [reason(2, 3)] })], 'srt');
-  assert.match(text, /Stillfield note: this screening is not complete; markers cover only the part screened\./);
-  const edl = formatMarkers([report({ complete: false, reasons: [reason(2, 3)] })], 'edl');
-  assert.match(edl, /^\* Incomplete screening: markers cover only the part screened\./m);
+  const text = formatMarkers(report({ complete: false, reasons: [reason(2, 3)] }), 'srt');
+  assert.match(text, /Stillfield note: screen incomplete; markers cover only the part screened\./);
+  const edl = formatMarkers(report({ complete: false, reasons: [reason(2, 3)] }), 'edl');
+  assert.match(edl, /^001  001      V     C        01:00:00:00 01:00:00:01 01:00:00:00 01:00:00:01$/m);
+  assert.match(edl, /\|C:ResolveColorYellow \|M:Screen incomplete \|D:1$/m);
+});
+
+test('a looping animation folds later plays, seam crossings and whole play failures into one play', () => {
+  const context = { loopDuration: 2, looping: true };
+  const seam = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75)] });
+  const seamText = formatMarkers(seam, 'srt', context);
+  assert.match(seamText, /00:00:00,000 --> 00:00:00,750/);
+  assert.match(seamText, /00:00:01,500 --> 00:00:02,000/);
+  assert.match(seamText, /Stillfield fail while looping:/);
+
+  const later = report({ duration: 6, kind: 'gif', reasons: [reason(2.5, 3)] });
+  assert.match(formatMarkers(later, 'srt', context), /00:00:00,500 --> 00:00:01,000/);
+
+  const whole = report({ duration: 6, kind: 'gif', reasons: [reason(2, 4)] });
+  assert.match(formatMarkers(whole, 'srt', context), /00:00:00,000 --> 00:00:02,000/);
+});
+
+test('folded entries that overlap are joined', () => {
+  const context = { loopDuration: 2, looping: true };
+  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75), reason(2.6, 3.2)] });
+  assert.equal(countFailureMarkers(r, context), 2);
+  const text = formatMarkers(r, 'srt', context);
+  assert.match(text, /00:00:00,000 --> 00:00:01,000/);
+  assert.match(text, /00:00:01,500 --> 00:00:02,000/);
 });
 
 test('EDL events use whole frame timecodes and Resolve marker comments at 24 fps', () => {
-  const text = formatMarkers([report({ reasons: [reason(1, 2.5)] })], 'edl');
+  const text = formatMarkers(report({ reasons: [reason(1, 2.5)] }), 'edl');
   assert.match(text, /FCM: NON-DROP FRAME/);
-  assert.match(text, /^001  001      V     C        00:00:01:00 00:00:01:01 00:00:01:00 00:00:01:01$/m);
-  assert.match(text, /^4 general \(luminance\).* \|C:ResolveColorRed \|M:General flash failure \|D:36$/m);
+  assert.match(text, /^001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01$/m);
+  assert.match(text, /^Stillfield fail: general flashes.* \|C:ResolveColorRed \|M:General flash failure \|D:36$/m);
 });
 
-test('EDL treats 23.976 as 24000/1001 fps, not as exactly 24 fps', () => {
-  const fps = 24000 / 1001;
-  const start = 24 * 1001 / 24000;
-  const end = 48 * 1001 / 24000;
-  const text = formatMarkers([report({ fps, reasons: [reason(start, end)] })], 'edl');
-  assert.match(text, /^001  001      V     C        00:00:01:00 00:00:01:01 00:00:01:00 00:00:01:01$/m);
-  assert.match(text, /\|D:24$/m);
+test('EDL treats 23.976 and 47.952 as their NTSC rates', () => {
+  for (const [fps, frames] of [[24000 / 1001, 24], [48000 / 1001, 48]] as const) {
+    const start = frames * 1001 / (fps * 1000);
+    const end = (frames * 2) * 1001 / (fps * 1000);
+    const text = formatMarkers(report({ fps, duration: 3, reasons: [reason(start, end)] }), 'edl');
+    assert.match(text, /^001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01$/m);
+    assert.match(text, new RegExp(`\\|D:${frames}$`, 'm'));
+  }
 });
 
-test('EDL writes 29.97 drop frame labels, including minute and ten minute boundaries', () => {
+test('EDL writes 29.97 drop frame labels one hour into the timeline', () => {
   const fps = 30000 / 1001;
-  const first = formatMarkers([report({ fps, duration: 700, reasons: [reason(1800 * 1001 / 30000, 1830 * 1001 / 30000)] })], 'edl');
+  const first = formatMarkers(report({ fps, duration: 700, reasons: [reason(1800 * 1001 / 30000, 1830 * 1001 / 30000)] }), 'edl');
   assert.match(first, /FCM: DROP FRAME/);
-  assert.match(first, /^001  001      V     C        00:01:00;02 00:01:00;03 00:01:00;02 00:01:00;03$/m);
+  assert.match(first, /^001  001      V     C        01:01:00;02 01:01:00;03 01:01:00;02 01:01:00;03$/m);
   assert.match(first, /\|D:30$/m);
 
-  const tenth = formatMarkers([report({ fps, duration: 700, reasons: [reason(17982 * 1001 / 30000, 18012 * 1001 / 30000)] })], 'edl');
-  assert.match(tenth, /^001  001      V     C        00:10:00;00 00:10:00;01 00:10:00;00 00:10:00;01$/m);
+  const tenth = formatMarkers(report({ fps, duration: 700, reasons: [reason(17982 * 1001 / 30000, 18012 * 1001 / 30000)] }), 'edl');
+  assert.match(tenth, /^001  001      V     C        01:10:00;00 01:10:00;01 01:10:00;00 01:10:00;01$/m);
+});
+
+test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
+  const fps = 60000 / 1001;
+  const text = formatMarkers(report({ fps, duration: 700, reasons: [reason(3600 * 1001 / 60000, 3660 * 1001 / 60000)] }), 'edl');
+  assert.match(text, /FCM: DROP FRAME/);
+  assert.match(text, /^001  001      V     C        01:01:00;04 01:01:00;05 01:01:00;04 01:01:00;05$/m);
+  assert.match(text, /\|D:60$/m);
+});
+
+test('EDL rates outside Resolve rates use 30 fps as a clock', () => {
+  const text = formatMarkers(report({ fps: 10, reasons: [reason(2, 3)] }), 'edl');
+  assert.match(text, /30 fps timecode used as a clock; the media's rate is 10 fps/);
+  assert.match(text, /^001  001      V     C        01:00:02:00 01:00:02:01 01:00:02:00 01:00:02:01$/m);
+  assert.doesNotMatch(text, /10 fps timeline/);
+  assert.match(text, /\|D:30$/m);
 });
 
 test('millisecond report times still land on their NTSC frame', () => {
   const fps = 30000 / 1001;
   const roundMs = (x: number) => Math.round(x * 1000) / 1000;
-  const text = formatMarkers([report({ fps, reasons: [reason(roundMs(1001 / 30000), roundMs(2002 / 30000))] })], 'edl');
-  assert.match(text, /^001  001      V     C        00:00:00;01 00:00:00;02 00:00:00;01 00:00:00;02$/m);
+  const text = formatMarkers(report({ fps, reasons: [reason(roundMs(1001 / 30000), roundMs(2002 / 30000))] }), 'edl');
+  assert.match(text, /^001  001      V     C        01:00:00;01 01:00:00;02 01:00:00;01 01:00:00;02$/m);
   assert.match(text, /\|D:1$/m);
 });
 
-test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
-  const fps = 60000 / 1001;
-  const text = formatMarkers([report({ fps, duration: 700, reasons: [reason(3600 * 1001 / 60000, 3660 * 1001 / 60000)] })], 'edl');
-  assert.match(text, /FCM: DROP FRAME/);
-  assert.match(text, /^001  001      V     C        00:01:00;04 00:01:00;05 00:01:00;04 00:01:00;05$/m);
-  assert.match(text, /\|D:60$/m);
-});
-
 test('a marker never runs past the end of its media', () => {
-  const text = formatMarkers([report({ duration: 2, reasons: [reason(1, 3)] })], 'srt');
+  const text = formatMarkers(report({ duration: 2, reasons: [reason(1, 3)] }), 'srt');
   assert.match(text, /00:00:01,000 --> 00:00:02,000/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {
-  const text = formatMarkers([report({ fps: 24, reasons: [reason(1.01, 1.02)] })], 'edl');
+  const text = formatMarkers(report({ fps: 24, reasons: [reason(1.01, 1.02)] }), 'edl');
   assert.match(text, /\|D:1$/m);
-  const srt = formatMarkers([report({ fps: 24, reasons: [reason(1, 1)] })], 'srt');
+  const srt = formatMarkers(report({ fps: 24, reasons: [reason(1, 1)] }), 'srt');
   assert.match(srt, /00:00:01,000 --> 00:00:01,001/);
+});
+
+test('a known late first video picture is added to SRT times', () => {
+  const text = formatMarkers(report({ reasons: [reason(1, 2)] }), 'srt', { presentationOffset: 0.5, presentationOffsetKnown: true });
+  assert.match(text, /00:00:01,500 --> 00:00:02,500/);
+  assert.doesNotMatch(text, /counted from the first picture/);
+});
+
+test('unknown video start times say they count from the first picture', () => {
+  const text = formatMarkers(report({ reasons: [reason(1, 2)] }), 'srt', { presentationOffsetKnown: false });
+  assert.match(text, /counted from the first picture/);
+  assert.match(text, /00:00:01,000 --> 00:00:02,000/);
 });

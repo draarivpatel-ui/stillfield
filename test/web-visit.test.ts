@@ -93,3 +93,11 @@ test('phone and coarse pointer controls are at least 44 px high', async () => {
     await page.close();
   }
 });
+
+test('the privacy note applies to phones too', async () => {
+  const page = await browser.newPage({ viewport: phone });
+  await page.goto(`${base}/index.html`);
+  assert.match(await page.innerText('.privacy'), /screened on this device/);
+  assert.doesNotMatch(await page.innerText('body'), /on this computer/i);
+  await page.close();
+});

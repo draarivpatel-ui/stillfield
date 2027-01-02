@@ -611,10 +611,16 @@ function applyStblTiming(
   }
 }
 
+/** Duration in a version 0 or 1 header box. All ones means unknown (ISO/IEC 14496-12), and so does zero here. */
+function headerDuration(buf: Buffer, version: number, at: number): number | null {
+  const ticks = version === 1 ? readU64(buf, at) : buf.readUInt32BE(at);
+  return ticks === null || ticks === 0 || (version !== 1 && ticks === 0xffffffff) ? null : ticks;
+}
+
 interface ParsedTrack {
   trackId: number;
   timescale: number;
-  /** Duration declared by mdhd in media ticks, or null when it is absent or zero. */
+  /** Duration declared by mdhd in media ticks, or null when it is zero or unknown. */
   mediaDuration: number | null;
   state: TrackSampleState;
 }
@@ -651,9 +657,7 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefine
   if (mdhd.length < durOff + (mdhdVer === 1 ? 8 : 4)) return null;
   const timescale = mdhd.readUInt32BE(tsOff);
   if (timescale <= 0) return null;
-  const declared = mdhdVer === 1 ? readU64(mdhd, durOff) : mdhd.readUInt32BE(durOff);
-  if (declared === null) return null;
-  const mediaDuration = declared > 0 ? declared : null;
+  const mediaDuration = headerDuration(mdhd, mdhdVer, durOff);
 
   const minf = readChildren(fd, minfBox.dataStart, minfBox.end);
   if (!minf) return null;
@@ -852,10 +856,9 @@ function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | nu
           if (mehdSeen) return null;
           mehdSeen = true;
           const mehd = readPayload(fd, b);
-          if (!mehd || mehd.length < 8) return null;
-          const duration = mehd[0] === 0 ? mehd.readUInt32BE(4) : mehd[0] === 1 ? readU64(mehd, 4) : null;
-          if (duration === null || (duration > 0 && movieClock <= 0)) return null;
-          if (duration > 0) mehdDuration = duration / movieClock;
+          if (!mehd || mehd.length < (mehd[0] === 1 ? 12 : 8)) return null;
+          const duration = headerDuration(mehd, mehd[0], 4);
+          if (duration !== null && movieClock > 0) mehdDuration = duration / movieClock;
           continue;
         }
         if (b.type !== 'trex') continue;

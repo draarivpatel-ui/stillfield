@@ -199,6 +199,22 @@ test('a late fragmented HLS part with sound and B-frames reads whole', async (t)
     `missing ${missingSeconds(result)} of ${result.info.videoDuration}`);
 });
 
+test('a length field of all ones means unknown, not a promise of more', async (t) => {
+  const { root } = temp(t);
+  const whole = readFileSync(writeHlsPart(root, 'unknown', 30, 3));
+  const mdhd = patchMdhd(whole, 8);
+  const at = mdhd.indexOf('mdhd') + 4;
+  assert.equal(mdhd[at], 0, 'the recipe writes a version 0 mdhd');
+  mdhd.writeUInt32BE(0xffffffff, at + 16);
+  const mehd = insertMehd(whole, 8);
+  mehd.writeUInt32BE(0xffffffff, mehd.indexOf('mehd') + 8);
+  for (const [name, data] of [['mdhd', mdhd], ['mehd', mehd]] as const) {
+    const file = join(root, `${name}-unknown.mp4`);
+    writeFileSync(file, data);
+    await assertWhole(file, 30);
+  }
+});
+
 for (const bf of [0, 3]) {
   test(`a late fragmented part cut inside a fragment stays incomplete with bf ${bf}`, async (t) => {
     const { root } = temp(t);

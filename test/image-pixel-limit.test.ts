@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createDeflate, deflateSync } from 'node:zlib';
+import { constants, createDeflate, deflateSync } from 'node:zlib';
 import { OUT, runCli } from './helpers.ts';
 import { decodeGif } from '../src/core/index.ts';
 import { openSource } from '../src/node/sources.ts';
@@ -355,6 +355,44 @@ test('a PNG with a broken block in its stream is called damaged', async () => {
   const file = join(OUT, 'broken-block.png');
   writeFileSync(file, pngChunks(64, 64, stream));
   await assert.rejects(readFirstFrame(file), /picture data in broken-block\.png is damaged/);
+});
+
+test('a PNG whose stream starts with wrong bytes is called damaged', async () => {
+  const good = deflateSync(noisyRgbaScanlines(64, 64));
+  for (const [a, b] of [[0x77, 0x85], [0x00, 0x00], [0x78, 0x9d], [0x78, 0xbb]]) {
+    const stream = Uint8Array.from(good);
+    stream.set([a, b]);
+    const file = join(OUT, 'wrong-start.png');
+    writeFileSync(file, pngChunks(64, 64, stream));
+    for (let i = 0; i < 5; i++) await assert.rejects(readFirstFrame(file), /picture data in wrong-start\.png is damaged/, `${a} ${b}`);
+  }
+});
+
+test('a PNG that lacks only the end mark of its stream is read pixel for pixel', async () => {
+  const raw = noisyRgbaScanlines(64, 64);
+  const file = join(OUT, 'ended.png');
+  const open = join(OUT, 'not-ended.png');
+  writeFileSync(file, pngChunks(64, 64, deflateSync(raw)));
+  writeFileSync(open, pngChunks(64, 64, deflateSync(raw, { finishFlush: constants.Z_SYNC_FLUSH })));
+  assert.deepEqual(await readFirstFrame(open), await readFirstFrame(file));
+});
+
+test('every kind of cut picture in a folder is named', async () => {
+  const whole = pngChunks(512, 512, deflateSync(noisyRgbaScanlines(512, 512)));
+  const flat = validPng(512, 512);
+  const cuts = { 'start-only': whole.subarray(0, 400), half: whole.subarray(0, whole.length >> 1), 'end-gone': whole.subarray(0, -20), flat: flat.subarray(0, flat.length >> 1) };
+  for (const [name, bytes] of Object.entries(cuts)) {
+    for (const bad of ['01.png', '02.png']) {
+      const dir = join(OUT, `cut-frames-${name}-${bad.slice(0, 2)}`);
+      mkdirSync(dir, { recursive: true });
+      for (const frame of ['01.png', '02.png', '03.png']) writeFileSync(join(dir, frame), frame === bad ? bytes : flat);
+      const run = async (): Promise<void> => {
+        const source = await openSource(dir, { display: 'native' });
+        for await (const _ of source.frames);
+      };
+      await assert.rejects(run(), new RegExp(bad.replace('.', '\\.')), `${name} ${bad}`);
+    }
+  }
 });
 
 test('a PNG with more data than its picture needs is never said to end early', async () => {

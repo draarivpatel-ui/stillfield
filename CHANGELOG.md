@@ -4,9 +4,9 @@
 
 **Large and damaged files.** A tiny damaged PNG can claim a picture of billions of pixels. The command line now says that the file is too short for that picture instead of running out of memory. A GIF larger than 33,554,432 pixels, just above one 8K frame, is now refused with its size, in the command line and on the web page, even if it is healthy and 0.9.0 could screen it. The web page no longer spends seconds on an MP4 with hundreds of thousands of empty padding boxes.
 
-**Cut picture data.** A still PNG whose compressed picture data ends before the picture is complete, or is broken on the way, is now refused. Before, the missing part could be read as black or as random pixels. In a folder of PNG frames the message names the frame.
+**Cut picture data.** A still PNG whose compressed picture data is cut short or cannot be read is now refused. Before, the missing part could be read as black or as random pixels. In a folder of PNG frames the message names the frame.
 
-When a video's first picture starts 0.1 s or more into the file, a report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON).
+When a video's first picture starts 0.1 s or more into the file, a command line report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON). It does not when decoding stopped early. The web page's times already match your player.
 
 ## 0.9.0 (2027-01-06)
 

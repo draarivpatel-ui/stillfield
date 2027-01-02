@@ -1,7 +1,7 @@
 // Opens a video, GIF, PNG sequence or web page as a stream of frames with the display size to screen it at.
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import { inflateRawSync } from 'node:zlib';
+import { constants, inflateRawSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
@@ -611,13 +611,17 @@ function refuseIncompletePngStream(file: string, buf: Uint8Array): void {
   if (!png || png.needed > BigInt(Number.MAX_SAFE_INTEGER - 1)) return;
   // One block for the whole picture: many small ones cost more time and memory.
   const room = Math.max(64, Number(png.needed) + 1);
+  const damaged = new Error(`the PNG picture data in ${basename(file)} is damaged`);
+  const [method, flags] = png.compressed;
+  // The two bytes before the data: deflate, a window of at most 32 KB, a right check value and no preset dictionary.
+  if ((method & 15) !== 8 || method >> 4 > 7 || (method * 256 + flags) % 31 || flags & 32) throw damaged;
   let length: number;
   try {
-    // Raw inflation skips the zlib header and checksum, so bytes after the end do not count as picture data.
-    length = inflateRawSync(png.compressed.subarray(2), { maxOutputLength: room, chunkSize: room }).length;
+    // Raw inflation skips the checksum and bytes after the end. The flush keeps a whole picture that lacks only the end mark.
+    length = inflateRawSync(png.compressed.subarray(2), { maxOutputLength: room, chunkSize: room, finishFlush: constants.Z_SYNC_FLUSH }).length;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'Z_DATA_ERROR') throw new Error(`the PNG picture data in ${basename(file)} is damaged`);
+    if (code === 'Z_DATA_ERROR') throw damaged;
     // More data than the picture needs is no early end, and neither is a lack of memory: pngjs decides those.
     if (code !== 'Z_BUF_ERROR') return;
     length = 0;
@@ -686,11 +690,19 @@ export function pngFiles(path: string): string[] {
 }
 
 function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec, firstBytes?: Buffer): Source {
-  const files = statSync(path).isDirectory()
-    ? pngFiles(path).sort(naturalSort)
-    : [path];
+  const folder = statSync(path).isDirectory();
+  const files = folder ? pngFiles(path).sort(naturalSort) : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
-  const first = readPng(files[0], files.length === 1 ? firstBytes : undefined);
+  const read = (file: string, bytes?: Buffer): PNG => {
+    try {
+      return readPng(file, bytes);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      // In a folder the reader has to know which of the pictures it is.
+      throw folder && !message.includes(basename(file)) ? new Error(`${basename(file)}: ${message}`) : e;
+    }
+  };
+  const first = read(files[0], files.length === 1 ? firstBytes : undefined);
   const crop = cropSpec ? resolveCrop(cropSpec, first.width, first.height) : undefined;
   const contentWidth = crop?.width ?? first.width;
   const contentHeight = crop?.height ?? first.height;
@@ -709,7 +721,7 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
   let noted = false;
   const frames = (async function* () {
     for (let i = 0; i < files.length; i++) {
-      const png = i === 0 ? first : readPng(files[i]);
+      const png = i === 0 ? first : read(files[i]);
       if (png.width !== first.width || png.height !== first.height) {
         throw new Error(`${basename(files[i])} is ${png.width} x ${png.height}, expected ${first.width} x ${first.height}`);
       }

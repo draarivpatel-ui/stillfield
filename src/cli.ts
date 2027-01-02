@@ -30,7 +30,7 @@ Options
   --sarif <file>         also write SARIF 2.1.0 results ("-" for stdout)
   --out <file>           also write the JSON report to a file
   --markers <file>       also write failure stretches as .srt subtitles or a DaVinci Resolve .edl marker file;
-                         with several inputs, one file is written for each as <file>.N.<input name>.srt or .edl
+                         with several inputs, out.srt becomes out.1.<input name>.srt, out.2.<input name>.srt and so on
   --timeline             include the per frame timeline in JSON output
   --display <WxH>        size the content is shown at, CSS px; or native, fullscreen, auto (default auto:
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
@@ -384,12 +384,13 @@ async function main(argv: string[]): Promise<number> {
       const what = count ? `${count} failure ${count === 1 ? 'entry' : 'entries'}` : 'no failure entries';
       const empty = count === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
       const incomplete = item.report.complete ? '' : '; screen incomplete';
+      const clock = count && markerFormat === 'srt' && getMarkerContext(item.report)?.presentationOffsetKnown === false ? '; times count from the first picture' : '';
       console.error(inputs.length === 1
-        ? `stillfield: ${what} written to ${path}${empty}${incomplete}`
-        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}${empty}${incomplete}`);
+        ? `stillfield: ${what} written to ${path}${empty}${incomplete}${clock}`
+        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}${empty}${incomplete}${clock}`);
     }
     const missing = inputs.length - markerReports.length;
-    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because it was not screened; ${missing === 1 ? 'its old marker file was left as it was' : 'their old marker files were left as they were'}`);
+    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because ${missing === 1 ? 'it was' : 'they were'} not screened; ${missing === 1 ? 'its old marker file was left as it was' : 'their old marker files were left as they were'}`);
   }
   return code;
 }

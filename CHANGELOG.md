@@ -1,20 +1,18 @@
 # Changelog
 
-## Unreleased
-
-On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
-How it works and Command line are now in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
-On narrow pages, phones and tablets, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
-The privacy note now says files are screened on this device, whether it is a phone or a computer.
-
 ## 0.9.0 (2027-01-06)
 
-**Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. Passes and warning-only screens write no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.
+**Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.
 
 **Timing**. EDL timelines start one hour in; the Resolve rates up to 60 fps are kept, and any other rate uses 30 fps timecode as a clock. When a video's first picture starts after the file start, SRT times are shifted to the player's clock from the first decoded picture's own container time.
 
 **Files**. Existing files that do not look like Stillfield marker files are refused instead of overwritten. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each screened input instead of one output replacing the last.
 The web page now has a button beside the JSON download that downloads the same failure markers as `clip.flashes.srt`. It is hidden when a complete screen has nothing failed.
+
+**The page on a phone**. On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
+How it works and Command line are now in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
+On narrow pages, phones and tablets, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
+The privacy note now says files are screened on this device, whether it is a phone or a computer.
 
 ## 0.8.2
 

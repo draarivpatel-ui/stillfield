@@ -465,7 +465,8 @@ export function firstPictureContainerTime(file: string, info: Probe): number | u
   );
   const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL' });
   if (r.status !== 0) return undefined;
-  const m = /pts_time:\s*([-+eE\d.]+)/.exec(r.stderr ?? '');
+  // Only showinfo's own line: a title or file name can hold the same words.
+  const m = /^\[Parsed_showinfo.*?\bpts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
   if (!m) return undefined;
   const time = Number(m[1]);
   return Number.isFinite(time) ? time : undefined;

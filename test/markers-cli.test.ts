@@ -625,7 +625,7 @@ test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {
   }
 });
 
-test('a video without sound uses the exact first decoded picture shift once, never twice', () => {
+test('a video-only MP4 that starts late gets no added shift', () => {
   const file = writeRateFlashClip(OUT, '24', 3, 3, true);
   const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);

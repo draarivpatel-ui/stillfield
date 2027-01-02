@@ -62,11 +62,11 @@ stillfield media/*.mp4 --sarif stillfield.sarif
 
 Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful WebP file with a `.webp` name gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused. A GIF or video saved under a `.png` or `.apng` name is now checked too. A GIF saved under a `.webp` name is decoded as a looping GIF, and automatic sizing fits it inside the 1024 x 768 reference screen when that is larger than its own size ([SPEC.md](SPEC.md) lists which formats are recognised).
 
-`--markers clip.flashes.srt` or `clip.flashes.edl` writes failing stretches for players or DaVinci Resolve timelines. Import an EDL by right-clicking the timeline in the Media Pool and choosing Timelines, Import, Timeline Markers from EDL. The markers start at `01:00:00:00`.
+`--markers clip.flashes.srt` writes the failing stretches as subtitles for a video player. `--markers clip.flashes.edl` writes them as timeline markers for DaVinci Resolve. With several inputs, `out.srt` becomes `out.1.<input name>.srt`, `out.2.<input name>.srt` and so on.
 
-Resolve rates keep their own rate; others use a 30 fps clock. Set the timeline to the video's frame rate; marker times for a rate such as 10 fps need a 30 fps timeline. EDL times count from the first picture; sound-first import is untried in Resolve.
+SRT times follow the video's own clock. A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
 
-SRT times match what a video player shows. Looping GIF/APNG failures fold onto one play, and entries at the same times join. An empty `.srt` means nothing failed, but some programs do not open one. Incomplete screens are marked inside, and `--fix` entries describe the original.
+For Resolve, make a timeline with the video's frame rate, drop frame for 29.97 and 59.94, and put the video at the very start, uncut. For a rate Resolve does not have, such as 10 fps, make a 30 fps timeline. Then right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. The file expects a timeline that starts at `01:00:00:00`, and its times count from the first picture. It follows Resolve's marker format but has not been tried in Resolve itself yet.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.

@@ -217,7 +217,10 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
 6. APNG decoding has fixed memory limits in both the command line and the web page: the canvas is capped at 16,777,216 pixels
-   and zlib output is capped at the exact scanline bytes of the frame. On the command line, GIF and APNG pictures that fit in
+   and zlib output is capped at the exact scanline bytes of the frame. GIFs have their own cap of 33,554,432 pixels,
+   about 33.5 million and just above one 8K frame of 7680 x 4320. Still PNG files have no pixel cap; before decoding,
+   the command line refuses one whose IDAT bytes cannot possibly inflate to the scanline bytes its header states.
+   On the command line, GIF and APNG pictures that fit in
    256 MiB are kept in memory; larger animations are decoded picture by picture and the compressed input is decoded again for
    each loop. On the web page, an APNG past the same 256 MiB decoded-picture limit is reported incomplete instead of being
    materialised without bound. Up to four GIFs of one command are screened at the same time and share that memory; APNGs
@@ -256,6 +259,9 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
+- GIF pictures over 33,554,432 pixels (about 33.5 million, just above one 8K frame) and APNG canvases over
+  16,777,216 pixels are refused as not screened. Still PNG files have no pixel cap, but a PNG whose compressed data is
+  provably too short for its stated width, height, bit depth and colour type is refused before image-sized memory is allocated.
 - A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video; the web page warns only when the browser does not identify which track it is showing.
 - A Matroska or WebM video whose picture starts later than its sound can be reported as incomplete although it is whole. One tested workaround is `ffmpeg -i input.mkv -map 0:v -map "0:a?" -c copy output.mp4`, then screen `output.mp4`. This does not work for VP8 video, which many WebM files use. ffmpeg cannot copy VP8 into MP4 and stops with an error.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside

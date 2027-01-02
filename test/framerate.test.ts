@@ -1460,3 +1460,54 @@ test('only one selected track names the track a browser shows', () => {
   assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: false }]), undefined);
   assert.equal(shownTrackId([{ id: '1', selected: true }, { id: '2', selected: true }]), undefined, 'WebKit marks every switched-on track');
 });
+
+class CountedBlob extends Blob {
+  reads = 0;
+  slice(start?: number, end?: number, contentType?: string): Blob {
+    this.reads++;
+    return super.slice(start, end, contentType);
+  }
+}
+
+test('fragmented MP4 padding boxes are walked in block reads by the rate and cut checks', async () => {
+  const empty = cutBox('free');
+  const count = 400_000;
+  const padding = Buffer.alloc(empty.length * count);
+  for (let i = 0; i < count; i++) empty.copy(padding, i * empty.length);
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const file = Buffer.concat([fragFile({ trexDur: 40, moofs: [moof] }), padding]);
+
+  const rateBlob = new CountedBlob([file]);
+  const rate = await detectFrameRate(rateBlob);
+  assert.ok(rate, 'the fragment before the padding should still be read');
+  assert.equal(rate.frames?.at.length, 5);
+  assert.ok(rateBlob.reads < 150, `${rateBlob.reads} reads for ${count} padding boxes`);
+
+  const cutBlob = new CountedBlob([file]);
+  assert.equal(await cutShort(cutBlob), null);
+  assert.ok(cutBlob.reads < 150, `${cutBlob.reads} reads for ${count} padding boxes`);
+});
+
+test('fragmented MP4 top level headers can cross a read block, including a 64 bit box size', async () => {
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const base = fragFile({ trexDur: 40, moofs: [moof] });
+  const ftypLength = base.readUInt32BE(0);
+  const ftyp = base.subarray(0, ftypLength);
+  const rest = base.subarray(ftypLength);
+  const fillerSize = (64 << 10) - 8 - ftyp.length;
+  const filler = Buffer.alloc(fillerSize);
+  filler.writeUInt32BE(fillerSize, 0);
+  filler.write('free', 4, 4, 'latin1');
+  const wideFree = Buffer.alloc(24);
+  wideFree.writeUInt32BE(1, 0);
+  wideFree.write('free', 4, 4, 'latin1');
+  wideFree.writeBigUInt64BE(24n, 8);
+  const file = Buffer.concat([ftyp, filler, wideFree, rest]);
+
+  const counted = new CountedBlob([file]);
+  const rate = await detectFrameRate(counted);
+  assert.ok(rate, 'the fragmented file should still be read');
+  assert.equal(rate.frames?.at.length, 5);
+  assert.ok(counted.reads < 30, `${counted.reads} reads`);
+  assert.equal(await cutShort(new Blob([file])), null);
+});

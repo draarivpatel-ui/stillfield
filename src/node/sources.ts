@@ -539,6 +539,64 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
+// zlib Technical Details, "Maximum Compression Factor": one deflate byte can describe at most 1032 bytes out.
+const PNG_DEFLATE_MAX_OUTPUT = 1032n;
+
+function pngSamplesPerPixel(colorType: number): number | null {
+  return colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 6 ? 4 : null;
+}
+
+function pngPlainScanlineBytes(width: number, height: number, bitDepth: number, colorType: number): bigint | null {
+  const samples = pngSamplesPerPixel(colorType);
+  const allowed: Record<number, number[]> = {
+    0: [1, 2, 4, 8, 16],
+    2: [8, 16],
+    3: [1, 2, 4, 8],
+    4: [8, 16],
+    6: [8, 16],
+  };
+  if (!width || !height || !samples || !allowed[colorType]?.includes(bitDepth)) return null;
+  const rowBits = BigInt(width) * BigInt(samples * bitDepth);
+  return BigInt(height) * (1n + (rowBits + 7n) / 8n);
+}
+
+function pngDataTooShort(buf: Uint8Array): { width: number; height: number } | null {
+  if (!hasPngSignature(buf) || buf.length < 29 || ascii4(buf, 12) !== 'IHDR') return null;
+  const ihdrLength = uint32(buf, 8);
+  if (ihdrLength < 13) return null;
+  const width = uint32(buf, 16);
+  const height = uint32(buf, 20);
+  const needed = pngPlainScanlineBytes(width, height, buf[24], buf[25]);
+  if (!needed) return null;
+  let compressed = 0n;
+  let p = 8 + 12 + ihdrLength;
+  if (p > buf.length) {
+    // Even a cut or overlong IHDR has told us the picture size. Count the bytes physically after its data as an upper bound.
+    const possible = BigInt(buf.length - 29);
+    return possible * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+  }
+  while (p + 8 <= buf.length) {
+    const len = uint32(buf, p);
+    const type = ascii4(buf, p + 4);
+    const available = buf.length - p;
+    if (len > available - 12) {
+      // A broken length cannot name data the file does not have. Count every byte physically left as a safe upper bound.
+      const possible = compressed + BigInt(Math.max(0, available - 8));
+      return possible * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+    }
+    if (type === 'IDAT') compressed += BigInt(len);
+    if (compressed * PNG_DEFLATE_MAX_OUTPUT >= needed) return null;
+    p += 12 + len;
+    if (type === 'IEND') break;
+  }
+  return compressed * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+}
+
+function refuseShortPng(buf: Uint8Array): void {
+  const short = pngDataTooShort(buf);
+  if (short) throw new Error(`the PNG picture is stated as ${short.width} x ${short.height}, but its data is too short for that picture`);
+}
+
 function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
   const buf = bytes ?? readFileSync(file);
@@ -551,6 +609,7 @@ function readPng(file: string, bytes?: Buffer): PNG {
       `${basename(file)} is an animated PNG (APNG). Screen it as its own file; it cannot be one frame of a PNG folder.`,
     );
   }
+  refuseShortPng(buf);
   return PNG.sync.read(buf);
 }
 

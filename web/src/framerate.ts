@@ -44,9 +44,34 @@ export interface FrameTimes {
 }
 
 const MAX_MOOV = 64 << 20;
+const MP4_TOP_BLOCK = 64 << 10;
 
 async function bytes(blob: Blob, start: number, end: number): Promise<Uint8Array> {
   return new Uint8Array(await blob.slice(start, Math.min(end, blob.size)).arrayBuffer());
+}
+
+class Mp4TopScan {
+  private readonly blob: Blob;
+  private at = 0;
+  private block: Uint8Array = new Uint8Array(0);
+
+  constructor(blob: Blob) {
+    this.blob = blob;
+  }
+
+  fill(p: number): Promise<void> | undefined {
+    const need = Math.min(16, this.blob.size - p);
+    if (p >= this.at && p + need <= this.at + this.block.length) return undefined;
+    return bytes(this.blob, p, p + MP4_TOP_BLOCK).then((block) => {
+      this.block = block;
+      this.at = p;
+    });
+  }
+
+  header(p: number): Uint8Array {
+    const need = Math.min(16, this.blob.size - p);
+    return this.block.subarray(p - this.at, p - this.at + need);
+  }
 }
 
 interface ColorInfo {
@@ -963,11 +988,14 @@ export async function detectFrameRate(blob: Blob, collect = false, preferredTrac
     // Walk the top level boxes by reading only their headers. An ordinary MP4 returns its rate as
     // soon as moov is read, without looking past it, so trailing junk cannot spoil the result.
     // A fragmented MP4 (mvex in moov) keeps walking to record the moof boxes, wherever they sit.
+    const scan = new Mp4TopScan(blob);
     let p = 0;
     let fragmented: Uint8Array | null = null;
     const moofRanges: { base: number; start: number; end: number }[] = [];
     while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
+      const filling = scan.fill(p);
+      if (filling) await filling;
+      const h = scan.header(p);
       let size = u32(h, 0);
       const type = fourcc(h, 4);
       let head2 = 8;
@@ -1161,10 +1189,13 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return (await webmFrames(blob)).cut ? 'short' : null;
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
+    const scan = new Mp4TopScan(blob);
     let p = 0;
     let overflow = false;
     while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
+      const filling = scan.fill(p);
+      if (filling) await filling;
+      const h = scan.header(p);
       let size = u32(h, 0);
       const type = fourcc(h, 4);
       let head2 = 8;

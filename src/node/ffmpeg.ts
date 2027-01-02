@@ -14,6 +14,15 @@ export class NoVideoStreamError extends Error {}
 
 /** MP4 box structure read for one probe result, so decoding does not scan the same file twice. */
 const probeMp4Structures = new WeakMap<Probe, ReturnType<typeof mp4Structure>>();
+/** Video sample tables read for one probe result. `null` is a completed scan that proved nothing. */
+const probeMp4Coverages = new WeakMap<Probe, ReturnType<typeof mp4VideoSampleCoverage>>();
+
+function mp4Coverage(file: string, info: Probe): ReturnType<typeof mp4VideoSampleCoverage> {
+  if (probeMp4Coverages.has(info)) return probeMp4Coverages.get(info) ?? null;
+  const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+  probeMp4Coverages.set(info, coverage);
+  return coverage;
+}
 
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
@@ -186,14 +195,25 @@ export function probe(file: string): Probe {
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   let streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   let mp4StructureResult: ReturnType<typeof mp4Structure> | undefined;
-  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg grows the stream
-  // duration to the end of the decode timeline, not the length of the media. With a positive start
-  // the difference is the empty wait before it. A first fragment written inside moov already gives
-  // ffprobe the media length, so only the empty-moov form is corrected here.
+  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg before 7.1 can grow
+  // the stream duration to the end of the decode timeline, not the length of the media. ffmpeg 7.1
+  // already reports the media length, so the version is never used here. Instead the file's own
+  // declared sample durations decide: the start is subtracted only when the reported length exceeds
+  // that sum by the same start, within one frame. A missing or unproven part leaves ffprobe's length
+  // unchanged, so an index that promises missing fragments cannot be hidden by the correction.
   const openingMoovHasSamples = frames !== null && frames > 0;
+  let mp4CoverageResult: ReturnType<typeof mp4VideoSampleCoverage> | undefined;
   if (movFormat && videoStartTime > 0 && !openingMoovHasSamples && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
     mp4StructureResult = mp4Structure(file);
-    if (mp4StructureResult.fragmented) streamDuration -= videoStartTime;
+    if (mp4StructureResult.fragmented && mp4StructureResult.complete) {
+      mp4CoverageResult = mp4VideoSampleCoverage(file, videoTrackId);
+      const sampleDuration = mp4CoverageResult?.sampleDuration ?? 0;
+      const frame = fps > 0 ? 1 / fps : 0.001;
+      if (sampleDuration > 0 && streamDuration > sampleDuration &&
+          Math.abs(streamDuration - sampleDuration - videoStartTime) <= frame) {
+        streamDuration = Math.max(streamDuration - videoStartTime, sampleDuration);
+      }
+    }
   }
   const movDuration = movFormat && Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : undefined;
   const videoDuration =
@@ -236,6 +256,7 @@ export function probe(file: string): Probe {
     audioCodecs,
   };
   if (mp4StructureResult) probeMp4Structures.set(out, mp4StructureResult);
+  if (mp4CoverageResult !== undefined) probeMp4Coverages.set(out, mp4CoverageResult);
   return out;
 }
 
@@ -668,7 +689,7 @@ export async function* decodeVideo(
   // The same table also names the zero length final packet ffmpeg 7.1 can write. ffmpeg's passthrough
   // output drops that packet when the earlier times are uneven, without an error and without a cut file.
   if (code === 0 && status.errors.length === 0 && index > 0 && info.movDuration !== undefined) {
-    const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+    const coverage = mp4Coverage(file, info);
     if (coverage && coverage.samples === index && coverage.lastDuration > 0 &&
         (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
       const containerEnd = Math.min(status.lastT + coverage.lastDuration, info.movDuration);

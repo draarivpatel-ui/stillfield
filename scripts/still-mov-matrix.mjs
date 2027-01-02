@@ -138,7 +138,7 @@ add('mp4-v05-outoffset-nosound.mp4', () => {
   const plain = join(dir, 'outoffset-plain.mp4');
   const out = join(dir, 'mp4-v05-outoffset-nosound.mp4');
   if (!existsSync(out)) {
-    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=192x128:rate=10:duration=2,drawbox=x=0:y=0:w=96:h=128:c=white:t=fill:enable='lt(n\,5)+mod(n\,10) lt 5'`, '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-use_editlist', '0', plain]);
+    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', videoInput(), '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-use_editlist', '0', plain]);
     run('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', '-output_ts_offset', '0.5', out]);
   }
   return out;

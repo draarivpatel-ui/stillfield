@@ -1,6 +1,8 @@
 // The first screen on a phone, and where a visitor is left when a job ends.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import type { Page } from 'playwright-core';
 import { writeClip } from './helpers.ts';
 import { base, browser } from './web-page.ts';
@@ -100,4 +102,44 @@ test('the privacy note applies to phones too', async () => {
   assert.match(await page.innerText('.privacy'), /screened on this device/);
   assert.doesNotMatch(await page.innerText('body'), /on this computer/i);
   await page.close();
+});
+
+test('a dropped GIF and a readable Media URL show the verdict on a phone', async () => {
+  const gif = await readFile(await writeClip('pass-full-2hz', '.gif'));
+  const page = await browser.newPage({ viewport: phone });
+  await page.goto(`${base}/index.html`);
+  await page.evaluate((bytes) => {
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], 'dropped.gif', { type: 'image/gif' }));
+    document.querySelector('#drop')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+  }, new Uint8Array(gif));
+  await inView(page, '#verdict');
+  assert.equal(await page.textContent('#verdict'), 'Pass');
+  await page.route('**/remote.gif', (route) => route.fulfill({ contentType: 'image/gif', body: gif }));
+  await page.fill('#url', `${base}/remote.gif`);
+  await page.press('#url', 'Enter');
+  await inView(page, '#verdict');
+  assert.match(await page.innerText('#media-line'), /remote\.gif/);
+  assert.equal(await page.textContent('#verdict'), 'Pass');
+  await page.close();
+});
+
+test('an unreachable server and a server without cross origin permission show a readable error', async (t) => {
+  const gif = await readFile(await writeClip('pass-full-2hz', '.gif'));
+  // Another port makes a different origin. Let Chromium enforce the missing permission.
+  const server = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'image/gif' }).end(gif));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const other = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  for (const url of [`${base}/offline.gif`, `${other}/denied.gif`]) {
+    const page = await browser.newPage({ viewport: phone });
+    await page.goto(`${base}/index.html`);
+    await page.route('**/offline.gif', (route) => route.abort('connectionrefused'));
+    await page.fill('#url', url);
+    await page.click('#url-form button');
+    await inView(page, '.error-title');
+    assert.match(await page.innerText('#error-text'), /unreachable.*cross origin.*Download the file/);
+    assert.equal(await page.innerText('#error-cli'), `stillfield ${url}`);
+    await page.close();
+  }
 });

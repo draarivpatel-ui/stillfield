@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { firstPictureContainerTime, probe } from '../src/node/ffmpeg.ts';
 import { OUT, runCli, writeClip, writeMixedLoopingGif, writePngFolder, writeSmallFlashingGif, writeWhiteFlashGif } from './helpers.ts';
 
 function rateNumber(rate: string): number {
@@ -574,7 +575,7 @@ test('SRT markers follow real failure times and ffmpeg reads the file back', asy
   assert.match(srt, /Stillfield fail: general flashes, 4 a second over a large area \(limit 3\)/);
   const readBack = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 'srt', '-'], { encoding: 'utf8' });
   assert.equal(readBack.status, 0, readBack.stderr);
-  assert.match(readBack.stdout, /-->/);
+  assert.match(readBack.stdout, /,\d{3} --> \d/);
 });
 
 test('ffmpeg burns the three marked stretches only inside their cue times', () => {
@@ -622,6 +623,20 @@ test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {
     const edl = readFileSync(out, 'utf8');
     assert.match(edl, drop ? /FCM: DROP FRAME/ : /FCM: NON-DROP FRAME/, rate);
     assert.match(edl, drop ? /\d\d:\d\d:\d\d;\d\d/ : /\d\d:\d\d:\d\d:\d\d/, rate);
+  }
+});
+
+test('the first picture time comes from showinfo alone, not from a title, also with coloured logs', () => {
+  const file = join(OUT, 'titled-first-picture.mp4');
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', writeRateFlashClip(OUT, '24'), '-c', 'copy', '-metadata', 'title=test pts_time: 9', file], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  const before = process.env.AV_LOG_FORCE_COLOR;
+  process.env.AV_LOG_FORCE_COLOR = '1';
+  try {
+    assert.equal(firstPictureContainerTime(file, probe(file)), 0);
+  } finally {
+    if (before === undefined) delete process.env.AV_LOG_FORCE_COLOR;
+    else process.env.AV_LOG_FORCE_COLOR = before;
   }
 });
 
@@ -796,13 +811,13 @@ test('GIF and PNG folder inputs write markers with their own picture times', asy
   const gif = await writeClip('fail-full-4hz', '.gif');
   const gifOut = join(OUT, 'gif-markers.srt');
   assert.equal(runCli([gif, '--markers', gifOut]).code, 1);
-  assert.match(readFileSync(gifOut, 'utf8'), /-->/);
+  assert.match(readFileSync(gifOut, 'utf8'), /,\d{3} --> \d/);
 
   const folder = writePngFolder('fail-full-4hz');
   const folderOut = join(OUT, 'folder-markers.srt');
   const r = runCli([folder, '--fps', '24', '--markers', folderOut]);
   assert.equal(r.code, 1, r.stderr);
-  assert.match(readFileSync(folderOut, 'utf8'), /-->/);
+  assert.match(readFileSync(folderOut, 'utf8'), /,\d{3} --> \d/);
 });
 
 test('--fix writes markers for the input before filtering, not for the repaired copy', async () => {
@@ -823,7 +838,7 @@ test('several inputs write one named marker file for each input, never over one 
   const one = join(OUT, 'batch-markers.1.fail-full-4hz.srt');
   const two = join(OUT, 'batch-markers.2.pass-full-2hz.srt');
   assert.equal(existsSync(given), false, 'the batch template itself is not one input output');
-  assert.match(readFileSync(one, 'utf8'), /-->/);
+  assert.match(readFileSync(one, 'utf8'), /,\d{3} --> \d/);
   assert.equal(readFileSync(two, 'utf8'), '');
   assert.match(r.stderr, /batch-markers\.1\.fail-full-4hz\.srt/);
   assert.match(r.stderr, /batch-markers\.2\.pass-full-2hz\.srt/);

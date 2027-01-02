@@ -463,7 +463,7 @@ export function firstPictureContainerTime(file: string, info: Probe): number | u
     '-frames:v', '1',
     '-f', 'null', '-',
   );
-  const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL' });
+  const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL', env: { ...process.env, AV_LOG_FORCE_NOCOLOR: '1' } });
   if (r.status !== 0) return undefined;
   // Only showinfo's own line: a title or file name can hold the same words.
   const m = /^\[Parsed_showinfo.*?\bpts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');

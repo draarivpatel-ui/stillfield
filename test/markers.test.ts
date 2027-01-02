@@ -160,7 +160,7 @@ test('the reader\'s mixed loop joins repeated red and general pieces across thre
   const r = report({ duration: 12, kind: 'gif', reasons });
   assert.equal(countFailureMarkers(r, context), 2);
   const text = formatMarkers(r, 'srt', context);
-  assert.equal((text.match(/-->/g) ?? []).length, 2, text);
+  assert.equal(text.split(' --> ').length - 1, 2, text);
   assert.match(text, /00:00:00,500 --> 00:00:02,100\nStillfield fail while looping: red flashes/);
   assert.match(text, /00:00:00,500 --> 00:00:03,300\nStillfield fail while looping: general flashes/);
 });
@@ -177,7 +177,7 @@ test('a floating point play length does not split a seam start by a millisecond'
 test('an incomplete note joins a failure that begins on the first frame', () => {
   const r = report({ complete: false, reasons: [reason(0, 2)] });
   const srt = formatMarkers(r, 'srt');
-  assert.equal((srt.match(/-->/g) ?? []).length, 1, srt);
+  assert.equal(srt.split(' --> ').length - 1, 1, srt);
   assert.match(srt, /Stillfield fail: general flashes/);
   assert.match(srt, /Stillfield fail: general flashes[^\n]*; screen incomplete; markers cover only the part screened/);
   const edl = formatMarkers(r, 'edl');

@@ -18,7 +18,7 @@ test('the report can download failure markers as SRT', async () => {
   const path = join(OUT, 'downloaded-markers.srt');
   await download.saveAs(path);
   const text = await readFile(path, 'utf8');
-  assert.match(text, /-->/);
+  assert.match(text, /,\d{3} --> \d/);
   assert.match(text, /^Stillfield fail/m);
   await page.close();
 });

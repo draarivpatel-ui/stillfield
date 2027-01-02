@@ -66,7 +66,7 @@ Stillfield does not check animated or doubtful WebP yet, and says so. The Action
 
 SRT times follow the video's own clock. A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
 
-For Resolve, make a timeline with the video's frame rate, drop frame for 29.97 and 59.94, and put the video at the very start, uncut. For a rate Resolve does not have, such as 10 fps, make a 30 fps timeline. Then right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. The file expects a timeline that starts at `01:00:00:00`, and its times count from the first picture. It follows Resolve's marker format but has not been tried in Resolve itself yet.
+For Resolve, make a timeline with the video's frame rate when that is 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60, drop frame for 29.97 and 59.94. For any other rate, such as 10 or 120 fps, make a 30 fps timeline. Put the video at the very start, uncut. Then right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. The file expects a timeline that starts at `01:00:00:00`, and its times count from the first picture. It follows Resolve's marker format but has not been tried in Resolve itself yet.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.

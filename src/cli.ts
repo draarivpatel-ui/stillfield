@@ -131,7 +131,7 @@ function assertReusableMarkerFile(path: string, format: MarkerFormat): void {
   const text = readFileSync(path, 'utf8');
   if (!text.length) return;
   const ours = format === 'edl'
-    ? text.startsWith('TITLE: Stillfield failure markers\n')
+    ? text.replace(/^\uFEFF/, '').split(/\r?\n/).includes('TITLE: Stillfield failure markers')
     : stillfieldSrt(text);
   if (!ours) throw new Error(`refusing to overwrite ${path}; it is not empty or a Stillfield marker file`);
 }

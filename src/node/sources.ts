@@ -71,10 +71,8 @@ export interface Source {
   playDuration?: number;
   /** True when screening repeated that play. */
   looped?: boolean;
-  /** Seconds from the file's own start to the first video picture. */
-  presentationOffset?: number;
-  /** False when a video does not say both its own start and the file start. */
-  presentationOffsetKnown?: boolean;
+  /** Start of the container clock, when the file says it. */
+  fileStartTime?: number;
   /** Container time of the first picture ffmpeg really decoded, filled in while screening. */
   firstSourceTime?: number;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
@@ -349,14 +347,14 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     reasons,
     hdr,
     crop,
-    presentationOffset: info.startTime !== undefined && info.videoStartTime !== undefined ? Math.max(0, info.videoStartTime - info.startTime) : 0,
-    presentationOffsetKnown: info.startTime !== undefined && info.videoStartTime !== undefined,
+    fileStartTime: info.startTime,
     get firstSourceTime() {
       return decodedFirstSourceTime;
     },
     frames: (async function* () {
+      let picture = 0;
       for await (const frame of decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop })) {
-        if (decodedFirstSourceTime === undefined && frame.sourceTimeExact !== false) decodedFirstSourceTime = frame.sourceTime;
+        if (picture++ === 0 && frame.sourceTimeExact !== false) decodedFirstSourceTime = frame.sourceTime;
         yield frame;
       }
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));

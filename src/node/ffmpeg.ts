@@ -501,7 +501,7 @@ export async function* decodeVideo(
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-i', localPath(file));
+  args.push('-copyts', '-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
   // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
@@ -599,7 +599,7 @@ export async function* decodeVideo(
       // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
       const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
       const own = durations[index];
-      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts) > 1e-6 ||
+      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts - (info.startTime ?? 0)) > tolerance ||
           (Number.isFinite(own) && own > 0 && Math.abs(own - 1 / fps) > tolerance)) {
         status.variableTiming = true;
       }

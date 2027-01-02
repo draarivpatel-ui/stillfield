@@ -11,7 +11,7 @@ export interface MarkerContext {
   looping?: boolean;
   /** Seconds from the file's own start to the first video picture. */
   presentationOffset?: number;
-  /** False when the file does not say both starts. */
+  /** False when the first decoded picture has no exact container time. */
   presentationOffsetKnown?: boolean;
 }
 
@@ -77,13 +77,16 @@ function kindKey(entry: Entry): string {
 function joinSameKindOverlaps(entries: Entry[]): Entry[] {
   const sorted = entries.map((x) => ({ ...x, reasons: [...x.reasons] })).sort((a, b) => a.start - b.start);
   const out: Entry[] = [];
+  const latest = new Map<string, Entry>();
   for (const next of sorted) {
-    const cur = out[out.length - 1];
-    if (cur && kindKey(cur) === kindKey(next) && next.start <= cur.end + 1e-6) {
+    const key = kindKey(next);
+    const cur = latest.get(key);
+    if (cur && next.start <= cur.end + 1e-6) {
       cur.end = Math.max(cur.end, next.end);
       for (const reason of next.reasons) if (!cur.reasons.includes(reason)) cur.reasons.push(reason);
     } else {
       out.push(next);
+      latest.set(key, next);
     }
   }
   return out;
@@ -147,7 +150,7 @@ function failText(entry: Entry, looping: boolean, timingUncertain: boolean): str
 function cues(report: Report, context: MarkerContext = {}): Cue[] {
   const out: Cue[] = [];
   const entries = failureEntries(report, context);
-  const firstFrameFailure = entries.length && entries[0].start <= 0.001 ? 0 : -1;
+  const firstFrameFailure = entries.length && entries[0].start < 1 / edlRate(report.media.fps).real ? 0 : -1;
   if (!report.complete && firstFrameFailure < 0) {
     const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
     out.push({

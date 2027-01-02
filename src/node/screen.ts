@@ -104,8 +104,8 @@ async function screenSingleWithTiming(
   setMarkerContext(r, {
     loopDuration: src.playDuration,
     looping: src.looped,
-    presentationOffset: Math.max(0, src.presentationOffset ?? 0, firstSourceTime ?? 0),
-    presentationOffsetKnown: src.presentationOffsetKnown === true || firstSourceTime !== undefined,
+    presentationOffset: firstSourceTime !== undefined ? Math.max(0, firstSourceTime - (src.fileStartTime ?? 0)) : 0,
+    presentationOffsetKnown: firstSourceTime !== undefined,
   });
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
@@ -369,7 +369,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     for await (const f of decodeVideo(input, w, h, { info, status, background })) {
       const filtered = filter.process(f.data, f.t);
       firstFiltered ??= filtered.slice();
-      await enc.write(filtered, f.sourceTime);
+      await enc.write(filtered, f.sourceTime - (info.startTime ?? 0));
     }
   } finally {
     const end = status.lastEnd ?? info.videoDuration;

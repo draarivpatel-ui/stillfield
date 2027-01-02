@@ -64,7 +64,7 @@ Stillfield does not check animated or doubtful WebP yet, and says so. The Action
 
 `--markers clip.flashes.srt` writes the failing stretches as subtitles for a video player. `--markers clip.flashes.edl` writes them as timeline markers for DaVinci Resolve. With several inputs, `out.srt` becomes `out.1.<input name>.srt`, `out.2.<input name>.srt` and so on.
 
-SRT times follow the video's own clock. A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
+SRT times follow the video's own clock. When a video's first picture starts one frame or more after the file start, the report keeps counting times from that picture and names the delay once, with `presentationOffset` in JSON. A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
 
 For Resolve, make a timeline with the video's frame rate when that is 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60, drop frame for 29.97 and 59.94. For any other rate, such as 10 or 120 fps, make a 30 fps timeline. Put the video at the very start, uncut. Then right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. The file expects a timeline that starts at `01:00:00:00`, and its times count from the first picture. It follows Resolve's marker format but has not been tried in Resolve itself yet.
 

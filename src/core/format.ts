@@ -10,6 +10,12 @@ export function fmtTime(s: number): string {
 
 const LABEL: Record<Report['verdict'], string> = { pass: 'PASS', warn: 'WARN', fail: 'FAIL' };
 
+/** The one plain timing note a report carries when its screening clock starts after the file does. */
+export function presentationOffsetNote(report: Report): string | null {
+  if (report.presentationOffset === undefined) return null;
+  return `The picture starts ${report.presentationOffset.toFixed(2)} s into the file. Add that to the times below to find them in a player.`;
+}
+
 export function formatText(report: Report, opts: { color?: boolean } = {}): string {
   const c = opts.color
     ? { fail: '\x1b[31m', warn: '\x1b[33m', pass: '\x1b[32m', dim: '\x1b[2m', off: '\x1b[0m' }
@@ -30,6 +36,8 @@ export function formatText(report: Report, opts: { color?: boolean } = {}): stri
         `${s.crop.frameWidth} x ${s.crop.frameHeight} shown picture was screened as the whole picture; a pass says nothing about the rest${c.off}`,
     );
   }
+  const offsetNote = presentationOffsetNote(report);
+  if (offsetNote) lines.push(offsetNote);
   const partial = report.complete === false;
   lines.push(
     `${c[report.verdict]}${LABEL[report.verdict]}${c.off}  WCAG 2.2 SC 2.3.1 screen: ${report.wcag231 === 'fail' ? 'fails' : partial ? 'no failure in the part screened' : 'passes'}`,

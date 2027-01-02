@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+A video whose first picture starts one frame or more after the file start now has that delay in JSON as `presentationOffset`, and the text report names it once while every reported time still counts from the first picture. The GitHub Action puts the same note with timed annotations, in the job summary when it shows a worst window, and in timed SARIF results.
+
 ## 0.9.0 (2027-01-06)
 
 **Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.

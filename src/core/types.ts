@@ -180,6 +180,11 @@ export interface Report {
   reasons: Reason[];
   /** Seconds over either flash threshold, counting overlaps once. Older reports omit this total. */
   failSeconds?: number;
+  /**
+   * Seconds from the file's own start to its first picture, present for a video only when that is at least
+   * one frame. Every time in the report still counts from the first picture.
+   */
+  presentationOffset?: number;
   general: ChannelSummary;
   red: ChannelSummary;
   /** Added measurement for a general flash failure; older reports and reports without one omit it. */

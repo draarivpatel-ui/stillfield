@@ -487,7 +487,8 @@ level, message, start, end, peak), `failSeconds` (time over either threshold, co
 `general` and `red` summaries (max flashes per second, max area over the limit
 in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (`field`, `quarter` or
 `none`: whether a whole search window mean, only a quarter window mean, or neither reached the same flash rate;
-section 5 step 7), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
+section 5 step 7), `presentationOffset` when a video's first picture starts at least one frame after the file start
+(seconds from the file start; every report time still counts from the first picture), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete

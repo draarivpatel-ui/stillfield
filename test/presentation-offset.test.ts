@@ -363,7 +363,7 @@ test('a fragmented MP4 whose only track starts late counts the wait from zero', 
   const jsonRun = runCli([file, '--json']);
   assert.equal(jsonRun.code, 1, jsonRun.stderr);
   const report = JSON.parse(jsonRun.stdout);
-  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}`);
+  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}: ${JSON.stringify(report)}`);
 });
 
 test('a variable rate picture delay uses the same 0.1 s threshold', () => {

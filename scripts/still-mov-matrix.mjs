@@ -331,14 +331,14 @@ const lines = [
   '',
   `${ffprobeVersion}; ${result.ffplayVersion}`,
   '',
-  '| clip | note | format start | sound start | picture start | copyts first picture | elst | Chromium | WebKit |',
-  '| --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- |',
+  '| clip | note | format start | sound start | picture start | video duration | format duration | copyts first picture | elst | Chromium | WebKit |',
+  '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |',
 ];
 for (const clip of clips) {
   const streams = clip.probe.meta.streams ?? [];
   const video = streams.find((x) => x.codec_type === 'video');
   const audio = streams.find((x) => x.codec_type === 'audio');
-  lines.push(`| ${clip.file} | ${clip.note} | ${clip.probe.meta.format?.start_time ?? ''} | ${audio?.start_time ?? ''} | ${video?.start_time ?? ''} | ${r3(clip.probe.copytsFirstPicture)} | ${clip.probe.elst ? 'yes' : 'no'} | ${playerCell(players.chromium?.[clip.file])} | ${playerCell(players.webkit?.[clip.file])} |`);
+  lines.push(`| ${clip.file} | ${clip.note} | ${clip.probe.meta.format?.start_time ?? ''} | ${audio?.start_time ?? ''} | ${video?.start_time ?? ''} | ${video?.duration ?? ''} | ${clip.probe.meta.format?.duration ?? ''} | ${r3(clip.probe.copytsFirstPicture)} | ${clip.probe.elst ? 'yes' : 'no'} | ${playerCell(players.chromium?.[clip.file])} | ${playerCell(players.webkit?.[clip.file])} |`);
 }
 const markdown = `${lines.join('\n')}\n`;
 writeFileSync('/tmp/still-mov-matrix.md', markdown);

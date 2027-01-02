@@ -146,6 +146,6 @@ export class ReducedFlashFilter extends FilterWithAnalyzer {
       fps: o.fps ?? 30,
       redBlackFloor: o.redBlackFloor,
       timeline: false,
-    }));
+    }, false));
   }
 }

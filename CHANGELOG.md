@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.9.0 (2027-01-06)
+
+**Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.
+
+**Timing**. EDL timelines start one hour in; the Resolve rates up to 60 fps are kept, a rate within 0.01 fps of one of them counts as that rate, and any other rate uses 30 fps timecode as a clock. When a video's first picture starts after the file start, SRT times follow the video's own clock, from the first picture ffmpeg decodes.
+
+**Files**. Existing files that do not look like Stillfield marker files are refused instead of overwritten. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each screened input instead of one output replacing the last.
+The web page now has a button beside the JSON download that downloads the same failure markers as `clip.flashes.srt`. It is hidden when a complete screen has nothing failed.
+
+**The page on a phone**. On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
+How it works and Command line are now in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
+On narrow pages, phones and tablets, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
+The privacy note now says files are screened on this device, whether it is a phone or a computer.
+
+## 0.8.2
+
+The web page now follows the text size set in the browser. Before, it ignored it, and where a browser enlarged the text anyway, the page scrolled sideways on phones. At 150% and 200% the page no longer scrolls sideways at any width measured from 320 to 1440 px, and the numbers in the charts and the field map grow too. Long commands and the table of worst windows still scroll sideways in their own boxes.
+The chosen settings are shown in full on a phone with large text, and the charts are drawn again when the text size changes under an open report. Stop no longer moves when the first progress comes in, also with large text.
+A control reached with the keyboard is no longer hidden under the top bar or below the edge of the window. The left column still stays in view beside a report. In a window too low for all of it, it now scrolls by itself, so that every control in it can be reached.
+The printed report now follows the browser's text size too, and its sections no longer write over the Before and After pictures. Long commands wrap on paper. So does text in the worst windows table, while its From and To times stay whole.
+A video whose relative name has a colon before any slash, such as `v1:a.mp4`, is now screened. Before, it could be reported as not screened with "Protocol not found".
+The Action's automatic scan now checks moving GIFs and common video formats saved under a `.png`, `.apng` or `.webp` name, which it used to skip without a word. The command line now checks such a GIF or video named `.png` or `.apng` instead of refusing it. A GIF named `.webp` is now played in its loop by the command line, `paths` and the library, fitted inside the 1024 x 768 reference screen when that is larger than its own size. Before, it was played only once. With automatic sizing, a GIF wider or taller than that screen is now checked at its own size instead of being shrunk, so it can fail where it passed before. `fix()` now refuses a GIF named `.webp` instead of writing an MP4. MPEG-TS, FLV and MOV files without an `ftyp` box are still not recognised under these names.
+
+When the commit of a pull request is not checked out, the Action now reads its files through one git process instead of starting git several times for each picture. In a test with 4,000 still pictures the scan went from 71 seconds to half a second.
+
+## 0.8.1
+
+Stillfield now says a Matroska or WebM video was not fully checked when ffmpeg reports some kinds of damage in the file. Before, some files with long runs of zeros could pass. A file with stray filler bytes before its track list, as in one official Matroska test file, now gets the same answer, because Stillfield cannot tell there whether a part is missing.
+With ffmpeg older than 7, the reduced copy of a file with more than one video track now holds the last picture as long as the chosen track does.
+A length limit beyond the end of a video that was read to its end no longer claims that part of the file was skipped.
+After an animated PNG the page no longer names a `--fix` command that the command line refuses. It says that Stillfield cannot write a reduced flash animated PNG yet.
+The README now names the delayed-picture Matroska and WebM limit and a tested MP4 stream-copy workaround for some files.
+
+## 0.8.0
+
+Animated or doubtful WebP is now reported as not checked, because Stillfield could pass one without reading all of its animation. The command line and browser page refuse it, also under a video or picture name. The Action's automatic scan warns about an animated or doubtful WebP file with a `.webp` name, gives exit 2 for one named `.png` or `.apng`, and does not look at names outside its list, such as `.jpg`. A web address is screened as a page with a warning. Still WebP works as before, unless its sizes do not add up.
+
+Animated PNG (APNG) files are now screened as animations on the command line and web page, including every PNG colour type and bit depth, Adam7 interlacing, disposal, blending, looping, transparency, truncation and damaged frame handling. On the command line one is checked under a `.png` or `.apng` name; under any other name it is reported as not checked. The web page reads an animated PNG by its contents, under any name. When no background is given and the white screen does not fail, a transparent APNG is screened again over #000000, as a transparent GIF is; the worse result, including a warning, counts. Transparent GIFs now use that same worst-of-two rule, so a warning over either background is no longer hidden by a pass over the other. Memory for decoded pictures is bounded on both paths, and a browser too old for PNG decompression is told to use the command line. `--fix` refuses APNG input plainly and writes nothing. An animated PNG whose picture data is interrupted by another chunk is marked incomplete, because Chromium stops drawing the picture there. `--fix` on a transparent GIF that only warns over black now writes it flattened over #000000.
+A general flash failure now also says whether a measured whole search field or only a measured quarter of one flashed as a whole. The fact is measurement only and does not change the result.
+The Action also looks at changed `.png`, `.apng` and `.webp` files. With the default extension list, static pictures are skipped. A checked video or animation fails the job when it flashes fast enough over a large enough area at the size checked. A damaged PNG animation with no failure found gives exit 2. An animated PNG under another name of the default list, such as `.mp4`, is reported as not checked with exit 2; one named `.webp` only gets a warning. This scan does not look at names outside the list, such as `.jpg`. An animated or doubtful WebP renamed `.png` or `.apng` is refused as not checked. An animated or doubtful WebP file named `.webp` gets a warning, while a still `.webp` is skipped. To leave them out, set `extensions` without png, apng and webp. Writing the exact default list in the same order behaves like the default; another order is hand-set and strict. With the default changed-file list, a changed `.png`, `.apng` or `.webp` that is only a Git LFS pointer is named in a warning, never counted as screened and never passed, because it is not known whether it is animated. Pointer-only GIF and video files remain errors.
+A damaged APNG that browsers still play is screened and marked incomplete.
+A cut looping APNG is screened while looping over the frames that can be read, because measured browsers loop those frames even when the end of the file is missing; the file remains incomplete. When the web page's decoded-picture memory limit stops an APNG early, its readable frames are still screened only once because the browser continues with frames the page has not read.
+The added mean-field measurement never alters the WCAG verdict. Ten pictures of 0.1 s are treated as one second when floating point addition lands just below it.
+When a browser's shown MP4 track ID names cover art rather than a playable video track, the track choice is not treated as certain.
+
 ## 0.7.2
 
 HDR video labelled Display P3 is now converted from Display P3. It was read as BT.2020, so a flashing pink could count as saturated red. Dark reds were read too bright in the same way: a red that is almost black can now be under the black floor, as the same red in an SDR file is.

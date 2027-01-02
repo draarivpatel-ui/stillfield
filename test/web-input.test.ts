@@ -29,9 +29,12 @@ let result = Promise.withResolvers<Extract<FromWorker, { type: 'done' }>>();
 Object.assign(globalThis, {
   self: scope, location: { hash: '' },
   window: { addEventListener() {}, matchMedia: () => ({ matches: false }) },
+  getComputedStyle: () => ({ fontSize: '16px' }),
+  ResizeObserver: class { observe() {} },
   document: Object.assign(new EventTarget(), {
     hidden: false,
     body: element,
+    querySelectorAll: () => [],
     getElementById: (id: string) => {
       if (id === 'file') return file;
       if (id === 'figures') return figures;

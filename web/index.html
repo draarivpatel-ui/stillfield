@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stillfield</title>
-<meta name="description" content="Screen videos and GIFs for flashing over the WCAG 2.2 SC 2.3.1 seizure thresholds, in your browser. Nothing is uploaded.">
+<meta name="description" content="Screen videos, GIFs and animated PNGs for flashing over the WCAG 2.2 SC 2.3.1 seizure thresholds, in your browser. Nothing is uploaded.">
 <meta property="og:title" content="Stillfield: screen videos for seizure-risk flashes">
-<meta property="og:description" content="Screen videos and GIFs for flashing over the WCAG 2.2 SC 2.3.1 seizure thresholds, in your browser. Nothing is uploaded.">
+<meta property="og:description" content="Screen videos, GIFs and animated PNGs for flashing over the WCAG 2.2 SC 2.3.1 seizure thresholds, in your browser. Nothing is uploaded.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://aariv.xyz/stillfield/">
 <meta property="og:image" content="https://aariv.xyz/stillfield/docs/og-preview.png">
@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="rail">
+<header id="rail" class="rail">
   <a class="wordmark" href="#top" aria-label="Stillfield home">Stillfield</a>
   <nav aria-label="Sections">
     <a href="#top" aria-current="page">Screen</a>
@@ -32,10 +32,10 @@
 <main id="top" class="screen">
   <aside class="intake" aria-label="Choose what to screen">
     <form id="drop" class="drop">
-      <input id="file" type="file" accept="video/*,image/gif,.gif,.mp4,.mov,.webm,.m4v,.mkv" class="sr-only">
+      <input id="file" type="file" accept="video/*,image/gif,image/png,.gif,.apng,.png,.mp4,.mov,.webm,.m4v,.mkv" class="sr-only">
       <label for="file" class="drop-target">
         <svg class="drop-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" /><circle cx="24" cy="24" r="6" /><path d="M24 1v8M24 39v8M1 24h8M39 24h8" /></svg>
-        <span class="drop-title">Drop a video or GIF</span>
+        <span class="drop-title">Drop a video, GIF or APNG</span>
         <span class="button button-quiet">Choose a file</span>
       </label>
     </form>
@@ -51,38 +51,38 @@
     <fieldset class="settings">
       <legend>Settings</legend>
       <label for="display">Shown at</label>
-      <select id="display">
+      <span class="pick"><select id="display">
         <option value="auto" selected>Auto: video full screen, GIF at its size</option>
         <option value="fullscreen">Full screen, 1024 x 768</option>
         <option value="native">Its own pixel size</option>
         <option value="1280x720">Fit in 1280 x 720 CSS px</option>
         <option value="1920x1080">Fit in 1920 x 1080 CSS px</option>
-      </select>
+      </select></span>
       <label for="area">Area rule</label>
-      <select id="area">
+      <span class="pick"><select id="area">
         <option value="wcag" selected>WCAG: 25% of any 10 degree field</option>
         <option value="understanding">Understanding note: 87,296 CSS px</option>
         <option value="frame">Broadcast: 25% of the frame</option>
-      </select>
+      </select></span>
       <label for="fps">Video sample rate</label>
-      <select id="fps">
+      <span class="pick"><select id="fps">
         <option value="auto" selected>Auto: every frame when possible</option>
         <option value="24">24 fps</option>
         <option value="25">25 fps</option>
         <option value="30">30 fps</option>
         <option value="50">50 fps</option>
         <option value="60">60 fps</option>
-      </select>
+      </select></span>
     </fieldset>
 
     <section class="samples" aria-labelledby="samples-title">
       <h2 id="samples-title">Synthetic test clips</h2>
       <ul id="samples"></ul>
     </section>
-    <p class="privacy">Files are screened on this computer. Nothing is uploaded, and nothing you drop is played.</p>
+    <p class="privacy">Files are screened on this device; an animated PNG named .png can be dropped. Nothing is uploaded, and nothing you drop is played.</p>
   </aside>
 
-  <section id="result" class="result" aria-live="polite" aria-busy="false">
+  <section id="result" class="result" tabindex="-1" aria-label="Screening result" aria-live="polite" aria-busy="false">
     <div id="empty" class="empty">
       <h1 class="empty-title">Drop a file to screen it.</h1>
       <figure class="rule-figure">
@@ -115,7 +115,7 @@
       <button id="cancel" class="button button-quiet" type="button">Stop</button>
     </div>
 
-    <div id="error" class="error" role="alert" hidden>
+    <div id="error" class="error" hidden>
       <h1 class="error-title">Could not screen this</h1>
       <p id="error-text"></p>
       <pre id="error-cli" class="code" hidden></pre>
@@ -176,12 +176,13 @@
             <figure><canvas id="still-after" class="still" width="320" height="240" role="img" aria-label="The same frame after the reduced flash filter"></canvas><figcaption>After the filter</figcaption></figure>
           </div>
         </div>
-        <p class="quiet">The browser filters the frames it screened. To write a file and screen the written file, run</p>
+        <p id="fix-how" class="quiet"></p>
         <pre id="fix-cli" class="code"></pre>
       </section>
 
       <div class="report-actions">
         <button id="download-json" class="button button-quiet" type="button">Download the report as JSON</button>
+        <button id="download-markers" class="button button-quiet" type="button">Download failure markers as SRT</button>
         <button id="again" class="button button-quiet" type="button">Screen another file</button>
       </div>
     </article>
@@ -208,7 +209,7 @@ stillfield intro.gif --json</pre></div>
   with: { fetch-depth: 2 }
 - uses: actions/setup-node@v7
   with: { node-version: 22, package-manager-cache: false }
-- uses: draarivpatel-ui/stillfield@v0.7.2</pre></div>
+- uses: draarivpatel-ui/stillfield@v0.9.0</pre></div>
     <div><h3>MCP server</h3><pre class="code">{ "mcpServers": { "stillfield":
   { "command": "stillfield-mcp" } } }</pre></div>
   </div>

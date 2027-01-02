@@ -1,33 +1,36 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
+import { countFailureMarkers, formatMarkers, getMarkerContext, hasStillfieldMarkerForm, markerFormatForPath, setMarkerContext, type MarkerFormat } from './core/markers.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
+import { defaultFixPath, fix, measurePresentationOffset, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { parseCrop } from './node/crop.ts';
-import { cropInputError, isMediaAddress, isUrl, parseDisplay, pngFiles } from './node/sources.ts';
+import { cropInputError, isApng, isMediaAddress, isUrl, parseDisplay, pngFiles, readPngFile } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
-Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
+Screens video, GIFs, animated PNGs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
 It screens; it does not certify. Not medical advice.
 
 Usage
   stillfield <file-or-url>... [options]
 
 Input
-  video (any format ffmpeg reads), .gif, a folder of .png frames, an http(s) URL or a local .html file
+  video (any format ffmpeg reads), .gif, .png or .apng (animated PNG), a folder of .png frames, an http(s) URL or a local .html file
 
 Options
   --json                 print reports as JSON (stillfield/report@1; inputs not screened use stillfield/not-screened@1)
   --sarif <file>         also write SARIF 2.1.0 results ("-" for stdout)
   --out <file>           also write the JSON report to a file
+  --markers <file>       also write failure stretches as .srt subtitles or a DaVinci Resolve .edl marker file;
+                         with several inputs, out.srt becomes out.1.<input name>.srt, out.2.<input name>.srt and so on
   --timeline             include the per frame timeline in JSON output
   --display <WxH>        size the content is shown at, CSS px; or native, fullscreen, auto (default auto:
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
@@ -40,8 +43,8 @@ Options
   --duration <s>         seconds to record a web page (default 10)
   --max-seconds <n>      screen at most this many seconds of a video (not with --fix); a partial screen is incomplete
   --settle <s>           seconds to let a web page settle first (default 1)
-  --no-loop              screen a GIF once instead of looping it
-  --background <hex>     colour behind transparent pixels (default ffffff; a GIF that passes is checked over 000000 too)
+  --no-loop              screen a GIF or APNG once instead of looping it
+  --background <hex>     colour behind transparent pixels (default ffffff; a GIF or APNG that passes is checked over 000000 too)
   --red-floor <n>        linear R+G+B under which colours count as black for the red test (default 0.01)
   --strict               exit 1 on warnings too
   --no-color             plain text
@@ -86,6 +89,38 @@ function realFolder(path: string): string {
   return existsSync(folder) ? realpathSync.native(folder) : resolve(folder);
 }
 
+/** Name one output in a batch. The positional number keeps same-named inputs from sharing a path. */
+function markerOutputPath(given: string, input: string, index: number, count: number): string {
+  if (count === 1) return given;
+  const ext = given.slice(-4);
+  return `${given.slice(0, -4)}.${index + 1}.${markerInputLabel(input)}${ext}`;
+}
+
+function markerInputLabel(input: string): string {
+  let name = '';
+  if (isUrl(input)) {
+    try {
+      const url = new URL(input);
+      name = basename(decodeURIComponent(url.pathname)) || url.hostname;
+    } catch {
+      name = 'page';
+    }
+  } else {
+    name = basename(input);
+  }
+  name = name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._ -]+/g, '_').trim();
+  return name || 'input';
+}
+
+function assertReusableMarkerFile(path: string, format: MarkerFormat): void {
+  const st = statSync(path, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isFile()) throw new Error(`refusing to overwrite ${path}; it is not a Stillfield marker file`);
+  const text = readFileSync(path, 'utf8');
+  if (!text.length) return;
+  if (!hasStillfieldMarkerForm(text, format)) throw new Error(`refusing to overwrite ${path}; it is not empty or an unchanged Stillfield marker file. Delete or rename it, or give --markers another name`);
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals: inputs } = parseArgs({
     args: argv,
@@ -94,6 +129,7 @@ async function main(argv: string[]): Promise<number> {
       json: { type: 'boolean' },
       sarif: { type: 'string' },
       out: { type: 'string' },
+      markers: { type: 'string' },
       timeline: { type: 'boolean' },
       display: { type: 'string' },
       viewport: { type: 'string' },
@@ -126,6 +162,8 @@ async function main(argv: string[]): Promise<number> {
   if (values.fix && values['max-seconds'] !== undefined) throw new Error('--max-seconds cannot be used with --fix');
   const fixOut = values['fix-out'];
   if (values.out === '') throw new Error('--out needs a filename, such as --out report.json');
+  if (values.markers === '') throw new Error('--markers needs a filename ending in .srt or .edl');
+  const markerFormat: MarkerFormat | undefined = values.markers === undefined ? undefined : markerFormatForPath(values.markers);
   if (values.sarif === '') throw new Error('--sarif needs a filename, such as --sarif report.sarif, or - for stdout');
   if (!inputs.length) {
     console.error(HELP);
@@ -165,6 +203,8 @@ async function main(argv: string[]): Promise<number> {
   const fixCount = outputs.length;
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  const markerOutputs = values.markers && markerFormat ? inputs.map((input, index) => markerOutputPath(values.markers!, input, index, inputs.length)) : [];
+  outputs.push(...markerOutputs);
   // A sequence names a directory, but each frame is an input too.
   if (outputs.length) {
     for (const input of inputs) {
@@ -201,6 +241,9 @@ async function main(argv: string[]): Promise<number> {
     planned.push(output);
     if (!existsSync(output)) newOutputs.add(output);
   }
+  if (markerFormat) {
+    for (const path of markerOutputs) assertReusableMarkerFile(path, markerFormat);
+  }
   // On a case-insensitive volume, writing one new output can make another spelling exist.
   function checkedOutput(path: string): string {
     if (newOutputs.has(path) && existsSync(path)) throw new Error(`refusing to overwrite a new file at ${path}`);
@@ -225,6 +268,7 @@ async function main(argv: string[]): Promise<number> {
   /** One entry per input, whether it produced a report or could not be screened: written by --json and by --out. */
   const jsonOut: unknown[] = [];
   const inputErrors: NotScreened[] = [];
+  const markerReports: { index: number; report: Report }[] = [];
   /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
   let toolMissing = false;
   const screened = values.fix ? null : screenMany(inputs, opts);
@@ -233,9 +277,20 @@ async function main(argv: string[]): Promise<number> {
       let report: Report;
       if (!screened) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
+        let animatedPng = false;
+        try {
+          if (statSync(input).isFile()) {
+            const pngBytes = readPngFile(input);
+            animatedPng = pngBytes !== null && isApng(pngBytes);
+          }
+        } catch {
+          animatedPng = false;
+        }
+        const unsupportedFixImage = /\.(?:html?|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input);
         if (
           /^file:\/\//i.test(input) ||
-          /\.(?:html?|a?png|jpe?g|jpe|jfif|webp|bmp|dib|tiff?|avif|heic|heif|jxl|ico|svg|pbm|pgm|ppm|pnm|pam)$/i.test(input) ||
+          (unsupportedFixImage && !animatedPng) ||
+          (/\.a?png$/i.test(input) && !animatedPng) ||
           statSync(input).isDirectory()
         ) {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
@@ -265,6 +320,7 @@ async function main(argv: string[]): Promise<number> {
         jsonOut.push(strip(report, values.timeline));
         if (!values.json) printText(values.quiet ? quietLine(report, opts.loop) : formatText(report, { color }));
       }
+      if (markerFormat) markerReports.push({ index, report });
       if (report.verdict === 'fail' || (values.strict && report.verdict === 'warn')) code = Math.max(code, 1);
       if (values.fix && reports[reports.length - 1].wcag231 === 'fail') code = Math.max(code, 1);
       // the file could not be read in full and the part read had no failure: that is "could not run", not a pass
@@ -283,12 +339,14 @@ async function main(argv: string[]): Promise<number> {
       code = 2;
     }
   }
-  function writeReport(path: string, data: string): void {
-    if (refused.has(path)) return;
+  function writeReport(path: string, data: string): boolean {
+    if (refused.has(path)) return false;
     try {
       writeFileSync(checkedOutput(path), data);
+      return true;
     } catch (e) {
       reportError(path, e);
+      return false;
     }
   }
   const single = inputs.length === 1 && jsonOut.length === 1;
@@ -298,6 +356,26 @@ async function main(argv: string[]): Promise<number> {
     const s = JSON.stringify(toSarif(reports, process.cwd(), inputErrors), null, 2);
     if (values.sarif === '-') console.log(s);
     else writeReport(values.sarif, s);
+  }
+  if (values.markers && markerFormat) {
+    for (const item of markerReports) {
+      const path = markerOutputs[item.index];
+      if (markerFormat === 'srt' && item.report.media.kind === 'video') {
+        setMarkerContext(item.report, { ...getMarkerContext(item.report), ...measurePresentationOffset(inputs[item.index], item.report) });
+      }
+      const data = formatMarkers(item.report, markerFormat);
+      if (!writeReport(path, data)) continue;
+      const count = countFailureMarkers(item.report);
+      const what = count ? `${count} failure ${count === 1 ? 'entry' : 'entries'}` : 'no failure entries';
+      const empty = data.length === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
+      const incomplete = item.report.complete ? '' : '; screen incomplete';
+      const clock = count && markerFormat === 'srt' && getMarkerContext(item.report)?.presentationOffsetKnown === false ? '; times count from the first picture' : '';
+      console.error(inputs.length === 1
+        ? `stillfield: ${what} written to ${path}${empty}${incomplete}${clock}`
+        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}${empty}${incomplete}${clock}`);
+    }
+    const missing = inputs.length - markerReports.length;
+    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because ${missing === 1 ? 'it was' : 'they were'} not screened; ${missing === 1 ? 'its old marker file was left as it was' : 'their old marker files were left as they were'}`);
   }
   return code;
 }
@@ -309,7 +387,7 @@ function strip(r: Report, timeline?: boolean): Report {
 }
 
 function quietLine(r: Report, loop: boolean): string {
-  const once = !loop && r.media.kind === 'gif' && r.media.frames > 1;
+  const once = !loop && (r.media.kind === 'gif' || r.media.kind === 'apng') && r.media.frames > 1;
   const crop = r.settings.crop ? ` (crop ${r.settings.crop.width}x${r.settings.crop.height} at ${r.settings.crop.x},${r.settings.crop.y} only)` : '';
   return `${r.verdict.toUpperCase()} ${r.media.source}${once ? ' (screened once)' : ''}${crop}`;
 }

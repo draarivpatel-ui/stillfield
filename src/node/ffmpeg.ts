@@ -1,11 +1,28 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
+import { posix, win32 } from 'node:path';
 import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
+import { ANIMATED_WEBP_NOT_CHECKED } from '../core/webp.ts';
 
 export class ToolMissingError extends Error {}
+
+/** ffprobe read the container and found no showable video stream. */
+export class NoVideoStreamError extends Error {}
+
+/** MP4 box structure read for one probe result, so decoding does not scan the same file twice. */
+const probeMp4Structures = new WeakMap<Probe, ReturnType<typeof mp4Structure>>();
+/** Video sample tables read for one probe result. `null` is a completed scan that proved nothing. */
+const probeMp4Coverages = new WeakMap<Probe, ReturnType<typeof mp4VideoSampleCoverage>>();
+
+function mp4Coverage(file: string, info: Probe): ReturnType<typeof mp4VideoSampleCoverage> {
+  if (probeMp4Coverages.has(info)) return probeMp4Coverages.get(info) ?? null;
+  const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+  probeMp4Coverages.set(info, coverage);
+  return coverage;
+}
 
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
@@ -90,6 +107,8 @@ export interface Probe {
   hasAudio: boolean;
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
+  /** Container format names ffprobe reports, comma separated. */
+  formatName?: string;
   videoStartTime?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
@@ -115,9 +134,19 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
-// Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
-function localPath(file: string): string {
-  return file.startsWith('-') ? `./${file}` : file;
+// ffmpeg reads a colon before the first slash as a protocol, and a leading dash as an option. Make every relative
+// local name explicit; the name in messages stays the one the caller gave.
+export function localPath(file: string, platform: NodeJS.Platform = process.platform): string {
+  if (file.startsWith('./') || file.startsWith('../') || file.startsWith('.\\') || file.startsWith('..\\')) return file;
+  if (platform === 'win32' && /^[a-z]:(?![\\/])/i.test(file)) return file;
+  if (posix.isAbsolute(file) || win32.isAbsolute(file)) return file;
+  return `./${file}`;
+}
+
+function probeErrorTail(file: string, stderr: string): string {
+  const tail = stderr.trim().split('\n').pop() ?? '';
+  const local = localPath(file);
+  return local.startsWith('./') && !file.startsWith('./') ? tail.split(local).join(file) : tail;
 }
 
 export function probe(file: string): Probe {
@@ -128,8 +157,11 @@ export function probe(file: string): Probe {
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
-  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
+  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${probeErrorTail(file, r.stderr || '')}`);
   const j = JSON.parse(r.stdout);
+  const formatNames = String(j.format?.format_name ?? '').split(',');
+  const animatedWebp = formatNames.includes('webp_anim') || (j.streams || []).some((s: { codec_name?: string }) => s.codec_name === 'webp_anim');
+  if (animatedWebp) throw new Error(ANIMATED_WEBP_NOT_CHECKED);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
   // its first picture as a stream of one frame.
   const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
@@ -137,7 +169,7 @@ export function probe(file: string): Probe {
   const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
   const pool = moving.length ? moving : videos;
   const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
-  if (!v) throw new Error(`${file} has no video stream`);
+  if (!v) throw new NoVideoStreamError(`${file} has no video stream`);
   if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;
@@ -156,13 +188,35 @@ export function probe(file: string): Probe {
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
   const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
   const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
-  const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
-    ? Number(v.duration) : undefined;
+  const movFormat = formatNames.includes('mov');
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
   const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
-  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  let streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  let mp4StructureResult: ReturnType<typeof mp4Structure> | undefined;
+  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg can report the end of
+  // the decode timeline as the stream duration, not the length of the media. Whether it does depends
+  // on the ffmpeg version and on the file, so the version is never used here. Instead the file's own
+  // declared sample durations decide: the start is subtracted only when the reported length exceeds
+  // that sum by the same start, within one frame. With B-frames the decode timeline starts earlier than
+  // the first picture, so the first decode time counts too. A missing or unproven part leaves ffprobe's length
+  // unchanged, so an index that promises missing fragments cannot be hidden by the correction.
+  let mp4CoverageResult: ReturnType<typeof mp4VideoSampleCoverage> | undefined;
+  if (movFormat && videoStartTime > 0 && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
+    mp4StructureResult = mp4Structure(file);
+    if (mp4StructureResult.fragmented && mp4StructureResult.complete) {
+      mp4CoverageResult = mp4VideoSampleCoverage(file, videoTrackId);
+      const sampleDuration = mp4CoverageResult?.sampleDuration ?? 0;
+      const frame = fps > 0 ? 1 / fps : 0.001;
+      const excess = streamDuration - sampleDuration;
+      const start = [videoStartTime, mp4CoverageResult?.firstDecodeTime ?? NaN].find((t) => Math.abs(excess - t) <= frame);
+      if (sampleDuration > 0 && excess > 0 && start !== undefined) {
+        streamDuration = Math.max(streamDuration - start, sampleDuration);
+      }
+    }
+  }
+  const movDuration = movFormat && Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : undefined;
   const videoDuration =
     Number.isFinite(streamDuration) && streamDuration > 0
       ? streamDuration
@@ -173,7 +227,8 @@ export function probe(file: string): Probe {
           : !hasAudio && Number(j.format?.duration) > 0
             ? Number(j.format.duration)
             : null;
-  return {
+  const containerStartTime = Number(j.format?.start_time);
+  const out: Probe = {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,
     pixelAspect,
@@ -191,7 +246,8 @@ export function probe(file: string): Probe {
     range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
-    startTime: Number(j.format?.start_time) || 0,
+    formatName: String(j.format?.format_name ?? ''),
+    startTime: Number.isFinite(containerStartTime) ? containerStartTime : undefined,
     videoStartTime,
     movDuration,
     streamIndex: v.index ?? 0,
@@ -200,6 +256,9 @@ export function probe(file: string): Probe {
     audioCodec: audioCodecs[0] ?? '',
     audioCodecs,
   };
+  if (mp4StructureResult) probeMp4Structures.set(out, mp4StructureResult);
+  if (mp4CoverageResult !== undefined) probeMp4Coverages.set(out, mp4CoverageResult);
+  return out;
 }
 
 export interface DecodedFrame {
@@ -238,7 +297,7 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
-const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture|invalid as first byte of an EBML number|exceeds max length|exceeds containing master element|Invalid length|unknown length, yet|for which no syntax for parsing|Unknown-sized element|considered as invalid data|Invalid element\\s*$|\\bRead error|Error parsing frame sizes|Error parsing a (?:wavpack|prores) block)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
@@ -432,6 +491,30 @@ export function firstFrameRgb(file: string): Uint8Array | null {
   return r.status === 0 && r.stdout.length >= 3 ? new Uint8Array(r.stdout) : null;
 }
 
+/** The first decoded picture's own time on the input container clock, or undefined when ffmpeg does not say it. */
+export function firstPictureContainerTime(file: string, info: Probe): number | undefined {
+  const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
+  const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
+  if (vpx) args.push('-c:v', vpx);
+  args.push(
+    '-copyts', '-i', localPath(file),
+    '-map', `0:${info.streamIndex}`,
+    '-vf', 'showinfo',
+    '-frames:v', '1',
+    '-f', 'null', '-',
+  );
+  const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL', env: { ...process.env, AV_LOG_FORCE_NOCOLOR: '1' } });
+  if (r.status !== 0) return undefined;
+  // Only showinfo's own lines: a title or file name can hold the same words.
+  const m = /^\[Parsed_showinfo.*?\bpts:\s*(\S+)\s+pts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
+  if (!m) return undefined;
+  // Older ffmpeg rounds pts_time to six digits, which is up to 0.05 s off after hours on a transport stream's clock.
+  const base = /^\[Parsed_showinfo.*?\bconfig in time_base:\s*(\d+\/\d+)/m.exec(r.stderr ?? '');
+  const timeBase = base ? ratio(base[1]) : 0;
+  const time = timeBase ? Number(m[1]) * timeBase : Number(m[2]);
+  return Number.isFinite(time) ? time : undefined;
+}
+
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
 function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number; packets: number } | null {
   if (info.videoDuration === null) return null;
@@ -481,7 +564,7 @@ export async function* decodeVideo(
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-i', file);
+  args.push('-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
   // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
@@ -594,7 +677,7 @@ export async function* decodeVideo(
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   if (info.movDuration !== undefined) {
-    const structure = mp4Structure(file);
+    const structure = probeMp4Structures.get(info) ?? mp4Structure(file);
     if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
     // An incomplete structure result is only returned on positive proof: fragment boxes in a file
     // that declares fragments, or a segment index whose own references reach past EOF.
@@ -607,7 +690,7 @@ export async function* decodeVideo(
   // The same table also names the zero length final packet ffmpeg 7.1 can write. ffmpeg's passthrough
   // output drops that packet when the earlier times are uneven, without an error and without a cut file.
   if (code === 0 && status.errors.length === 0 && index > 0 && info.movDuration !== undefined) {
-    const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+    const coverage = mp4Coverage(file, info);
     if (coverage && coverage.samples === index && coverage.lastDuration > 0 &&
         (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
       const containerEnd = Math.min(status.lastT + coverage.lastDuration, info.movDuration);
@@ -703,7 +786,7 @@ function videoOutputArgs(
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    args.push('-i', localPath(opts.audioFrom), '-map', '0:v', '-map', '1:a?');
     const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
     for (const [i, codec] of codecs.entries()) {
       const stream = opts.audioCodecs ? `:a:${i}` : ':a';
@@ -754,7 +837,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;

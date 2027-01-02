@@ -1,19 +1,41 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
+import { DARK_BACKGROUND_RULE_TEXT, selectBackgroundReport } from '../core/background.ts';
+import { setMarkerContext } from '../core/markers.ts';
+import type { MarkerContext } from '../core/markers.ts';
+import { PRESENTATION_OFFSET_MIN_SECONDS, presentationOffsetNote } from '../core/format.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
-import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, fixedOutputColor, probe } from './ffmpeg.ts';
+import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, firstPictureContainerTime, fixedOutputColor, probe } from './ffmpeg.ts';
 import type { DecodeStatus, OutputColor, Probe } from './ffmpeg.ts';
-import { openSource } from './sources.ts';
+import { openSource, isApng, isGifFile, readPngFile } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
 
 /** Machine readable proof that one input could not be screened. It is not a report and makes no pass or fail claim. */
-export function notScreenedResult(source: string, error: string): NotScreened {
-  return { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
+export function notScreenedResult(source: string, error: string, level: 'error' | 'warning' = 'error'): NotScreened {
+  const result: NotScreened = { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
+  if (level !== 'error') result.level = level;
+  return result;
+}
+
+const videoProbes = new WeakMap<Report, Probe>();
+
+/** Measure the shift from the first picture's screening time to the player clock used in SRT. Failure means unknown, not an error. */
+export function measurePresentationOffset(input: string, report?: Report): { presentationOffset: number; presentationOffsetKnown: boolean } {
+  try {
+    const info = (report ? videoProbes.get(report) : undefined) ?? probe(input);
+    const first = firstPictureContainerTime(input, info);
+    if (first === undefined || info.startTime === undefined) return { presentationOffset: 0, presentationOffsetKnown: false };
+    // A positive start in the MOV family is an empty wait every track shares. Players keep that wait on the file's clock.
+    const start = info.startTime > 0 && (info.formatName ?? '').split(',').includes('mov') ? 0 : info.startTime;
+    return { presentationOffset: Math.max(0, first - start), presentationOffsetKnown: true };
+  } catch {
+    return { presentationOffset: 0, presentationOffsetKnown: false };
+  }
 }
 
 export interface ScreenOptions extends OpenOptions {
@@ -31,36 +53,14 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   const white = await screenSingleWithTiming(input, opts);
   if (
     white.transparent &&
-    white.report.media.kind === 'gif' &&
+    (white.report.media.kind === 'gif' || white.report.media.kind === 'apng') &&
     opts.background === undefined &&
     white.report.wcag231 === 'pass'
   ) {
     const dark = await screenSingleWithTiming(input, { ...opts, background: [0, 0, 0] });
-    if (dark.report.wcag231 === 'fail') {
-      // The analyzer orders reasons by severity and time. Keep this explanation next to its failure.
-      const index = dark.report.reasons.findIndex((x) => x.level === 'fail');
-      const failReason = dark.report.reasons[index];
-      dark.report.reasons.splice(index + 1, 0, {
-        code: 'flash-on-dark-background',
-        level: 'fail',
-        message:
-          'This transparent GIF passes over white but fails over a dark background (#000000). ' +
-          'If it is only ever shown on white, screen it on the command line with --background ffffff.',
-        ...(failReason && {
-          start: failReason.start,
-          end: failReason.end,
-          peakFlashesPerSecond: failReason.peakFlashesPerSecond,
-          peakArea: failReason.peakArea,
-        }),
-      });
-      dark.report.media.notes.push(
-        'Over white the GIF passed. This report is about the second screen, over #000000.',
-      );
-      return { report: dark.report, variableTiming: dark.variableTiming };
-    }
-    white.report.media.notes = white.report.media.notes.map((n) =>
-      n.replace('they were screened over white.', 'they were screened over white and over #000000.'),
-    );
+    const label = white.report.media.kind === 'apng' ? 'APNG' : 'GIF';
+    const selected = selectBackgroundReport(white.report, dark.report, label, true);
+    return { report: selected, variableTiming: selected === dark.report ? dark.variableTiming : white.variableTiming };
   }
   return { report: white.report, variableTiming: white.variableTiming };
 }
@@ -84,7 +84,7 @@ async function screenSingleWithTiming(
   });
   // WCAG counts no flash whose darker side is over 0.8 of white. BT.1702 does for HDR, so a second count follows its rule.
   const bright = src.hdr
-    ? new FlashAnalyzer({ ...a.opts, format: 'luminance', darkLimit: Infinity, timeline: false, media: undefined })
+    ? new FlashAnalyzer({ ...a.opts, format: 'luminance', darkLimit: Infinity, timeline: false, media: undefined }, false)
     : null;
   let last = 0;
   for await (const f of src.frames) {
@@ -118,6 +118,23 @@ async function screenSingleWithTiming(
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
+  const markerContext: MarkerContext = {
+    loopDuration: src.playDuration,
+    looping: src.looped,
+  };
+  if (src.videoProbe) videoProbes.set(r, src.videoProbe);
+  if (src.videoProbe && r.reasons.some((x) => x.start !== undefined)) {
+    const measured = measurePresentationOffset(input, r);
+    Object.assign(markerContext, measured);
+    if (
+      !r.reasons.some((x) => x.code === 'incomplete' && x.end !== undefined) &&
+      measured.presentationOffsetKnown &&
+      measured.presentationOffset + 1e-9 >= PRESENTATION_OFFSET_MIN_SECONDS
+    ) {
+      r.presentationOffset = round3(measured.presentationOffset);
+    }
+  }
+  setMarkerContext(r, markerContext);
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
     (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);
@@ -132,7 +149,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
   const out: Reason[] = [];
   const st = src.status;
   const exp = src.expected;
-  const cap = st?.cappedAt ?? (exp?.capped ? exp.duration : null);
+  const cap = st?.cappedAt ?? null;
   if (cap != null) {
     out.push({
       code: 'incomplete',
@@ -220,10 +237,18 @@ export async function fix(
   opts: ScreenOptions & { maxTries?: number; tau?: number } = {},
 ): Promise<FixResult> {
   if (opts.crop) throw new Error('--crop cannot be used with --fix; crop a copy first, then repair that file');
+  const pngBytes = existsSync(input) && statSync(input).isFile() ? readPngFile(input) : null;
+  if (pngBytes && isApng(pngBytes)) {
+    throw new Error('Stillfield cannot write a reduced flash APNG yet, so nothing was written.');
+  }
+  const inputExt = extname(input).toLowerCase();
+  if (['.webp', '.png', '.apng'].includes(inputExt) && isGifFile(input)) {
+    throw new Error('the input is a GIF with another name. Rename it to .gif before writing a reduced flash version');
+  }
   const out = output ?? defaultFixPath(input);
   if (sameFile(out, input)) throw new Error('--fix-out is the same file as the input; refusing to overwrite the original');
   const outExt = extname(out).toLowerCase();
-  const isGif = extname(input).toLowerCase() === '.gif';
+  const isGif = inputExt === '.gif';
   if (isGif ? outExt !== '.gif' : !['.mp4', '.mov', '.m4v', '.mkv'].includes(outExt)) {
     throw new Error(`--fix-out must end in ${isGif ? '.gif for a GIF input' : '.mp4, .mov, .m4v or .mkv for a video input'} (got "${out}")`);
   }
@@ -459,7 +484,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'red-near-area': { name: 'RedFlashNearArea', text: 'Fast red flashing over 80% to 100% of the area limit.' },
   'general-spatial-flash': { name: 'GeneralSpatialFlash', text: 'General flashes change place inside one field; WCAG does not say whether these count together.' },
   'red-spatial-flash': { name: 'RedSpatialFlash', text: 'Red flashes change place inside one field; WCAG does not say whether these count together.' },
-  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: 'A transparent GIF passes over white but fails over a dark background (#000000).' },
+  'flash-on-dark-background': { name: 'FlashOnDarkBackground', text: DARK_BACKGROUND_RULE_TEXT },
   'extended-flashing': { name: 'ExtendedFlashing', text: 'Two or more flashes a second sustained for 4 s within 5 s (not a WCAG rule).' },
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },
@@ -534,7 +559,8 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
                   (x.start !== undefined ? `${x.start.toFixed(2)} s to ${(x.end ?? x.start).toFixed(2)} s: ` : '') +
                   x.message +
                   (r.settings?.crop ? ' Only the cropped part was screened.' : '') +
-                  ' Screening result, not a certification.',
+                  ' Screening result, not a certification.' +
+                  (x.start !== undefined && presentationOffsetNote(r) ? `\n${presentationOffsetNote(r)}` : ''),
               },
               locations: [
                 {
@@ -551,7 +577,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
           ...notScreened.map((x) => ({
             ruleId: 'not-screened',
             ruleIndex: ids.length,
-            level: 'error',
+            level: x.level === 'warning' ? 'warning' : 'error',
             message: { text: `${x.error} The input was not screened; no pass or fail is claimed.` },
             locations: [
               {

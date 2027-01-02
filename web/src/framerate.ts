@@ -44,9 +44,34 @@ export interface FrameTimes {
 }
 
 const MAX_MOOV = 64 << 20;
+const MP4_TOP_BLOCK = 64 << 10;
 
 async function bytes(blob: Blob, start: number, end: number): Promise<Uint8Array> {
   return new Uint8Array(await blob.slice(start, Math.min(end, blob.size)).arrayBuffer());
+}
+
+class Mp4TopScan {
+  private readonly blob: Blob;
+  private at = 0;
+  private block: Uint8Array = new Uint8Array(0);
+
+  constructor(blob: Blob) {
+    this.blob = blob;
+  }
+
+  fill(p: number): Promise<void> | undefined {
+    const need = Math.min(16, this.blob.size - p);
+    if (p >= this.at && p + need <= this.at + this.block.length) return undefined;
+    return bytes(this.blob, p, p + MP4_TOP_BLOCK).then((block) => {
+      this.block = block;
+      this.at = p;
+    });
+  }
+
+  header(p: number): Uint8Array {
+    const need = Math.min(16, this.blob.size - p);
+    return this.block.subarray(p - this.at, p - this.at + need);
+  }
 }
 
 interface ColorInfo {
@@ -357,17 +382,23 @@ export function shownTrackId(tracks?: ArrayLike<{ id?: string; selected?: boolea
  */
 function chooseMp4VideoTrack(moov: Uint8Array, preferredTrack?: number | string): Mp4VideoChoice {
   const top = { type: 'moov', start: 0, end: moov.length };
-  const traks = playableVideoTracks(moov, boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak'));
+  const allTraks = boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak');
+  const allVideos = allTraks.filter((trak) => videoHandler(moov, trak));
+  const traks = playableVideoTracks(moov, allTraks);
   const count = traks.length;
   if (!count) return { traks, count, certain: true };
   const wanted = typeof preferredTrack === 'number' ? preferredTrack :
     preferredTrack && /^\d+$/.test(preferredTrack) ? Number(preferredTrack) : NaN;
+  let preferredIsAttachment = false;
   if (Number.isSafeInteger(wanted) && wanted > 0) {
     const chosen = traks.find((trak) => trackId(moov, trak) === wanted);
     if (chosen) return { traks, trak: chosen, count, certain: true };
+    // Browser track IDs are not container IDs in every browser, so an unknown positive ID is ignored. An ID that is
+    // in the file but was sorted out as cover art is real evidence that the playable fallback is not confirmed.
+    preferredIsAttachment = allVideos.some((trak) => trackId(moov, trak) === wanted);
   }
   const enabled = traks.filter((trak) => trackEnabled(moov, trak));
-  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 };
+  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 && !preferredIsAttachment };
 }
 
 /** Frame durations of the video track of an MP4 or MOV, in its timescale. */
@@ -419,7 +450,7 @@ export function mp4Rate(moov: Uint8Array, collect = false, preferredTrack?: numb
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 || !choice.certain ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
   }
   return null;
 }
@@ -746,7 +777,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       container: 'mp4',
       ...(index && { samples: index }),
       ...(stbl ? mp4Color(moov, stbl) : {}),
-      ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
+      ...(choice.count > 1 || !choice.certain ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
     };
   }
   return null;
@@ -957,11 +988,14 @@ export async function detectFrameRate(blob: Blob, collect = false, preferredTrac
     // Walk the top level boxes by reading only their headers. An ordinary MP4 returns its rate as
     // soon as moov is read, without looking past it, so trailing junk cannot spoil the result.
     // A fragmented MP4 (mvex in moov) keeps walking to record the moof boxes, wherever they sit.
+    const scan = new Mp4TopScan(blob);
     let p = 0;
     let fragmented: Uint8Array | null = null;
     const moofRanges: { base: number; start: number; end: number }[] = [];
     while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
+      const filling = scan.fill(p);
+      if (filling) await filling;
+      const h = scan.header(p);
       let size = u32(h, 0);
       const type = fourcc(h, 4);
       let head2 = 8;
@@ -1155,10 +1189,13 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return (await webmFrames(blob)).cut ? 'short' : null;
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
+    const scan = new Mp4TopScan(blob);
     let p = 0;
     let overflow = false;
     while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
+      const filling = scan.fill(p);
+      if (filling) await filling;
+      const h = scan.header(p);
       let size = u32(h, 0);
       const type = fourcc(h, 4);
       let head2 = 8;

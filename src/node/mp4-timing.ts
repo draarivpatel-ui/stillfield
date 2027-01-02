@@ -450,6 +450,8 @@ interface TrackSampleState {
   /** Samples whose presentation start is inside a simple edit list; null when the edit list is too complex to prove. */
   visibleSamples: number | null;
   hasCto: boolean;
+  /** First sample's decode time in media ticks. Undefined before the first samples, null when the file does not state it. */
+  firstDecodeTime: number | null | undefined;
 }
 
 function parseStts(buf: Buffer): { count: number; duration: number }[] | null {
@@ -674,8 +676,10 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefine
     decodeLastDur: 0,
     visibleSamples: edit ? 0 : null,
     hasCto: false,
+    firstDecodeTime: undefined,
   };
   applyStblTiming(stts, ctts, state, edit);
+  if (state.samples > 0) state.firstDecodeTime = 0;
   return { trackId, timescale, state };
 }
 
@@ -698,6 +702,13 @@ function applyMoof(
     if (!tfhd || tfhd.length < 8) return false;
     const tfhdFlags = (tfhd[1] << 16) | (tfhd[2] << 8) | tfhd[3];
     if (tfhd.readUInt32BE(4) !== trackId) continue;
+
+    if (state.firstDecodeTime === undefined) {
+      const tfdtBoxes = traf.filter((b) => b.type === 'tfdt');
+      const tfdt = tfdtBoxes.length === 1 ? readPayload(fd, tfdtBoxes[0]) : null;
+      if (!tfdt || tfdt.length < 8 || tfdt[0] > 1) state.firstDecodeTime = null;
+      else state.firstDecodeTime = tfdt[0] === 1 ? readU64(tfdt, 4) : tfdt.readUInt32BE(4);
+    }
 
     let p = 8;
     if (tfhdFlags & 0x000001) p += 8;
@@ -849,6 +860,10 @@ export interface Mp4SampleCoverage {
   samples: number;
   /** Samples shown after a simple edit list, or null when edits or fragments make that count unproven. */
   visibleSamples: number | null;
+  /** Sum of every declared sample duration in decode order. */
+  sampleDuration: number;
+  /** Decode time of the first sample in seconds, or null when the file does not state it. */
+  firstDecodeTime: number | null;
   /** Duration of the sample with the latest presentation time. */
   lastDuration: number;
   /** Duration of the final sample in decode order. ffmpeg 7.1 writes zero here when it does not know it. */
@@ -859,9 +874,12 @@ export interface Mp4SampleCoverage {
 export function mp4VideoSampleCoverage(file: string, targetTrackId?: number): Mp4SampleCoverage | null {
   const parsed = readMp4Track(file, targetTrackId);
   if (!parsed || parsed.track.state.samples <= 0) return null;
+  const firstDecodeTime = parsed.track.state.firstDecodeTime ?? null;
   return {
     samples: parsed.track.state.samples,
     visibleSamples: parsed.fragmented ? null : parsed.track.state.visibleSamples,
+    sampleDuration: parsed.track.state.dts / parsed.track.timescale,
+    firstDecodeTime: firstDecodeTime === null ? null : firstDecodeTime / parsed.track.timescale,
     lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
     decodeLastDuration: parsed.track.state.decodeLastDur / parsed.track.timescale,
     fragmented: parsed.fragmented,

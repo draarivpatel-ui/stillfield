@@ -107,6 +107,7 @@ screen." Defaults, each overridable with `--display WxH` (CSS px):
 - Video files: fitted inside the 1024 x 768 reference screen (full screen at the WCAG reference size). A 16:9 video
   is assessed at 1024 x 576 CSS px.
 - GIFs and image sequences: their own pixel size, 1 image px = 1 CSS px (how a page shows an `<img>` by default).
+  GIF bytes under a `.webp` name are the one exception: automatic display fits the picture inside the 1024 x 768 reference screen when that is larger, because 0.8.1 read that name through the video path and the stricter answer is kept.
 - Web pages: the viewport in CSS px (default 1024 x 768, device scale factor 1).
 
 `--display WxH` in the CLI, the Action and the MCP tool means the content is shown at exactly W x H CSS px (it is
@@ -176,7 +177,20 @@ blinking detail does not trigger it.
    count of step 5 does not, the report adds a `general-spatial-flash` or `red-spatial-flash` warning with its rate,
    area, times and field. Taking the difference leaves out things that only move. It also means adjacent counterphase
    handovers, where equal areas rise and fall in the same frame, are not noticed.
-7. **Verdict.**
+7. **Mean luminance of the field, measurement only.** For the measured fact added to a general flash failure,
+   Stillfield follows the mean relative luminance of each search window as a whole. The mean is taken over the
+   linear luminance of the analysis cells inside the window. Two sizes are measured: the same rounded search
+   window of step 5, and a quarter of it (half its width and half its height, each rounded up to whole blocks).
+   Positions move in steps of three blocks, 12 CSS px at the reference scale, and always include the last position
+   flush with the right and lower edges. Each mean curve uses the peak and valley
+   rule of step 2 without change: opposing changes of 0.1 or more whose darker end is under 0.8, and 7 or more
+   transitions in one second is more than three flashes. The quarter size is measured because a uniform flash just
+   over the normative area limit can fill a quarter of a field while moving the mean of the whole field by less
+   than 0.1. This measurement never decides pass or fail and never changes `wcag231`; the report says whether a
+   whole field mean, only a quarter field mean, or neither reached that rate. It is a measurement of scale, not a
+   cause. Because the measured positions stand 12 CSS px apart at the reference scale, a negative answer means those
+   measured large means did not flash, not why the per cell count did.
+8. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.
    - `warn`, at the limit: field rate exactly 6 (3 flashes in a second). WCAG allows it; capture timing can push it
@@ -221,11 +235,27 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) is a picture
   of steady stripes in the frames and is not seen. The report says when a video is interlaced.
 - When Stillfield samples (page capture, the web page seeking a video), rates under 20 fps can hide fast flashing
-  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs and PNG files the frames are the
+  between samples: `low-frame-rate` is then a warning. For decoded video, GIFs, APNGs and PNG files the frames are the
   content, so a low frame rate is only noted (`info`).
 
 ## 6. Media handling
 
+- **Container signatures**: moving media bytes win over a misleading `.png` or `.apng` name on the command line, and GIF bytes win over a misleading `.webp` name.
+  A file starting with the GIF87a or GIF89a header is decoded as a GIF. One starting with the EBML header (WebM or
+  Matroska) or an AVI RIFF header is decoded by ffmpeg as video. For ISO BMFF, Stillfield reads the major and
+  compatible brands of the `ftyp` box. Registered HEIF sequence brands such as `msf1`, `avis` and `hevc` mean video.
+  Still HEIF major brands such as `avif`, `heic`, `heix`, `mif1` and `miaf` are not moving. Generic or unknown
+  brands such as `isom` and `mp42` stay video because they do not say whether the file holds pictures or sound.
+  MP4, MOV, M4V and 3GP use this `ftyp` path. MPEG-TS, FLV and a MOV without `ftyp` are not detected under picture
+  names. In the Action's default scan these signatures also select files named `.webp`; a non-GIF, non-WebP `.webp` file is still
+  opened by the older rules and normally reaches ffmpeg. There a still AVIF or HEIF/HEIC photo without a sequence
+  brand, a complete one-picture GIF, and one missing only its end byte are skipped as still files. A picture-named
+  file is also skipped when ffprobe reads its container and finds no video stream, whatever the container. That
+  quiet case is only the default scan; the command line, `paths` and hand-set extensions keep the no-video error.
+  A file ffprobe cannot open stays loud. A file cut off before its video track can open as a file with no video and is
+  then skipped, and so is a GIF cut right after its first picture. On the command line a one-picture GIF named `.png`, `.apng`,
+  `.webp` or `.gif` is still screened. PNG, APNG and WebP signatures do not overlap these bytes, so their existing rules still
+  decide those files. GIF bytes under a video name such as `.mp4`, `.webm` or `.mov` are not detected and still go through ffmpeg once, as in 0.8.1.
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
   while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the
@@ -261,6 +291,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
     ffmpeg with libvpx; without it the report has an `incomplete` warning.
   - Among several video tracks the default one is screened, as players do. Cover pictures and tracks of a single
     frame (the still in an animated AVIF) are passed over when the container names the number of frames; Matroska does not.
+    When a browser supplies a shown track ID, it is checked against every video track before filtering those covers:
+    a confirmed playable track is certain, while an ID that names only cover art leaves the fallback uncertain.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures one at a time and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and
   `ANIMEXTS1.0`; a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the
@@ -276,16 +308,73 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   built; some cut files end as an input error with exit code 2 instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
-  last frame to first frame wrap. When a GIF has transparent pixels, no `--background` was given, and the screen
-  over white passes, Stillfield screens it a second time over `#000000` and fails with `flash-on-dark-background`
-  (naming `#000000` and `--background ffffff`) if that run fails; `--fix` then flattens onto `#000000` as well.
+  last frame to first frame wrap. A looping GIF whose structure is cut short is analysed the same way over the frames
+  that can be read, because measured browsers loop those frames even when the trailer or the end of the last picture is
+  missing; the file is incomplete. When a GIF has transparent pixels, no `--background` was given, and the screen
+  over white does not fail WCAG 2.3.1, Stillfield screens it a second time over `#000000`. The worse result counts,
+  failure before warning before pass. When both warn and white warns only because the file is incomplete, a flash
+  warning over black is kept. When the dark report is kept, it gives `flash-on-dark-background` (naming
+  `#000000` and, for a failure, `--background ffffff`); `--fix` then flattens onto `#000000` as well.
   Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
   browsers; Stillfield follows that and says so in the report's media notes. The browser behaviour was measured in
   Chromium by `test/gif.test.ts` (0 and 1 hundredth play at about 10 changes a second like 10 hundredths; 2
   hundredths at about 45 a second, not raised).
+- **APNG**: decoded in JavaScript, in Node and the browser, from the PNG chunks themselves. On the command line an animated PNG is checked under a `.png` or `.apng` name, in any case. Under any other name it is refused as not checked with `This is an animated PNG with another name. Rename it to .png and check it again.`; in the Action's default scan one named `.webp` is warning-only. The web page reads an animated PNG by its contents, under any name. The reader checks the
+  PNG signature, increasing sequence numbers, frame bounds and the declared frame count. The normal order is acTL
+  before the first fcTL. One first fcTL before acTL is read when no picture data has started, because Chromium,
+  Firefox and WebKit all still play that order; the file is incomplete. More disorder is an input error. The default
+  image is decoded as the first animation frame only when the first fcTL comes before IDAT, as the PNG third edition
+  specifies; otherwise it is skipped as an animation frame, but its compressed image is still checked. A separate
+  default image that cannot be decoded leaves the readable animation incomplete because at least one browser still
+  plays the animation. An APNG with no IDAT at all is refused: Chromium and Firefox show a broken image and the
+  WebKit probe crashed its page, so there is no browser animation to screen. A nonempty IEND is incomplete, not fatal,
+  because the three measured browsers still play the animation.
+  A bad CRC in a critical PNG chunk is damage. A bad CRC in an APNG control or data chunk is decoded leniently when
+  the structure is still readable, because at least one browser still shows that animation; it always carries a note and an
+  incomplete warning. A bad CRC in another ancillary chunk makes only that chunk ignored, with a note, as browsers do; unknown ancillary chunks and bytes after IEND are ignored with
+  notes. It reads every colour type and bit depth of PNG, PLTE and tRNS, non-interlaced and Adam7 interlaced
+  data. A 16 bit sample is reduced to its high byte, the behaviour of Chromium's PNG decoder and WebKit; Firefox
+  scales instead, so one-step differences are possible there. gAMA, iCCP, sRGB and cICP are treated exactly as they
+  are for still PNG input: the numeric samples are used as sRGB and no extra colour transform is applied.
+  Each frame is inflated with a hard output limit of the exact scanline bytes its dimensions allow, so a small zlib
+  stream cannot expand beyond the picture being decoded. Bytes after the end of the zlib stream are ignored, as the
+  PNG text says; a stream that ends too early is damaged. When deflate data inflates fully but its Adler checksum is
+  wrong, Chromium, Firefox and WebKit still show the inflated picture, so Stillfield screens that picture and counts
+  the frame as damaged; the same checksum damage in a separate default image is damage too. IDAT or fdAT data
+  interrupted by any other chunk, whole or damaged, leaves the file incomplete. The standard asks this only of IDAT
+  and lets another chunk stand between fdAT parts, but Chromium ends the frame's picture there and leaves the rest
+  transparent, which can flash. Frames are composed in the order browsers use: the canvas
+  starts transparent black for every play, disposal 0 leaves it, disposal 1 clears the frame rectangle, disposal 2
+  restores the picture before the frame, blend 0 replaces and blend 1 alpha composites straight alpha source over.
+  The flattened result is composited over `--background` (default white) for screening.
+  The timing rule is the browser rule: the fractional delay is read in whole milliseconds, values from 0 through 10
+  ms play as 100 ms, and delay_den 0 means 100 as the specification says. This is checked against real browsers and
+  noted in the report. `num_plays` means the total number of plays, with 0 for ever (unlike a GIF loop count, which
+  counts extra loops). A looping APNG is analysed for at least two full plays and at least 6 s, including the seam;
+  a finite animation is never played more times than its own count. A looping APNG whose chunk structure is cut short is
+  analysed while looping over the frames that can be read, because measured browsers loop those frames; the file is
+  incomplete. A page decode stopped by the decoded-picture memory limit is screened for the readable play once rather
+  than joined to its own start, because the browser continues with frames the page has not read. Transparent APNGs get the same second screen
+  over `#000000` as transparent GIFs, with the worse result counting and the same incomplete-tie rule as GIFs.
+  Damaged structure is never a pass. A bad critical chunk CRC, impossible colour format, bad sequence
+  number, frame outside the canvas or missing palette is an input error. A bad APNG control or data chunk CRC is
+  incomplete instead. A frame count that does not match the file, a missing IEND or a broken frame stays incomplete
+  instead: frames up to the declared count are screened, extra frames are left unplayed as browsers do, and the
+  warning never permits a plain pass. When compressed frame data cannot produce a picture, Stillfield treats its
+  rectangle as transparent: with blend SOURCE the transparent rectangle replaces the picture, and with blend OVER it
+  is a no-op so the previous picture stays. Browser repair behaviour differs by damage kind, but every such file is
+  incomplete. IDAT outside the default image, including in a later frame, is not used and is named in a note. Node screening uses the same fixed 256 MiB decoded frame memory budget as GIF
+  (`APNG_FRAME_CACHE_BYTES`) and replays compressed data for larger animations. The web page materialises at most
+  that much decoded APNG picture memory; past it the file is incomplete with a plain message. The canvas is capped
+  at 2^24 pixels in both places. A browser without DecompressionStream cannot check an animated PNG on the page and
+  is told to use the command line. Compressed input bytes, frame metadata, analyzer times and timelines still grow
+  with input length, as they do for GIF.
+- **WebP**: Stillfield does not check animated or doubtful WebP yet. Files are refused as not checked in the command line and browser page, including under a video or picture name; the Action's automatic scan warns about an animated or doubtful WebP file with a `.webp` name and gives exit 2 for one named `.png` or `.apng`; it does not look at names outside its list, such as `.jpg`. A web address is screened as a page with a warning. A physically complete still WebP follows the same ffmpeg video path as before, even when its RIFF size only leaves out the final padding byte that is present; other sizes that do not add up are refused.
 - **Image sequences**: a folder of PNG files in name order, `--fps` (default 30). Transparent pixels are composited
-  over `--background` (default white), as GIFs are. Animated PNG (APNG) files are refused with exit 2: the PNG
-  decoder reads only their first image, so screening them would miss the animation.
+  over `--background` (default white), as GIFs and APNGs are. An animated PNG inside such a folder is refused with
+  exit 2: it is one animation of its own, not one still frame of the folder. A `.png` or `.apng` file given directly
+  is read from its chunks when it starts with the PNG signature; the chunks say whether it moves. GIF and video
+  container bytes under those names follow the container signature rule above.
 - **Web pages**: Chromium through Playwright, viewport in CSS px, page clock installed before load and stepped by
   exactly one frame interval per capture; CSS and Web Animations are paused and stepped to the same time; videos
   are paused and seeked. A script that runs before the page's own keeps every shadow root the page makes (open or
@@ -373,7 +462,7 @@ of the written file names the labels written.
 
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
-not be read in full or is a single frame GIF, writes to a temporary file of its own next to the output and moves it
+not be read in full or is a single frame GIF, refuses APNG input because no APNG writer exists here yet, refuses a GIF stored under a `.webp`, `.png` or `.apng` name before any output is written, writes to a temporary file of its own next to the output and moves it
 into place only after it was written and screened (a failure deletes only that temporary file), says when the
 written file could not be screened in full (exit 2), copies MP4 friendly
 audio and re-encodes other audio to AAC, and keeps a GIF's loop count (a GIF that plays once is written to play
@@ -396,13 +485,18 @@ once).
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
 level, message, start, end, peak), `failSeconds` (time over either threshold, counting overlaps once),
 `general` and `red` summaries (max flashes per second, max area over the limit
-in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
-second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
+in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (`field`, `quarter` or
+`none`: whether a whole search window mean, only a quarter window mean, or neither reached the same flash rate;
+section 5 step 7), `presentationOffset` (seconds from the file start to the first picture; only for a video where
+that is at least 0.1 s and a reason has a `start`; report times still count from the first picture;
+not when decoding stopped early; the web page sets no field, its times count from the file start), `worstWindows[]` (start, end,
+kind, optional reason code, peak flashes per second, peak area, window rectangle in CSS px), `perSecond[]` (second index,
+general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete
 picture size), `media` (source, fps, frames, duration, notes), `disclaimer`.
 
 One input writes one object and several inputs write an array in input order. An input that cannot be decoded at all
 cannot honestly use `Report`: there is no verdict and no screened part. Its entry is `NotScreened`,
-`schema: "stillfield/not-screened@1"`, with `tool`, `source` and `error` only. SARIF represents it as an error result
-with rule `not-screened`.
+`schema: "stillfield/not-screened@1"`, with `tool`, `source` and `error`. SARIF represents it with rule `not-screened`,
+as an error unless the input was only warned about.

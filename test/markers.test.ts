@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { countFailureMarkers, formatMarkers, markerFormatForPath, setMarkerContext } from '../src/core/markers.ts';
+import { countFailureMarkers, formatMarkers, hasStillfieldMarkerForm, markerFormatForPath, setMarkerContext } from '../src/core/markers.ts';
 import type { Reason, Report } from '../src/core/types.ts';
 
 function reason(start: number, end: number, message = '4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).', code: Reason['code'] = 'general-flash'): Reason {
@@ -85,6 +85,21 @@ test('general and red entries with the same times become one entry', () => {
   assert.match(formatMarkers(both, 'srt'), /Stillfield fail: general and red flashes/);
 });
 
+
+test('a joined general and red entry names each different rate with its kind', () => {
+  const general = reason(1, 2, '8 or more general (luminance) flashes per second over 25,600 CSS px.', 'general-flash');
+  general.peakFlashesPerSecond = 8;
+  const red = reason(1, 2, '4.5 red flashes per second over 25,600 CSS px.', 'red-flash');
+  red.peakFlashesPerSecond = 4.5;
+  const text = formatMarkers(report({ reasons: [general, red] }), 'srt');
+  assert.match(text, /general flashes, 8 or more a second; red flashes, 4\.5 a second/);
+
+  red.peakFlashesPerSecond = 8;
+  const equal = formatMarkers(report({ reasons: [general, red] }), 'srt');
+  assert.match(equal, /general and red flashes, 8 or more a second/);
+  assert.doesNotMatch(equal, /; red flashes/);
+});
+
 test('the dark background reason never duplicates an entry but can be the only one', () => {
   const dark: Reason = { code: 'flash-on-dark-background', level: 'fail', message: 'This transparent GIF passes over white but fails over a dark background (#000000).', start: 1, end: 2, peakFlashesPerSecond: 4 };
   const duplicate = report({ reasons: [reason(1, 2), dark] });
@@ -124,6 +139,19 @@ test('folded entries that overlap are joined', () => {
   const text = formatMarkers(r, 'srt', context);
   assert.match(text, /00:00:00,000 --> 00:00:01,000/);
   assert.match(text, /00:00:01,500 --> 00:00:02,000/);
+});
+
+
+test('folded general and red pieces with the same printed span join and keep both rates', () => {
+  const context = { loopDuration: 2, looping: true };
+  const red = reason(3.5, 4.75, '5 red flashes per second over 25,600 CSS px.', 'red-flash');
+  red.peakFlashesPerSecond = 5;
+  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75), red] });
+  assert.equal(countFailureMarkers(r, context), 2);
+  const text = formatMarkers(r, 'srt', context);
+  const times = [...text.matchAll(/^\d\d:\d\d:\d\d,\d{3} --> \d\d:\d\d:\d\d,\d{3}$/gm)].map((x) => x[0]);
+  assert.equal(times.length, new Set(times).size, text);
+  assert.equal((text.match(/general flashes, 4 a second; red flashes, 5 a second/g) ?? []).length, 2, text);
 });
 
 test('overlapping general and red stretches stay separate entries with their own rates', () => {
@@ -191,6 +219,16 @@ test('an incomplete note joins a failure anywhere inside the first EDL frame', (
   assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
   assert.doesNotMatch(edl, /ResolveColorYellow/);
   assert.match(edl, /screen incomplete/);
+});
+
+
+test('an incomplete warning keeps the first EDL frame when the failure starts on frame 1', () => {
+  const r = report({ complete: false, fps: 30, reasons: [reason(0.033, 1)] });
+  const edl = formatMarkers(r, 'edl');
+  assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 2, edl);
+  assert.match(edl, /^001  001      V     C        01:00:00:00 01:00:00:01 01:00:00:00 01:00:00:01$/m);
+  assert.match(edl, /\|C:ResolveColorYellow \|M:Screen incomplete \|D:1$/m);
+  assert.match(edl, /^002  001      V     C        01:00:00:01 01:00:00:02 01:00:00:01 01:00:00:02$/m);
 });
 
 test('EDL events use whole frame timecodes and Resolve marker comments at 24 fps', () => {
@@ -266,6 +304,8 @@ test('the README names exactly the timeline rates the EDL keeps, and says Resolv
   }
   for (const fps of [10, 12.5, 15, 72, 90, 100, 119.88, 120]) assert.match(edl(fps), /Import into a 30 fps timeline/, `${fps} fps`);
   assert.match(readme, /has not been tried in Resolve itself/);
+  assert.match(readme, /within 0\.01 fps of a listed rate/);
+  assert.match(readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8'), /within 0\.01 fps of one of them/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {
@@ -273,6 +313,12 @@ test('times are rounded outward so a very short failure still has one frame', ()
   assert.match(text, /\|D:1$/m);
   const srt = formatMarkers(report({ fps: 24, reasons: [reason(1, 1)] }), 'srt');
   assert.match(srt, /00:00:01,000 --> 00:00:01,001/);
+});
+
+
+test('EDL ends round outward beyond the half millisecond explained by report rounding', () => {
+  const text = formatMarkers(report({ fps: 30, duration: 0.47, reasons: [reason(0, 0.47)] }), 'edl');
+  assert.match(text, /\|D:15$/m);
 });
 
 test('a known late first video picture is added to SRT times', () => {
@@ -285,4 +331,36 @@ test('unknown video start times say they count from the first picture', () => {
   const text = formatMarkers(report({ reasons: [reason(1, 2)] }), 'srt', { presentationOffsetKnown: false });
   assert.match(text, /counted from the first picture/);
   assert.match(text, /00:00:01,000 --> 00:00:02,000/);
+});
+
+
+test('the strict marker reader accepts complete exports and rejects every other line shape', () => {
+  const loopContext = { loopDuration: 2, looping: true };
+  const cases: { name: string; source: Report; format: 'srt' | 'edl'; context?: Parameters<typeof formatMarkers>[2] }[] = [
+    { name: 'plain srt', source: report({ reasons: [reason(1, 2)] }), format: 'srt' },
+    { name: 'looping srt', source: report({ kind: 'gif', reasons: [reason(1.5, 2.75)] }), format: 'srt', context: loopContext },
+    { name: 'incomplete note srt', source: report({ complete: false }), format: 'srt' },
+    { name: 'uncertain video srt', source: report({ reasons: [reason(1, 2)] }), format: 'srt', context: { presentationOffsetKnown: false } },
+    { name: 'pass edl', source: report(), format: 'edl' },
+    { name: 'plain edl', source: report({ fps: 30, reasons: [reason(1, 2)] }), format: 'edl' },
+    { name: 'drop edl', source: report({ fps: 30000 / 1001, reasons: [reason(1, 2)] }), format: 'edl' },
+    { name: 'clock edl', source: report({ fps: 10, reasons: [reason(1, 2)] }), format: 'edl' },
+    { name: 'incomplete edl', source: report({ complete: false, fps: 30, reasons: [reason(2, 3)] }), format: 'edl' },
+    { name: 'looping edl', source: report({ kind: 'gif', reasons: [reason(1.5, 2.75)] }), format: 'edl', context: loopContext },
+  ];
+  for (const item of cases) {
+    const text = formatMarkers(item.source, item.format, item.context);
+    assert.equal(hasStillfieldMarkerForm(text, item.format), true, item.name);
+    assert.equal(hasStillfieldMarkerForm(text.replace(/\n/g, '\r\n'), item.format), true, `${item.name} CRLF`);
+    assert.equal(hasStillfieldMarkerForm(`${text}\n`, item.format), false, `${item.name} extra line`);
+    assert.equal(hasStillfieldMarkerForm(text.replace('Stillfield', 'Stil1field'), item.format), false, `${item.name} edited`);
+  }
+
+  const srt = formatMarkers(report({ reasons: [reason(1, 2)] }), 'srt');
+  const personal = '1\r\n00:00:00,000 --> 00:00:03,000\r\nStillfield is the name of our app.\r\nToday we will show you how it works.\r\n\r\n';
+  assert.equal(hasStillfieldMarkerForm(personal, 'srt'), false);
+  assert.equal(hasStillfieldMarkerForm(srt.replace('general flashes', 'Stillfield is the name of our app.'), 'srt'), false);
+  assert.equal(hasStillfieldMarkerForm(`\uFEFF${srt}`, 'srt'), false);
+  assert.equal(hasStillfieldMarkerForm(srt.replace(/\n/g, '\r\n').replace('00:00:01,000 -->', '00:00:01,000 -->\r'), 'srt'), false);
+  assert.equal(hasStillfieldMarkerForm(formatMarkers(report(), 'srt'), 'srt'), false, 'an empty SRT is allowed by the caller before this check');
 });

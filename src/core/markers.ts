@@ -50,6 +50,10 @@ function oneLine(text: string): string {
   return text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const INCOMPLETE_NOTE = 'Stillfield note: screen incomplete; markers cover only the part screened.';
+const INCOMPLETE_SUFFIX = '; screen incomplete; markers cover only the part screened';
+const TIMING_SUFFIX = ', counted from the first picture';
+
 function timedFailures(report: Report): Reason[] {
   const timed = report.reasons
     .filter((r) => r.level === 'fail' && typeof r.start === 'number' && typeof r.end === 'number')
@@ -92,6 +96,23 @@ function joinSameKindOverlaps(entries: Entry[]): Entry[] {
   return out;
 }
 
+/** After loop folding, entries that would print the same millisecond span are one entry, whatever kind they name. */
+function joinSameOutputSpans(entries: Entry[]): Entry[] {
+  const groups = new Map<string, Entry>();
+  for (const next of entries) {
+    const key = `${Math.round(next.start * 1000)}/${Math.round(next.end * 1000)}`;
+    const group = groups.get(key);
+    if (group) {
+      group.start = Math.min(group.start, next.start);
+      group.end = Math.max(group.end, next.end);
+      for (const reason of next.reasons) if (!group.reasons.includes(reason)) group.reasons.push(reason);
+    } else {
+      groups.set(key, { ...next, reasons: [...next.reasons] });
+    }
+  }
+  return [...groups.values()].sort((a, b) => a.start - b.start);
+}
+
 const LOOP_EDGE_TOLERANCE = 0.002;
 
 function foldEntry(entry: Entry, play: number): Entry[] {
@@ -113,7 +134,7 @@ function failureEntries(report: Report, context: MarkerContext = {}): Entry[] {
   let entries = sameSpanEntries(report);
   const play = context.loopDuration ?? 0;
   if (context.looping && play > 0) {
-    entries = joinSameKindOverlaps(entries.flatMap((entry) => foldEntry(entry, play)));
+    entries = joinSameOutputSpans(joinSameKindOverlaps(entries.flatMap((entry) => foldEntry(entry, play))));
     entries = entries
       .map((entry) => ({ ...entry, start: Math.max(0, Math.min(entry.start, play)), end: Math.max(0, Math.min(entry.end, play)) }))
       .filter((entry) => entry.end >= entry.start);
@@ -130,33 +151,50 @@ function shortNumber(x: number): string {
   return String(Math.round(x * 100) / 100).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 }
 
-function peakRate(entry: Entry): { rate: number; minimum: boolean } {
-  const values = entry.reasons.map((r) => r.peakFlashesPerSecond).filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
-  const rate = values.length ? Math.max(...values) : Number(/(\d+(?:\.\d+)?)/.exec(entry.reasons[0]?.message ?? '')?.[1] ?? 3);
-  const minimum = entry.reasons.some((r) => / or more /.test(r.message));
+function peakRate(reasons: Reason[]): { rate: number; minimum: boolean } {
+  const values = reasons.map((r) => r.peakFlashesPerSecond).filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+  const rate = values.length ? Math.max(...values) : Number(/(\d+(?:\.\d+)?)/.exec(reasons[0]?.message ?? '')?.[1] ?? 3);
+  const minimum = reasons.some((r) => / or more /.test(r.message));
   return { rate, minimum };
 }
 
-function failText(entry: Entry, looping: boolean, timingUncertain: boolean): string {
-  const general = entry.reasons.some((r) => r.code === 'general-flash');
-  const red = entry.reasons.some((r) => r.code === 'red-flash');
-  const kind = general && red ? 'general and red flashes' : general ? 'general flashes' : red ? 'red flashes' : 'flashes';
-  const { rate, minimum } = peakRate(entry);
-  const loop = looping ? ' while looping' : '';
-  const timing = timingUncertain ? ', counted from the first picture' : '';
-  return `Stillfield fail${loop}: ${kind}, ${shortNumber(rate)}${minimum ? ' or more' : ''} a second over a large area (limit 3)${timing}`;
+function rateText(rate: { rate: number; minimum: boolean }): string {
+  return `${shortNumber(rate.rate)}${rate.minimum ? ' or more' : ''} a second`;
 }
 
-function cues(report: Report, context: MarkerContext = {}): Cue[] {
+function failText(entry: Entry, looping: boolean, timingUncertain: boolean): string {
+  const generalReasons = entry.reasons.filter((r) => r.code === 'general-flash');
+  const redReasons = entry.reasons.filter((r) => r.code === 'red-flash');
+  const general = generalReasons.length > 0;
+  const red = redReasons.length > 0;
+  let rates: string;
+  if (general && red) {
+    const generalRate = peakRate(generalReasons);
+    const redRate = peakRate(redReasons);
+    rates = generalRate.rate === redRate.rate
+      ? `general and red flashes, ${rateText({ rate: generalRate.rate, minimum: generalRate.minimum || redRate.minimum })}`
+      : `general flashes, ${rateText(generalRate)}; red flashes, ${rateText(redRate)}`;
+  } else {
+    const kind = general ? 'general flashes' : red ? 'red flashes' : 'flashes';
+    const reasons = general ? generalReasons : red ? redReasons : entry.reasons;
+    rates = `${kind}, ${rateText(peakRate(reasons))}`;
+  }
+  const loop = looping ? ' while looping' : '';
+  const timing = timingUncertain ? TIMING_SUFFIX : '';
+  return `Stillfield fail${loop}: ${rates} over a large area (limit 3)${timing}`;
+}
+
+function cues(report: Report, context: MarkerContext = {}, format: MarkerFormat = 'srt'): Cue[] {
   const out: Cue[] = [];
   const entries = failureEntries(report, context);
-  const firstFrameFailure = entries.length && entries[0].start < 1 / edlRate(report.media.fps).real ? 0 : -1;
+  const rate = edlRate(report.media.fps);
+  const firstFrameFailure = entries.length && (format === 'edl' ? frameFloor(entries[0].start, rate) === 0 : entries[0].start < 1 / rate.real) ? 0 : -1;
   if (!report.complete && firstFrameFailure < 0) {
     const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
     out.push({
       start: 0,
       end: Math.max(0.001, end),
-      text: 'Stillfield note: screen incomplete; markers cover only the part screened.',
+      text: INCOMPLETE_NOTE,
       note: true,
     });
   }
@@ -164,7 +202,7 @@ function cues(report: Report, context: MarkerContext = {}): Cue[] {
   const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
   entries.forEach((entry, index) => {
     let text = failText(entry, looping, timingUncertain);
-    if (!report.complete && index === firstFrameFailure) text += '; screen incomplete; markers cover only the part screened';
+    if (!report.complete && index === firstFrameFailure) text += INCOMPLETE_SUFFIX;
     out.push({ start: Math.max(0, entry.start), end: Math.max(0, entry.end), text });
   });
   return out;
@@ -203,20 +241,21 @@ interface EdlRate {
   clock: boolean;
 }
 
+const EDL_RATES = [
+  { real: 24000 / 1001, nominal: 24, drop: false, label: '23.976' },
+  { real: 24, nominal: 24, drop: false, label: '24' },
+  { real: 25, nominal: 25, drop: false, label: '25' },
+  { real: 30000 / 1001, nominal: 30, drop: true, label: '29.97' },
+  { real: 30, nominal: 30, drop: false, label: '30' },
+  { real: 48000 / 1001, nominal: 48, drop: false, label: '47.952' },
+  { real: 48, nominal: 48, drop: false, label: '48' },
+  { real: 50, nominal: 50, drop: false, label: '50' },
+  { real: 60000 / 1001, nominal: 60, drop: true, label: '59.94' },
+  { real: 60, nominal: 60, drop: false, label: '60' },
+];
+
 function edlRate(fps: number): EdlRate {
-  const allowed = [
-    { real: 24000 / 1001, nominal: 24, drop: false, label: '23.976' },
-    { real: 24, nominal: 24, drop: false, label: '24' },
-    { real: 25, nominal: 25, drop: false, label: '25' },
-    { real: 30000 / 1001, nominal: 30, drop: true, label: '29.97' },
-    { real: 30, nominal: 30, drop: false, label: '30' },
-    { real: 48000 / 1001, nominal: 48, drop: false, label: '47.952' },
-    { real: 48, nominal: 48, drop: false, label: '48' },
-    { real: 50, nominal: 50, drop: false, label: '50' },
-    { real: 60000 / 1001, nominal: 60, drop: true, label: '59.94' },
-    { real: 60, nominal: 60, drop: false, label: '60' },
-  ];
-  for (const rate of allowed) {
+  for (const rate of EDL_RATES) {
     if (Math.abs(fps - rate.real) < 0.01) return { ...rate, clock: false };
   }
   return { real: 30, nominal: 30, drop: false, label: '30', clock: true };
@@ -226,20 +265,20 @@ function frameNumber(seconds: number, rate: EdlRate): number {
   return seconds * rate.real;
 }
 
-/** Report times are milliseconds, so a true frame boundary can land a few hundredths of a frame away. */
-function nearWholeFrame(x: number): number | null {
+/** Report times are whole milliseconds, so only half a millisecond of frame error can be report rounding. */
+function reportedFrame(x: number, rate: EdlRate): number | null {
   const nearest = Math.round(x);
-  return Math.abs(x - nearest) < 0.1 ? nearest : null;
+  return Math.abs(x - nearest) <= rate.real / 2000 + 1e-9 ? nearest : null;
 }
 
 function frameFloor(seconds: number, rate: EdlRate): number {
   const x = frameNumber(seconds, rate);
-  return Math.max(0, nearWholeFrame(x) ?? Math.floor(x));
+  return Math.max(0, reportedFrame(x, rate) ?? Math.floor(x));
 }
 
 function frameCeil(seconds: number, rate: EdlRate): number {
   const x = frameNumber(seconds, rate);
-  return Math.max(0, nearWholeFrame(x) ?? Math.ceil(x));
+  return Math.max(0, reportedFrame(x, rate) ?? Math.ceil(x));
 }
 
 function pad2(n: number): string {
@@ -271,9 +310,11 @@ function edlText(text: string): string {
 }
 
 function markerName(reasonText: string): string {
-  if (/general and red flashes/i.test(reasonText)) return 'General and red flash failure';
-  if (/red flashes/i.test(reasonText)) return 'Red flash failure';
-  if (/general flashes/i.test(reasonText)) return 'General flash failure';
+  const general = /general flashes/i.test(reasonText);
+  const red = /red flashes/i.test(reasonText);
+  if (general && red) return 'General and red flash failure';
+  if (red) return 'Red flash failure';
+  if (general) return 'General flash failure';
   return 'Flash failure';
 }
 
@@ -314,10 +355,154 @@ function edlEvents(items: Cue[], rate: EdlRate, fps: number): string {
 
 /** Render one report as a marker file. */
 export function formatMarkers(report: Report, format: MarkerFormat, context: MarkerContext = getMarkerContext(report) ?? {}): string {
-  const items = cues(report, context);
+  const items = cues(report, context, format);
   if (format === 'srt') {
     const offset = context.presentationOffsetKnown === false ? 0 : Math.max(0, context.presentationOffset ?? 0);
     return srtCues(items, offset);
   }
   return edlEvents(items, edlRate(report.media.fps), report.media.fps);
+}
+
+
+const EXPORT_RATE_PATTERN = '\\d+(?:\\.\\d{1,2})?(?: or more)? a second';
+const FAILURE_TEXT_PATTERN = new RegExp(
+  '^Stillfield fail(?: while looping)?: (?:' +
+    `(?:general flashes|red flashes|flashes), ${EXPORT_RATE_PATTERN}|` +
+    `general and red flashes, ${EXPORT_RATE_PATTERN}|` +
+    `general flashes, ${EXPORT_RATE_PATTERN}; red flashes, ${EXPORT_RATE_PATTERN}` +
+  ') over a large area \\(limit 3\\)' +
+  '(?:, counted from the first picture)?' +
+  '(?:; screen incomplete; markers cover only the part screened)?$',
+);
+
+function exportedMarkerText(text: string): boolean {
+  return text === INCOMPLETE_NOTE || FAILURE_TEXT_PATTERN.test(text);
+}
+
+function validSrtTimeLine(line: string): boolean {
+  const m = /^(\d{2,}):(\d{2}):(\d{2}),(\d{3}) --> (\d{2,}):(\d{2}):(\d{2}),(\d{3})$/.exec(line);
+  if (!m) return false;
+  const minute = (x: string) => Number(x) < 60;
+  if (!minute(m[2]) || !minute(m[3]) || !minute(m[6]) || !minute(m[7])) return false;
+  const at = (atHour: number) => {
+    const h = Number(m[atHour]);
+    const mm = Number(m[atHour + 1]);
+    const ss = Number(m[atHour + 2]);
+    const ms = Number(m[atHour + 3]);
+    return ((h * 60 + mm) * 60 + ss) * 1000 + ms;
+  };
+  return at(1) < at(5);
+}
+
+function validSrtExport(text: string): boolean {
+  if (!text.endsWith('\n\n')) return false;
+  const blocks = text.slice(0, -2).split('\n\n');
+  return blocks.every((block, index) => {
+    const lines = block.split('\n');
+    return lines.length === 3 && lines[0] === String(index + 1) && validSrtTimeLine(lines[1]) && exportedMarkerText(lines[2]);
+  });
+}
+
+function parseTimecode(value: string, rate: EdlRate, hourOffset = 1): number | null {
+  const m = /^(\d{2,}):(\d{2}):(\d{2})([:;])(\d{2})$/.exec(value);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minutePart = Number(m[2]);
+  const second = Number(m[3]);
+  const frame = Number(m[5]);
+  if ((m[4] === ';') !== rate.drop || minutePart >= 60 || second >= 60 || frame >= rate.nominal) return null;
+  const minute = (hour - hourOffset) * 60 + minutePart;
+  if (minute < 0) return null;
+  if (!rate.drop) return (minute * 60 + second) * rate.nominal + frame;
+  const dropped = rate.nominal === 60 ? 4 : 2;
+  if (minute % 10 !== 0 && second === 0 && frame < dropped) return null;
+  return (minute * 60 + second) * rate.nominal + frame - dropped * (minute - Math.floor(minute / 10));
+}
+
+function edlIntro(lines: string[]): { rate: EdlRate; noFailures: boolean; next: number } | null {
+  if (lines.length < 4 || lines[0] !== 'TITLE: Stillfield failure markers') return null;
+  const drop = lines[1] === 'FCM: DROP FRAME' ? true : lines[1] === 'FCM: NON-DROP FRAME' ? false : null;
+  if (drop === null) return null;
+  let rate: EdlRate | null = null;
+  for (const listed of EDL_RATES) {
+    const line = `* Frame rate: ${listed.label} fps. Import into a ${listed.label} fps${listed.drop ? ' drop frame' : ''} timeline.`;
+    if (listed.drop === drop && lines[3] === line) rate = { ...listed, clock: false };
+  }
+  const clock = /^\* Frame rate: 30 fps timecode used as a clock; the media's rate is (\d+(?:\.\d{1,2})?) fps\. Import into a 30 fps timeline\.$/.exec(lines[3]);
+  if (!rate && !drop && clock) {
+    const fps = Number(clock[1]);
+    const actual = edlRate(fps);
+    if (actual.clock && shortNumber(fps) === clock[1]) rate = actual;
+  }
+  if (!rate) return null;
+  const start = timecode(0, rate, 1);
+  const times = `* Times start at ${start}, Resolve's usual timeline start; change it in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode.`;
+  if (lines[2] !== times) return null;
+  let next = 4;
+  const noFailures = lines[next] === '* No failure markers.';
+  if (noFailures) next++;
+  return { rate, noFailures, next };
+}
+
+function validEdlEventComment(comment: string): { note: boolean; duration: number; startText: string } | null {
+  const m = /^([^|]*) \|C:ResolveColor(Red|Yellow) \|M:([^|]+) \|D:([1-9]\d*)$/.exec(comment);
+  if (!m) return null;
+  const [, text, color, name, duration] = m;
+  if (color === 'Yellow') {
+    if (text !== INCOMPLETE_NOTE || name !== 'Screen incomplete') return null;
+  } else if (!FAILURE_TEXT_PATTERN.test(text) || name !== markerName(text)) {
+    return null;
+  }
+  return { note: color === 'Yellow', duration: Number(duration), startText: text };
+}
+
+function validEdlEvents(lines: string[], first: number, rate: EdlRate, noFailures: boolean): boolean {
+  if (first === lines.length) return noFailures;
+  if (lines[first] !== '' || first + 1 >= lines.length) return false;
+  let at = first + 1;
+  let eventNumber = 1;
+  let failures = 0;
+  let notes = 0;
+  let lastStart = -1;
+  while (at < lines.length) {
+    const event = /^(\d{3,})  001      V     C        (\S+) (\S+) (\S+) (\S+)$/.exec(lines[at++]);
+    if (!event || event[1] !== String(eventNumber).padStart(3, '0') || at >= lines.length) return false;
+    const comment = validEdlEventComment(lines[at++]);
+    if (!comment) return false;
+    if (event[2] !== event[4] || event[3] !== event[5]) return false;
+    const start = parseTimecode(event[2], rate);
+    const out = parseTimecode(event[3], rate);
+    if (start === null || out !== start + 1) return false;
+    if (comment.note) {
+      if (notes || failures || start !== 0 || comment.duration !== 1) return false;
+      notes++;
+    } else {
+      if (start < lastStart) return false;
+      lastStart = start;
+      failures++;
+    }
+    eventNumber++;
+    if (at < lines.length) {
+      if (lines[at] !== '' || at + 1 >= lines.length) return false;
+      at++;
+    }
+  }
+  return (failures === 0) === noFailures;
+}
+
+function validEdlExport(text: string): boolean {
+  if (!text.endsWith('\n')) return false;
+  const lines = text.slice(0, -1).split('\n');
+  const intro = edlIntro(lines);
+  return intro !== null && validEdlEvents(lines, intro.next, intro.rate, intro.noFailures);
+}
+
+/** True only when the whole nonempty file has the exact structure this version writes. LF and CRLF lines both count. */
+export function hasStillfieldMarkerForm(text: string, format: MarkerFormat): boolean {
+  if (!text || text.startsWith('\uFEFF') || /\r(?!\n)/.test(text)) return false;
+  const lineFeeds = (text.match(/\n/g) ?? []).length;
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  if (crlf && crlf !== lineFeeds) return false;
+  const normalized = text.replace(/\r\n/g, '\n');
+  return format === 'srt' ? validSrtExport(normalized) : validEdlExport(normalized);
 }

@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
-import { countFailureMarkers, formatMarkers, getMarkerContext, markerFormatForPath, setMarkerContext, type MarkerFormat } from './core/markers.ts';
+import { countFailureMarkers, formatMarkers, getMarkerContext, hasStillfieldMarkerForm, markerFormatForPath, setMarkerContext, type MarkerFormat } from './core/markers.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
@@ -112,28 +112,13 @@ function markerInputLabel(input: string): string {
   return name || 'input';
 }
 
-function stillfieldSrt(text: string): boolean {
-  const blocks = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split(/\n{2,}/).filter((x) => x.trim());
-  if (!blocks.length) return false;
-  return blocks.every((block) => {
-    const lines = block.split('\n');
-    const time = lines.findIndex((line) => line.includes('-->'));
-    if (time < 0) return false;
-    const words = lines.slice(time + 1).filter((line) => line.trim());
-    return words.length > 0 && words[0].startsWith('Stillfield');
-  });
-}
-
 function assertReusableMarkerFile(path: string, format: MarkerFormat): void {
   const st = statSync(path, { throwIfNoEntry: false });
   if (!st) return;
   if (!st.isFile()) throw new Error(`refusing to overwrite ${path}; it is not a Stillfield marker file`);
   const text = readFileSync(path, 'utf8');
   if (!text.length) return;
-  const ours = format === 'edl'
-    ? text.replace(/^\uFEFF/, '').split(/\r?\n/).includes('TITLE: Stillfield failure markers')
-    : stillfieldSrt(text);
-  if (!ours) throw new Error(`refusing to overwrite ${path}; it is not empty or a Stillfield marker file`);
+  if (!hasStillfieldMarkerForm(text, format)) throw new Error(`refusing to overwrite ${path}; it is not empty or a Stillfield marker file`);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -382,7 +367,7 @@ async function main(argv: string[]): Promise<number> {
       if (!writeReport(path, data)) continue;
       const count = countFailureMarkers(item.report);
       const what = count ? `${count} failure ${count === 1 ? 'entry' : 'entries'}` : 'no failure entries';
-      const empty = count === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
+      const empty = data.length === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
       const incomplete = item.report.complete ? '' : '; screen incomplete';
       const clock = count && markerFormat === 'srt' && getMarkerContext(item.report)?.presentationOffsetKnown === false ? '; times count from the first picture' : '';
       console.error(inputs.length === 1

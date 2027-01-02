@@ -447,6 +447,31 @@ test('a foreign existing marker file is refused before screening starts', () => 
   assert.match(readFileSync(output, 'utf8'), /someone else wrote this/);
 });
 
+
+test('a personal subtitle that starts with Stillfield is preserved byte for byte', async () => {
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const output = join(OUT, 'personal-markers.srt');
+  const original = Buffer.from('1\r\n00:00:00,000 --> 00:00:03,000\r\nStillfield is the name of our app.\r\nToday we will show you how it works.\r\n\r\n');
+  writeFileSync(output, original);
+  const r = runCli([file, '--markers', output]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /refusing to overwrite .*personal-markers\.srt/);
+  assert.deepEqual(readFileSync(output), original);
+});
+
+test('exports in both marker formats can be overwritten after CRLF conversion', async () => {
+  const failing = await writeClip('fail-full-4hz', '.gif');
+  const passing = await writeClip('pass-full-2hz', '.gif');
+  for (const format of ['srt', 'edl'] as const) {
+    const output = join(OUT, `reusable-markers.${format}`);
+    const first = runCli([failing, '--markers', output]);
+    assert.equal(first.code, 1, first.stderr);
+    writeFileSync(output, readFileSync(output, 'utf8').replace(/\n/g, '\r\n'));
+    const second = runCli([passing, '--markers', output]);
+    assert.notEqual(second.code, 2, second.stderr);
+  }
+});
+
 test('numbered batch marker files get the same foreign-file protection', async () => {
   const first = await writeClip('fail-full-4hz', '.gif');
   const second = await writeClip('pass-full-2hz', '.gif');
@@ -612,6 +637,15 @@ test('an incomplete screening says so inside the marker file', async () => {
   const r = runCli([file, '--markers', out, '--max-seconds', '1.2']);
   assert.equal(r.code, 1, r.stderr);
   assert.match(readFileSync(out, 'utf8'), /Stillfield fail: general flashes[^\n]*; screen incomplete; markers cover only the part screened/);
+});
+
+test('an incomplete screen with only its note is not called an empty file', async () => {
+  const file = await writeClip('pass-full-2hz', '.mp4');
+  const out = join(OUT, 'partial-note-only.srt');
+  const r = runCli([file, '--markers', out, '--max-seconds', '1']);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(readFileSync(out, 'utf8'), /Stillfield note: screen incomplete/);
+  assert.doesNotMatch(r.stderr, /empty file/);
 });
 
 test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {

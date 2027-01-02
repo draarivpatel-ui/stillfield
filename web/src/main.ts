@@ -174,7 +174,6 @@ function runJob(
       if (opts?.markerContext) setMarkerContext(m.before, opts.markerContext);
       const result: Result = { before: m.before, after: m.after, stills: m.stills, snaps: m.snaps, name, synthetic };
       if (opts?.next?.(result)) return;
-      if (!result.synthetic) clearPressedSamples();
       current = result;
       render(current);
     } else if (m.type === 'error') {
@@ -947,6 +946,7 @@ async function screenUrl(raw: string, signal: AbortSignal): Promise<void> {
 const VERDICT_WORD = { pass: 'Pass', warn: 'Warning', fail: 'Fail' } as const;
 
 function render(r: Result): void {
+  if (!r.synthetic) clearPressedSamples();
   const rep = r.before;
   const v = $('verdict');
   v.textContent = VERDICT_WORD[rep.verdict];

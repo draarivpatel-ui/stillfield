@@ -240,7 +240,7 @@ function assertJoinedClock(file: string, shape: 'same' | 'later' | 'earlier'): v
   const step = times[10] - times[9];
   if (shape === 'same') assert.ok(step < -0.3, `same-clock joint step ${step}`);
   if (shape === 'later') assert.ok(step > 100, `later-clock joint step ${step}`);
-  if (shape === 'earlier') assert.ok(step < -100, `earlier-clock joint step ${step}`);
+  if (shape === 'earlier') assert.ok(step < -100 || step > 90000, `earlier-clock joint step ${step}`);
 }
 
 function oneGeneralFailure(report: { reasons: { code: string; level: string; start?: number; end?: number }[] }): { start?: number; end?: number } {

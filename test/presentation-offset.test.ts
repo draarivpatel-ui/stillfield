@@ -438,7 +438,7 @@ test('a fragmented MP4 cut after a sidx promise keeps the ffprobe length and sta
     assert.ok(Math.abs(info.movDuration - raw) < 0.02,
       `${kind}: movDuration ${info.movDuration} changed from ffprobe stream duration ${raw}`);
     const jsonRun = runCli([file, '--json']);
-    assert.ok(jsonRun.code === 0 || jsonRun.code === 1, `${kind}: ${jsonRun.stderr}`);
+    assert.equal(jsonRun.code, 2, `${kind}: ${jsonRun.stderr}`);
     const report = JSON.parse(jsonRun.stdout);
     assert.equal(report.complete, false, `${kind}: ${JSON.stringify(report.reasons)}`);
   }

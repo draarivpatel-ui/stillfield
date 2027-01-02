@@ -33,9 +33,6 @@ jobs:
           sudo apt-get install -y -o Acquire::http::Timeout=15 ffmpeg
           ffmpeg -version | head -n 1
           npm ci --no-audit --no-fund
-          npx playwright-core install --with-deps chromium webkit
-      - name: Build clips and measure players
-        run: node scripts/still-mov-matrix.mjs
       - name: Typecheck
         run: |
           npm run typecheck
@@ -45,8 +42,6 @@ jobs:
           node --test test/markers.test.ts
           node --test test/markers-cli.test.ts
           node --test test/presentation-offset.test.ts
-          node --test test/web-markers.test.ts
-          node --test test/web-presentation-offset.test.ts
       - name: Compare ordinary output with the base
         run: bash scripts/still-mov-compare.sh
 

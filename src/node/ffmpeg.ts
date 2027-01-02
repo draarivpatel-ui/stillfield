@@ -201,9 +201,8 @@ export function probe(file: string): Probe {
   // declared sample durations decide: the start is subtracted only when the reported length exceeds
   // that sum by the same start, within one frame. A missing or unproven part leaves ffprobe's length
   // unchanged, so an index that promises missing fragments cannot be hidden by the correction.
-  const openingMoovHasSamples = frames !== null && frames > 0;
   let mp4CoverageResult: ReturnType<typeof mp4VideoSampleCoverage> | undefined;
-  if (movFormat && videoStartTime > 0 && !openingMoovHasSamples && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
+  if (movFormat && videoStartTime > 0 && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
     mp4StructureResult = mp4Structure(file);
     if (mp4StructureResult.fragmented && mp4StructureResult.complete) {
       mp4CoverageResult = mp4VideoSampleCoverage(file, videoTrackId);

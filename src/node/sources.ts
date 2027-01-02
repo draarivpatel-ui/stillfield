@@ -543,8 +543,8 @@ export function isApng(buf: Uint8Array): boolean {
 }
 
 function pngIhdrDimensions(buf: Uint8Array): { width: number; height: number } | null {
-  if (!hasPngSignature(buf) || buf.length < 24 || u32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
-  return { width: u32(buf, 16), height: u32(buf, 20) };
+  if (!hasPngSignature(buf) || buf.length < 24 || uint32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
+  return { width: uint32(buf, 16), height: uint32(buf, 20) };
 }
 
 function refuseOversizePng(buf: Uint8Array): void {

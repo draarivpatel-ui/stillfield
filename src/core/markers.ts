@@ -199,7 +199,7 @@ function cues(report: Report, context: MarkerContext = {}, format: MarkerFormat 
     });
   }
   const looping = context.looping === true && (context.loopDuration ?? 0) > 0;
-  const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
+  const timingUncertain = format === 'srt' && report.media.kind === 'video' && context.presentationOffsetKnown === false;
   entries.forEach((entry, index) => {
     let text = failText(entry, looping, timingUncertain);
     if (!report.complete && index === firstFrameFailure) text += INCOMPLETE_SUFFIX;

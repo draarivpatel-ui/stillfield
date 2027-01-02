@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+When a video's first picture starts 0.1 s or more into the file, a report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON).
+
 ## 0.9.0 (2027-01-06)
 
 **Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.

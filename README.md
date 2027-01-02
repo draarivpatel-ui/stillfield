@@ -64,7 +64,9 @@ Stillfield does not check animated or doubtful WebP yet, and says so. The Action
 
 `--markers clip.flashes.srt` writes the failing stretches as subtitles for a video player. `--markers clip.flashes.edl` writes them as timeline markers for DaVinci Resolve. With several inputs, `out.srt` becomes `out.1.<input name>.srt`, `out.2.<input name>.srt` and so on.
 
-SRT times follow the video's own clock. A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
+SRT times match your player. Times in command line reports count from the first picture. If that picture starts 0.1 s or more into the file, often because the sound starts first, a report with a timed warning or failure says how much to add (`presentationOffset` in JSON). It does not when decoding stopped early. The web page's times already match your player. In an MP4 or MOV where every track starts late, such as a silent video that begins with a wait, Stillfield does not count that wait.
+
+A failure in a looping GIF or APNG is shown on one play, and entries at the same times are joined. An empty `.srt` means nothing failed, but some programs do not open an empty file. A screen that was not complete says so inside the file. With `--fix`, the entries describe the original.
 
 For Resolve, make a timeline with the video's frame rate when that is 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60, drop frame for 29.97 and 59.94. A rate within 0.01 fps of a listed rate counts as that rate. For any other rate, such as 10 or 120 fps, make a 30 fps timeline. Put the video at the very start, uncut. Then right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. The file expects a timeline that starts at `01:00:00:00`, and its times count from the first picture. It follows Resolve's marker format but has not been tried in Resolve itself yet.
 

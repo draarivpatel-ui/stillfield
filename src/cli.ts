@@ -361,7 +361,10 @@ async function main(argv: string[]): Promise<number> {
     for (const item of markerReports) {
       const path = markerOutputs[item.index];
       if (markerFormat === 'srt' && item.report.media.kind === 'video') {
-        setMarkerContext(item.report, { ...getMarkerContext(item.report), ...measurePresentationOffset(inputs[item.index], item.report) });
+        const context = getMarkerContext(item.report) ?? {};
+        if (context.presentationOffsetKnown === undefined) {
+          setMarkerContext(item.report, { ...context, ...measurePresentationOffset(inputs[item.index], item.report) });
+        }
       }
       const data = formatMarkers(item.report, markerFormat);
       if (!writeReport(path, data)) continue;

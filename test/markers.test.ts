@@ -334,6 +334,15 @@ test('unknown video start times say they count from the first picture', () => {
 });
 
 
+
+test('unknown video start times leave EDL text byte for byte unchanged', () => {
+  const input = report({ reasons: [reason(1, 2)] });
+  assert.equal(
+    formatMarkers(input, 'edl', { presentationOffsetKnown: false }),
+    formatMarkers(input, 'edl'),
+  );
+});
+
 test('the strict marker reader accepts complete exports and rejects every other line shape', () => {
   const loopContext = { loopDuration: 2, looping: true };
   const cases: { name: string; source: Report; format: 'srt' | 'edl'; context?: Parameters<typeof formatMarkers>[2] }[] = [

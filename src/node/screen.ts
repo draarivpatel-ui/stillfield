@@ -3,6 +3,8 @@ import { extname, basename, dirname, join, relative, resolve, sep } from 'node:p
 import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
 import { DARK_BACKGROUND_RULE_TEXT, selectBackgroundReport } from '../core/background.ts';
 import { setMarkerContext } from '../core/markers.ts';
+import type { MarkerContext } from '../core/markers.ts';
+import { PRESENTATION_OFFSET_MIN_SECONDS, presentationOffsetNote } from '../core/format.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -114,11 +116,23 @@ async function screenSingleWithTiming(
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
-  setMarkerContext(r, {
+  const markerContext: MarkerContext = {
     loopDuration: src.playDuration,
     looping: src.looped,
-  });
+  };
   if (src.videoProbe) videoProbes.set(r, src.videoProbe);
+  if (src.videoProbe && r.reasons.some((x) => x.start !== undefined)) {
+    const measured = measurePresentationOffset(input, r);
+    Object.assign(markerContext, measured);
+    if (
+      !r.reasons.some((x) => x.code === 'incomplete' && x.end !== undefined) &&
+      measured.presentationOffsetKnown &&
+      measured.presentationOffset + 1e-9 >= PRESENTATION_OFFSET_MIN_SECONDS
+    ) {
+      r.presentationOffset = round3(measured.presentationOffset);
+    }
+  }
+  setMarkerContext(r, markerContext);
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
     (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);
@@ -543,7 +557,8 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
                   (x.start !== undefined ? `${x.start.toFixed(2)} s to ${(x.end ?? x.start).toFixed(2)} s: ` : '') +
                   x.message +
                   (r.settings?.crop ? ' Only the cropped part was screened.' : '') +
-                  ' Screening result, not a certification.',
+                  ' Screening result, not a certification.' +
+                  (x.start !== undefined && presentationOffsetNote(r) ? `\n${presentationOffsetNote(r)}` : ''),
               },
               locations: [
                 {

@@ -4,7 +4,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:chil
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, posix, resolve, sep } from 'node:path';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
-import { fmtTime } from './core/format.ts';
+import { fmtTime, presentationOffsetNote } from './core/format.ts';
 import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { isApng, isLfsPointer, movingMediaSignature, parseDisplay, pngFiles } from './node/sources.ts';
@@ -531,6 +531,7 @@ async function mainRun(): Promise<number> {
   const reports: Report[] = [];
   const inputErrors: NotScreened[] = [];
   const rows: string[] = [];
+  const offsetLines: string[] = [];
   let errors = 0;
   let quietlySkipped = 0;
   const options = { areaRule: area, display, timeline: false };
@@ -552,10 +553,12 @@ async function mainRun(): Promise<number> {
       rows.push(
         `| \`${escapeCell(f)}\` | ${r.verdict.toUpperCase()}${r.complete ? '' : ' (not fully screened)'} | ${rate(r.general)} | ${rate(r.red)} | ${Math.round(Math.max(r.general.maxAreaRatio, r.red.maxAreaRatio) * 100)}% | ${w ? `${fmtTime(w.start)} to ${fmtTime(w.end)}` : ''} |`,
       );
+      const offsetNote = presentationOffsetNote(r);
+      if (w && offsetNote) offsetLines.push(`For \`${escapeCell(f)}\`, ${offsetNote.charAt(0).toLowerCase()}${offsetNote.slice(1)}`);
       console.log(`${r.verdict.toUpperCase()} ${f}`);
       for (const x of r.reasons) {
         const cmd = x.level === 'fail' ? 'error' : x.level === 'warn' ? 'warning' : 'notice';
-        console.log(`::${cmd} file=${escapeProperty(f)},title=${escapeProperty(`stillfield ${x.code}`)}::${escapeData(`${x.start !== undefined ? `${fmtTime(x.start)} to ${fmtTime(x.end ?? x.start)}: ` : ''}${x.message}`)}`);
+        console.log(`::${cmd} file=${escapeProperty(f)},title=${escapeProperty(`stillfield ${x.code}`)}::${escapeData(`${x.start !== undefined ? `${fmtTime(x.start)} to ${fmtTime(x.end ?? x.start)}: ` : ''}${x.message}${x.start !== undefined && presentationOffsetNote(r) ? `\n${presentationOffsetNote(r)}` : ''}`)}`);
       }
     } catch (e) {
       if (defaultScan && /\.(?:a?png|webp)$/i.test(f) && e instanceof NoVideoStreamError) {
@@ -577,6 +580,7 @@ async function mainRun(): Promise<number> {
         (inputErrors.length ? ` ${inputErrors.length} file${inputErrors.length === 1 ? ' was' : 's were'} not screened.` : '')
       : 'No changed media files to screen.',
     '',
+    ...(offsetLines.length ? [...offsetLines, ''] : []),
     ...(rows.length
       ? ['| File | Verdict | General flashes per second | Red flashes per second | Fast flashing area vs limit | Worst window |', '| --- | --- | --- | --- | --- | --- |', ...rows, '']
       : []),

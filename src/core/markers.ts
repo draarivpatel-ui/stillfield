@@ -97,14 +97,24 @@ function edlRate(fps: number): EdlRate {
   return { real: nominal, nominal, drop: false, label, approximate: Math.abs(fps - nominal) >= 0.001 };
 }
 
-/** Frame count at or before a time, with a small tolerance for exact rational frame boundaries. */
-function frameFloor(seconds: number, rate: EdlRate): number {
-  return Math.max(0, Math.floor(seconds * rate.real + 1e-7));
+function frameNumber(seconds: number, rate: EdlRate): number {
+  return seconds * rate.real;
 }
 
-/** Frame count at or after a time. */
+/** Report times are milliseconds, so a true frame boundary can land a few hundredths of a frame away. */
+function nearWholeFrame(x: number): number | null {
+  const nearest = Math.round(x);
+  return Math.abs(x - nearest) < 0.1 ? nearest : null;
+}
+
+function frameFloor(seconds: number, rate: EdlRate): number {
+  const x = frameNumber(seconds, rate);
+  return Math.max(0, nearWholeFrame(x) ?? Math.floor(x));
+}
+
 function frameCeil(seconds: number, rate: EdlRate): number {
-  return Math.max(0, Math.ceil(seconds * rate.real - 1e-7));
+  const x = frameNumber(seconds, rate);
+  return Math.max(0, nearWholeFrame(x) ?? Math.ceil(x));
 }
 
 function pad2(n: number): string {
@@ -117,7 +127,8 @@ function dropAdjusted(frame: number, nominal: number): number {
   const perTenMinutes = nominal === 60 ? 35964 : 17982;
   const tens = Math.floor(frame / perTenMinutes);
   const rest = frame % perTenMinutes;
-  return frame + 9 * drop * tens + drop * Math.trunc((rest - drop) / (perTenMinutes / 10));
+  const perMinute = Math.floor(perTenMinutes / 10);
+  return frame + 9 * drop * tens + drop * Math.trunc((rest - drop) / perMinute);
 }
 
 function timecode(frame: number, rate: EdlRate): string {

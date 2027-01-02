@@ -94,6 +94,14 @@ test('EDL writes 29.97 drop frame labels, including minute and ten minute bounda
   assert.match(tenth, /^001  001      V     C        00:10:00;00 00:10:00;01 00:10:00;00 00:10:00;01$/m);
 });
 
+test('millisecond report times still land on their NTSC frame', () => {
+  const fps = 30000 / 1001;
+  const roundMs = (x: number) => Math.round(x * 1000) / 1000;
+  const text = formatMarkers([report({ fps, reasons: [reason(roundMs(1001 / 30000), roundMs(2002 / 30000))] })], 'edl');
+  assert.match(text, /^001  001      V     C        00:00:00;01 00:00:00;02 00:00:00;01 00:00:00;02$/m);
+  assert.match(text, /\|D:1$/m);
+});
+
 test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
   const fps = 60000 / 1001;
   const text = formatMarkers([report({ fps, reasons: [reason(3600 * 1001 / 60000, 3660 * 1001 / 60000)] })], 'edl');

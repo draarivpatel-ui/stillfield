@@ -1,11 +1,10 @@
 // End to end marker output: real media through the CLI and ffmpeg-written frame rates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip, writePngFolder } from './helpers.ts';
-import { writeVariableRateClip } from './vfr-media.ts';
 
 function rateNumber(rate: string): number {
   const parts = rate.split('/').map(Number);
@@ -14,7 +13,7 @@ function rateNumber(rate: string): number {
 
 /** A full frame black and white alternation encoded at the exact rate asked for. */
 export function writeRateFlashClip(root: string, rate: string, seconds = 3, toggle = 3, delayed = false): string {
-  const tag = rate.replace(/[^a-z0-9]+/gi, '_');
+  const tag = `${rate.replace(/[^a-z0-9]+/gi, '_')}-${String(seconds).replace(/[^a-z0-9]+/gi, '_')}s-${toggle}`;
   const file = join(root, `marker-flash-${tag}${delayed ? '-offset-final' : ''}.mp4`);
   if (existsSync(file)) return file;
   const width = 64;
@@ -40,10 +39,30 @@ export function writeRateFlashClip(root: string, rate: string, seconds = 3, togg
     return file;
   }
   const offset = file;
-  const sound = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=d=${seconds}`, '-itsoffset', '0.4', '-i', plain,
-    '-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', offset], { encoding: 'utf8' });
+  const sound = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', '-output_ts_offset', '0.4', offset], { encoding: 'utf8' });
   assert.equal(sound.status, 0, sound.stderr);
   return offset;
+}
+
+/** A three second alternating clip whose missing every seventh input picture leaves variable frame durations. */
+function writeDroppedFrameVfrClip(root: string): string {
+  const file = join(root, 'marker-dropped-vfr.mp4');
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const count = 180;
+  const frames: Buffer[] = [];
+  for (let i = 0; i < count; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (i % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, 'marker-dropped-vfr.rgb');
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', '60', '-i', raw,
+    '-vf', "select='not(eq(mod(n\,7)\,6))'", '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '60', '-use_editlist', '0', file], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
 }
 
 function firstCueTimes(srt: string): [number, number] {
@@ -77,8 +96,9 @@ test('SRT markers follow real failure times and ffmpeg reads the file back', asy
   assert.ok(Math.abs(start - failure.start) <= 0.001, `${start} != ${failure.start}`);
   assert.ok(Math.abs(end - failure.end) <= 0.001, `${end} != ${failure.end}`);
   assert.match(srt, /4 general \(luminance\) flashes per second/);
-  const readBack = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 'null', '-'], { encoding: 'utf8' });
+  const readBack = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 'srt', '-'], { encoding: 'utf8' });
   assert.equal(readBack.status, 0, readBack.stderr);
+  assert.match(readBack.stdout, /-->/);
 });
 
 test('passing and warning-only inputs write empty marker files', async () => {
@@ -124,9 +144,7 @@ test('a video whose first picture is delayed still starts its markers at playbac
 });
 
 test('variable frame rate times come from the pictures, not the average rate', () => {
-  const dir = join(OUT, 'marker-vfr');
-  mkdirSync(dir, { recursive: true });
-  const file = writeVariableRateClip(dir);
+  const file = writeDroppedFrameVfrClip(OUT);
   const out = join(OUT, 'vfr-markers.srt');
   const r = runCli([file, '--markers', out, '--json']);
   assert.notEqual(r.code, 2, r.stderr);
@@ -139,6 +157,20 @@ test('variable frame rate times come from the pictures, not the average rate', (
   } else {
     assert.equal(readFileSync(out, 'utf8'), '');
   }
+});
+
+test('a flashing clip shorter than one second still gets picture times', () => {
+  const file = writeRateFlashClip(OUT, '24', 0.8);
+  const out = join(OUT, 'subsecond-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+  assert.ok(failure, 'the short flashing proof clip should fail');
+  const [start, end] = firstCueTimes(readFileSync(out, 'utf8'));
+  assert.ok(Math.abs(start - failure.start) <= 0.001);
+  assert.ok(Math.abs(end - failure.end) <= 0.001);
+  assert.ok(end < 1, `end ${end}`);
 });
 
 test('GIF and PNG folder inputs write markers with their own picture times', async () => {
@@ -181,7 +213,9 @@ test('several inputs write one named marker file for each input, never over one 
 test('marker paths join the output overwrite checks', async () => {
   const file = await writeClip('pass-full-2hz', '.gif');
   assert.equal(runCli([file, '--markers', file.replace(/\.gif$/, '.srt')]).code, 0);
-  assert.equal(runCli([file, '--markers', file]).code, 2);
+  const videoAsSrt = join(OUT, 'input-copy.srt');
+  copyFileSync(await writeClip('pass-full-2hz', '.mp4'), videoAsSrt);
+  assert.equal(runCli([videoAsSrt, '--markers', videoAsSrt]).code, 2);
   const json = join(OUT, 'same-report.json');
   const r = runCli([file, '--out', json, '--markers', json.replace(/\.json$/, '.srt')]);
   assert.equal(r.code, 0, r.stderr);

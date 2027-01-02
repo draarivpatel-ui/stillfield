@@ -71,7 +71,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | Option | Meaning |
 | --- | --- |
 | `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
-| `--crop <part>` | Files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
+| `--crop <part>` | Local files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
@@ -103,7 +103,7 @@ jobs:
         with: { fetch-depth: 2 }
       - uses: actions/setup-node@v7
         with: { node-version: 22, package-manager-cache: false }
-      - uses: draarivpatel-ui/stillfield@v0.7.1   # screens media files changed by the pull request
+      - uses: draarivpatel-ui/stillfield@v0.7.2   # screens media files changed by the pull request
         with: { fail-on: fail }
 ```
 
@@ -201,11 +201,12 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 - Fast motion of high contrast detail (fast scrolling text, a pan across stripes) changes each cell's luminance and
   can be counted as flashing. Analysers that use region mean luminance count less of it.
 - Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
-  as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. Viewing distance, display
+  as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. The web page does not make
+  that check and says so in its report. Viewing distance, display
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
-- A file with several video tracks is screened on the one players show first; the report says so.
+- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video and the web page warns.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files

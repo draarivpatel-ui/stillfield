@@ -24,9 +24,8 @@ const report = (file: string, args = SMALL) => {
   return JSON.parse(r.stdout);
 };
 /** Two seconds of two colours in turn (signal values 0 to 1), 10 bit and lossless, with the colour tags given. */
-function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; primaries: string; transfer: string }): string {
+function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; primaries: string; transfer: string }, { w, h, pixFmt } = { w: 64, h: 48, pixFmt: 'yuv444p10le' }): string {
   const file = join(OUT, name);
-  const w = 64, h = 48;
   const frame = (c: Triple) => {
     const f = Buffer.alloc(w * h * 6);
     for (let i = 0; i < w * h * 3; i++) f.writeUInt16LE(Math.round(c[i % 3] * 65535), i * 2);
@@ -35,7 +34,7 @@ function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; 
   const [fa, fb] = [frame(a), frame(b)];
   ff(['-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', `${w}x${h}`, '-r', String(FPS), '-i', 'pipe:0',
     // ffmpeg before version 8 knows this matrix as bt2020 in `scale`, and as bt2020nc everywhere else.
-    '-vf', `scale=out_color_matrix=${tags.matrix.replace('bt2020nc', 'bt2020')}:out_range=tv,format=yuv444p10le,setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
+    '-vf', `scale=out_color_matrix=${tags.matrix.replace('bt2020nc', 'bt2020')}:out_range=tv,format=${pixFmt},setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
     '-c:v', 'ffv1', '-colorspace', tags.matrix, '-color_primaries', tags.primaries, '-color_trc', tags.transfer, file],
   Buffer.concat(Array.from({ length: 2 * FPS }, (_, i) => (i % 6 < 3 ? fa : fb))));
   return file;
@@ -45,9 +44,9 @@ const pq = (nits: number) => {
   const y = Math.pow(nits / 10000, 0.1593017578125);
   return Math.pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
 };
-/** BT.2020 light in cd/m2 to HLG on a 1000 cd/m2 display (BT.2100). */
-const hlg = (c: Triple): Triple => {
-  const scene = Math.pow((0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2]) / 1000, 1 / 1.2);
+/** Light in cd/m2 to HLG on a 1000 cd/m2 display (BT.2100). The weights are those of BT.2020 unless given. */
+const hlg = (c: Triple, [wr, wg, wb]: Triple = [0.2627, 0.678, 0.0593]): Triple => {
+  const scene = Math.pow((wr * c[0] + wg * c[1] + wb * c[2]) / 1000, 1 / 1.2);
   return c.map((v) => {
     const e = v / 1000 / Math.pow(scene, 0.2);
     return e <= 1 / 12 ? Math.sqrt(3 * e) : 0.17883277 * Math.log(12 * e - 0.28466892) + 0.55991073;
@@ -57,6 +56,8 @@ const GREY: Triple = [20, 20, 20];
 /** The red of sRGB (255, 0, 0) at HDR reference white, in BT.2020 light. */
 const RED: Triple = [0.6274 * HDR_WHITE_NITS, 0.0691 * HDR_WHITE_NITS, 0.0164 * HDR_WHITE_NITS];
 const HDR = { matrix: 'bt2020nc', primaries: 'bt2020' };
+/** The pink of sRGB (225, 59, 125), in Display P3 light. Its red share is 0.75, under the 0.8 of a saturated red. */
+const P3_PINK: Triple = [0.63 * HDR_WHITE_NITS, 0.068 * HDR_WHITE_NITS, 0.202 * HDR_WHITE_NITS];
 
 test('HDR signals become the sRGB colour they stand for', () => {
   const at = (transfer: string, primaries: string, c: Triple) =>
@@ -69,6 +70,8 @@ test('HDR signals become the sRGB colour they stand for', () => {
   near(at('smpte2084', 'bt2020', [1, 1, 1]), [255, 255, 255]);
   near(at('smpte2084', 'bt2020', [0, 0, 0]), [0, 0, 0]);
   near(at('iec61966-2-1', 'smpte432', [0.9175, 0.2003, 0.1386]), [255, 0, 0]); // sRGB red written in Display P3
+  near(at('smpte2084', 'smpte432', P3_PINK.map(pq) as Triple), [225, 59, 125]);
+  near(at('arib-std-b67', 'smpte432', hlg(P3_PINK, [0.229, 0.6917, 0.0793])), [225, 59, 125]);
   assert.equal(srgbConverter('bt709', 'bt709'), null);
   assert.equal(srgbConverter('', ''), null);
 });
@@ -84,6 +87,38 @@ test('a saturated red flash in an HDR or wide gamut video fails like the same fl
     assert.equal(rep.red.maxFlashesPerSecond, 4, file);
     assert.equal(rep.wcag231, 'fail', file);
   }
+});
+
+test('a red flash in 4:2:0 HDR video fails when the picture keeps its height', () => {
+  // The way phones and cameras store HDR. ffmpeg 8.0 reads its colour planes wrong here when the scale filter uses area.
+  const grey = pq(0.2126 * HDR_WHITE_NITS); // the light of the red, so that only the colour flashes
+  const file = twoColours('red-pq-420.mkv', [grey, grey, grey], RED.map(pq) as Triple, { ...HDR, transfer: 'smpte2084' }, { w: 320, h: 240, pixFmt: 'yuv420p10le' });
+  for (const args of [SMALL, ['--display', 'native'], ['--display', '160x240', '--area', 'frame'], ['--display', '320x240', '--crop', '320x240+0+0']]) {
+    const rep = report(file, args);
+    assert.equal(rep.red.maxFlashesPerSecond, 4, args.join(' '));
+    assert.equal(rep.wcag231, 'fail', args.join(' '));
+  }
+});
+
+test('a reduced copy of 4:2:0 HDR video keeps its colours', async () => {
+  const file = twoColours('green-pq-420.mkv', [pq(40), pq(120), pq(20)], [pq(20), pq(20), pq(20)], { ...HDR, transfer: 'smpte2084' }, { w: 320, h: 240, pixFmt: 'yuv420p10le' });
+  const out = join(OUT, 'green-pq-420-fixed.mp4');
+  const r = runCli([file, '--fix', '--fix-out', out, '--json', ...SMALL]);
+  assert.ok(r.stdout, r.stderr);
+  const first = async (f: string) => {
+    for await (const frame of decodeVideo(f, 320, 240, { info: probe(f) })) return [...frame.data.slice(0, 3)];
+  };
+  // The picture at 4:4:4 is read right by every ffmpeg.
+  const truth = twoColours('green-pq-444.mkv', [pq(40), pq(120), pq(20)], [pq(20), pq(20), pq(20)], { ...HDR, transfer: 'smpte2084' });
+  const [got, want] = [await first(out), await first(truth)];
+  got!.forEach((v, i) => assert.ok(Math.abs(v - want![i]) <= 4, `the copy shows ${got}, the source ${want}`));
+});
+
+test('a pink flash in a Display P3 HDR video is not read as saturated red', () => {
+  const grey = pq(0.2073 * HDR_WHITE_NITS); // the light of the pink
+  const rep = report(twoColours('pink-p3-pq.mkv', [grey, grey, grey], P3_PINK.map(pq) as Triple, { matrix: 'bt709', primaries: 'smpte432', transfer: 'smpte2084' }));
+  assert.equal(rep.red.maxFlashesPerSecond, 0);
+  assert.equal(rep.wcag231, 'pass');
 });
 
 test('a flash between two HDR greys is measured in light, not in signal steps', () => {

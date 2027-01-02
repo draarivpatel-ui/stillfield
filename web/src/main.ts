@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { cutShort, detectFrameRate, type CutShort, type FrameRate } from './framerate.ts';
+import { cutShort, detectFrameRate, shownTrackId, type CutShort, type FrameRate } from './framerate.ts';
 import { ownRateText } from './messages.ts';
 import { decodeVideo } from './decode.ts';
 import { FrameReader } from './seek.ts';
@@ -275,7 +275,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const W = v.videoWidth;
     const H = v.videoHeight;
-    if (!W || !H) throw new Error('The file has no video picture.');
+    if (!W || !H) throw new Error('This browser shows no picture for this file. Either it cannot decode the video, or the file holds only sound. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.');
     // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
     // only a new callback inside the frame sought after this seek is proof that the frame came up.
     const frameCallbackVideo = v as HTMLVideoElement & {
@@ -328,7 +328,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       }
     }
     const decode = s.fps === 'auto' && typeof VideoDecoder !== 'undefined' && typeof VideoFrame !== 'undefined';
-    const rate = await detectFrameRate(blob, decode);
+    // Browser video track lists are not implemented everywhere. When one exists, its selected numeric
+    // ID lets the MP4 reader time and decode the same track the player shows; otherwise several tracks
+    // leave that choice unconfirmed and the report must say so.
+    const trackList = (v as HTMLVideoElement & { videoTracks?: ArrayLike<{ id?: string; selected?: boolean }> }).videoTracks;
+    const rate = await detectFrameRate(blob, decode, shownTrackId(trackList));
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
     const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);
@@ -377,6 +381,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const media = { source: name, kind: 'video', width: W, height: H } as const;
     const cuts: Reason[] = isCut ? [{ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` }] : [];
     const reasons = [...cuts];
+    if (rate?.videoTracks && rate.videoTracks > 1 && rate.trackCertain === false) {
+      reasons.push({
+        code: 'incomplete',
+        level: 'warn',
+        message: `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`,
+      });
+    }
     if (!lengthKnown) {
       reasons.push({
         code: 'incomplete',
@@ -453,6 +464,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
           }
           if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
+          if (rate?.tooManySamples) return `The file lists more than 1,000,000 video samples, more than the browser reads one by one, so it was sampled at ${fpsText} fps by seeking; flashing between the samples can be missed. ${cli}`;
           // Without the browser's word for every frame, go by the frame rate.
           if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
           const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;

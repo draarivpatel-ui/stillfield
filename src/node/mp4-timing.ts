@@ -1,6 +1,7 @@
 // Reads the video track's sample count and final sample duration directly from ISO BMFF (MP4/MOV) boxes.
 // Skips mdat payloads with positional reads so large files take constant memory, and rejects any truncated box.
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { MAX_SIDX, sidxReach } from '../core/sidx.ts';
 
 export interface Mp4SampleTiming {
   samples: number;
@@ -9,6 +10,7 @@ export interface Mp4SampleTiming {
 
 interface Box {
   type: string;
+  start: number;
   dataStart: number;
   end: number;
 }
@@ -63,13 +65,302 @@ function scanTopBox(fd: number, pos: number, limit: number): TopBoxScan {
   if (size < headerSize) return { kind: 'unknown' };
   const end = pos + size;
   if (end > limit) return { kind: 'truncated', type };
-  return { kind: 'box', box: { type, dataStart: pos + headerSize, end } };
+  return { kind: 'box', box: { type, start: pos, dataStart: pos + headerSize, end } };
 }
-
 
 function readBox(fd: number, pos: number, limit: number): Box | null {
   const scan = scanTopBox(fd, pos, limit);
   return scan.kind === 'box' ? scan.box ?? null : null;
+}
+
+interface TrexMediaDefault {
+  size: number;
+}
+
+interface TfhdMediaInfo {
+  trackId: number;
+  baseDataOffset?: number;
+  defaultBaseIsMoof: boolean;
+  defaultSampleSize?: number;
+}
+
+/** A tfhd box's media placement fields. Unknown optional flags make the layout unproven rather than guessed. */
+function parseTfhdMedia(buf: Buffer): TfhdMediaInfo | null {
+  if (buf.length < 8) return null;
+  const flags = (buf[1] << 16) | (buf[2] << 8) | buf[3];
+  if (flags & ~(0x000001 | 0x000002 | 0x000008 | 0x000010 | 0x000020 | 0x020000)) return null;
+  const trackId = buf.readUInt32BE(4);
+  let pos = 8;
+  let baseDataOffset: number | undefined;
+  if (flags & 0x000001) {
+    const base = readU64(buf, pos);
+    if (base === null) return null;
+    baseDataOffset = base;
+    pos += 8;
+  }
+  if (flags & 0x000002) pos += 4;
+  if (flags & 0x000008) pos += 4;
+  let defaultSampleSize: number | undefined;
+  if (flags & 0x000010) {
+    if (pos + 4 > buf.length) return null;
+    defaultSampleSize = buf.readUInt32BE(pos);
+    pos += 4;
+  }
+  if (flags & 0x000020) pos += 4;
+  if (pos > buf.length) return null;
+  return { trackId, baseDataOffset, defaultBaseIsMoof: (flags & 0x020000) !== 0, defaultSampleSize };
+}
+
+interface TrunMediaInfo {
+  dataOffset?: number;
+  dataSize: number;
+}
+
+/** The bytes one trun names. Sample sizes can come from each entry, from tfhd, or from trex. */
+function parseTrunMedia(buf: Buffer, defaultSampleSize: number | undefined): TrunMediaInfo | null {
+  if (buf.length < 8) return null;
+  const version = buf[0];
+  if (version !== 0 && version !== 1) return null;
+  const flags = (buf[1] << 16) | (buf[2] << 8) | buf[3];
+  if (flags & ~(0x000001 | 0x000004 | 0x000100 | 0x000200 | 0x000400 | 0x000800)) return null;
+  const sampleCount = buf.readUInt32BE(4);
+  let pos = 8;
+  let dataOffset: number | undefined;
+  if (flags & 0x000001) {
+    if (pos + 4 > buf.length) return null;
+    dataOffset = buf.readInt32BE(pos);
+    pos += 4;
+  }
+  if (flags & 0x000004) pos += 4;
+  if (pos > buf.length) return null;
+  const hasDuration = (flags & 0x000100) !== 0;
+  const hasSize = (flags & 0x000200) !== 0;
+  const hasFlags = (flags & 0x000400) !== 0;
+  const hasCto = (flags & 0x000800) !== 0;
+  const stride = (hasDuration ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCto ? 4 : 0);
+  if (stride && sampleCount > Math.floor((buf.length - pos) / stride)) return null;
+  if (sampleCount === 0) return { dataOffset, dataSize: 0 };
+  if (!hasSize) {
+    if (defaultSampleSize === undefined) return null;
+    if (defaultSampleSize !== 0 && sampleCount > Math.floor(Number.MAX_SAFE_INTEGER / defaultSampleSize)) return null;
+    return { dataOffset, dataSize: sampleCount * defaultSampleSize };
+  }
+  // A damaged count can demand millions of entries. The box is small enough to be read, but proving a cut is not
+  // worth a long synchronous loop; files that large still get the ordinary box completeness checks.
+  if (sampleCount > 1_000_000) return null;
+  let dataSize = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    let entry = pos + i * stride;
+    if (hasDuration) entry += 4;
+    dataSize += buf.readUInt32BE(entry);
+  }
+  return { dataOffset, dataSize };
+}
+
+interface MoofMediaUse {
+  end: number;
+  namesMedia: boolean;
+}
+
+type ChildrenReader = (start: number, end: number) => Box[] | null;
+type PayloadReader = (box: Box) => Buffer | null;
+
+/**
+ * The highest byte end named by the media samples of one movie fragment. Data offsets are signed positions relative
+ * to the fragment base; when a run has none, its data follows the run before it in the same track fragment.
+ */
+function moofMediaUseParts(moof: Box, trexSizes: Map<number, TrexMediaDefault>, childBoxes: ChildrenReader, payloadBytes: PayloadReader): MoofMediaUse | null {
+  const children = childBoxes(moof.dataStart, moof.end);
+  if (!children) return null;
+  let previousEnd: number | undefined = moof.start;
+  let end = 0;
+  let namesMedia = false;
+  for (const child of children) {
+    if (child.type !== 'traf') continue;
+    const traf = childBoxes(child.dataStart, child.end);
+    if (!traf) return null;
+    const tfhdBox = traf.find((b) => b.type === 'tfhd');
+    if (!tfhdBox) return null;
+    const tfhdBuf = payloadBytes(tfhdBox);
+    const tfhd = tfhdBuf ? parseTfhdMedia(tfhdBuf) : null;
+    if (!tfhd) return null;
+    const base: number | undefined = tfhd.baseDataOffset ?? (tfhd.defaultBaseIsMoof ? moof.start : previousEnd);
+    const defaultSize = tfhd.defaultSampleSize ?? trexSizes.get(tfhd.trackId)?.size;
+    let dataEnd: number | undefined = base;
+    for (const trunBox of traf) {
+      if (trunBox.type !== 'trun') continue;
+      const trunBuf = payloadBytes(trunBox);
+      const trun = trunBuf ? parseTrunMedia(trunBuf, defaultSize) : null;
+      if (!trun || base === undefined || dataEnd === undefined) return null;
+      const start: number = trun.dataOffset !== undefined ? base + trun.dataOffset : dataEnd;
+      if (!Number.isSafeInteger(start) || start < 0) return null;
+      const runEnd: number = start + trun.dataSize;
+      if (!Number.isSafeInteger(runEnd)) return null;
+      if (trun.dataSize > 0) {
+        namesMedia = true;
+        end = Math.max(end, runEnd);
+      }
+      dataEnd = runEnd;
+    }
+    previousEnd = dataEnd;
+  }
+  return { end, namesMedia };
+}
+
+/** Read a child box header from a buffer. Positions are relative to the buffer, not the file. */
+function scanBufferBox(buf: Buffer, pos: number, limit: number): Box | null {
+  if (limit - pos < 8) return null;
+  const size32 = buf.readUInt32BE(pos);
+  const type = buf.toString('latin1', pos + 4, pos + 8);
+  let headerSize = 8;
+  let size: number;
+  if (size32 === 1) {
+    if (limit - pos < 16) return null;
+    const big = buf.readBigUInt64BE(pos + 8);
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    size = Number(big);
+    headerSize = 16;
+  } else if (size32 === 0) {
+    size = limit - pos;
+  } else {
+    size = size32;
+  }
+  if (size < headerSize) return null;
+  const end = pos + size;
+  if (end > limit) return null;
+  return { type, start: pos, dataStart: pos + headerSize, end };
+}
+
+function bufferChildren(buf: Buffer, start: number, end: number): Box[] | null {
+  const boxes: Box[] = [];
+  let pos = start;
+  while (pos < end) {
+    const box = scanBufferBox(buf, pos, end);
+    if (!box) return null;
+    boxes.push(box);
+    pos = box.end;
+  }
+  return boxes;
+}
+
+function bufferPayload(buf: Buffer, box: Box): Buffer | null {
+  const len = box.end - box.dataStart;
+  if (len < 0 || len > MAX_LEAF_BYTES || box.dataStart < 0 || box.end > buf.length) return null;
+  return buf.subarray(box.dataStart, box.end);
+}
+
+/**
+ * The media bytes of one fragment, with the whole fragment table read at once when it is small enough. A larger
+ * one still uses the leaf reads below; no fragment is skipped.
+ */
+function moofMediaUse(fd: number, moof: Box, trexSizes: Map<number, TrexMediaDefault>): MoofMediaUse | null {
+  const len = moof.end - moof.dataStart;
+  if (len >= 0 && len <= MAX_LEAF_BYTES) {
+    const buf = Buffer.allocUnsafe(len);
+    if (!readExact(fd, buf, moof.dataStart, len)) return null;
+    const memoryMoof: Box = { type: moof.type, start: moof.start, dataStart: 0, end: len };
+    return moofMediaUseParts(
+      memoryMoof,
+      trexSizes,
+      (start, end) => bufferChildren(buf, start, end),
+      (box) => bufferPayload(buf, box),
+    );
+  }
+  return moofMediaUseParts(moof, trexSizes, (start, end) => readChildren(fd, start, end), (box) => readPayload(fd, box));
+}
+
+/** True when a url or urn data reference entry points outside this file. Other entry types prove nothing. */
+function drefPayloadExternal(buf: Buffer): boolean {
+  if (buf.length < 8) return false;
+  const count = buf.readUInt32BE(4);
+  let pos = 8;
+  for (let i = 0; i < count; i++) {
+    if (pos + 12 > buf.length) return false;
+    const size32 = buf.readUInt32BE(pos);
+    let headerSize = 8;
+    let size: number;
+    if (size32 === 1) {
+      if (pos + 20 > buf.length) return false;
+      const big = buf.readBigUInt64BE(pos + 8);
+      if (big > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+      size = Number(big);
+      headerSize = 16;
+    } else if (size32 === 0) {
+      size = buf.length - pos;
+    } else {
+      size = size32;
+    }
+    if (size < headerSize + 4 || pos + size > buf.length) return false;
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (type === 'url ' || type === 'urn ') {
+      const full = pos + headerSize;
+      const flags = (buf[full + 1] << 16) | (buf[full + 2] << 8) | buf[full + 3];
+      if ((flags & 1) === 0) return true;
+    }
+    pos += size;
+  }
+  return false;
+}
+
+/** Looks for a dref box in the moov/trak/mdia/minf/dinf chain without reading media data. */
+function externalDataReferenceBelow(fd: number, box: Box, depth: number): boolean {
+  if (box.type === 'dref') {
+    const payload = readPayload(fd, box);
+    return payload !== null && drefPayloadExternal(payload);
+  }
+  if (depth >= 5 || !['moov', 'trak', 'mdia', 'minf', 'dinf'].includes(box.type)) return false;
+  const children = readChildren(fd, box.dataStart, box.end);
+  if (!children) return false;
+  return children.some((child) => externalDataReferenceBelow(fd, child, depth + 1));
+}
+
+/** True when any track says its media data is outside this file. */
+function hasExternalDataReference(fd: number, moov: Box | null): boolean {
+  return moov !== null && externalDataReferenceBelow(fd, moov, 0);
+}
+
+function readTrexMediaDefaults(fd: number, moov: Box | null): Map<number, TrexMediaDefault> {
+  const out = new Map<number, TrexMediaDefault>();
+  if (!moov) return out;
+  const moovChildren = readChildren(fd, moov.dataStart, moov.end);
+  const mvexBox = moovChildren?.find((b) => b.type === 'mvex');
+  if (!mvexBox) return out;
+  const mvex = readChildren(fd, mvexBox.dataStart, mvexBox.end);
+  if (!mvex) return out;
+  for (const box of mvex) {
+    if (box.type !== 'trex') continue;
+    const trex = readPayload(fd, box);
+    if (!trex || trex.length < 20) continue;
+    out.set(trex.readUInt32BE(4), { size: trex.readUInt32BE(16) });
+  }
+  return out;
+}
+
+/**
+ * Firm proof that a fragment table names media bytes outside the file. Returning false means no proof; it never
+ * means the file is known to be whole.
+ */
+function fragmentMediaPastEnd(fd: number, moofBoxes: Box[], moovBox: Box | null, fileSize: number): boolean {
+  if (!moofBoxes.length) return false;
+  const trexSizes = readTrexMediaDefaults(fd, moovBox);
+  if (hasExternalDataReference(fd, moovBox)) return false;
+  for (const moof of moofBoxes) {
+    const use = moofMediaUse(fd, moof, trexSizes);
+    if (use?.namesMedia && use.end > fileSize) return true;
+  }
+  return false;
+}
+
+/** True when a direct child box of `box` has `type`, without requiring every other child to be well formed. */
+function hasDirectChild(fd: number, box: Box, type: string): boolean {
+  let pos = box.dataStart;
+  while (pos + 8 <= box.end) {
+    const scan = scanTopBox(fd, pos, box.end);
+    if (scan.kind !== 'box' || !scan.box) return false;
+    if (scan.box.type === type) return true;
+    pos = scan.box.end;
+  }
+  return false;
 }
 
 /** The top level MP4 box structure: whether fragments are present and whether a known box is cut off. */
@@ -84,16 +375,45 @@ export function mp4Structure(file: string): Mp4Structure {
   try {
     const fileSize = fstatSync(fd).size;
     let pos = 0;
+    let moovBox: Box | null = null;
+    const moofBoxes: Box[] = [];
     while (pos < fileSize) {
       const scan = scanTopBox(fd, pos, fileSize);
-      if (scan.kind === 'unknown') return { fragmented, complete: true };
+      if (scan.kind === 'unknown') break;
       if (scan.kind === 'truncated') {
-        return { fragmented, complete: !TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '') };
+        // A truncated moof or mdat header is proof only in a file that independently says it is
+        // fragmented. Otherwise the same few bytes can be harmless data a camera or editor appended.
+        const cut = fragmented && TRUNCATED_FRAGMENT_BOXES.has(scan.type ?? '');
+        return { fragmented, complete: !cut };
       }
-      if (scan.box?.type === 'moof') fragmented = true;
-      pos = scan.box?.end ?? fileSize;
+      const box = scan.box;
+      if (!box) break;
+      if (box.type === 'moof') {
+        fragmented = true;
+        moofBoxes.push(box);
+      } else if (box.type === 'moov') {
+        moovBox = box;
+        // Movie extends mean the media continues in fragments. This evidence is independent of
+        // whatever box header happens to be cut off later.
+        if (hasDirectChild(fd, box, 'mvex')) fragmented = true;
+      } else if (box.type === 'sidx') {
+        // A segment index is not by itself proof that the whole file uses fragments. Its references
+        // are consecutive bytes after the box, whether they are media segments or nested indexes.
+        // When their own sizes reach past the end of the file, the file proves that bytes are missing
+        // even when the download stopped exactly at a box boundary.
+        const len = box.end - box.dataStart;
+        if (len <= MAX_SIDX) {
+          const sidx = Buffer.allocUnsafe(len);
+          if (readExact(fd, sidx, box.dataStart, len)) {
+            const reach = sidxReach(sidx, 0, len);
+            if (reach !== null && reach > fileSize - box.end) return { fragmented, complete: false };
+          }
+        }
+      }
+      pos = box.end;
     }
-    return { fragmented, complete: true };
+    const missingMedia = fragmentMediaPastEnd(fd, moofBoxes, moovBox, fileSize);
+    return { fragmented, complete: !missingMedia };
   } catch {
     return { fragmented, complete: true };
   } finally {
@@ -125,6 +445,10 @@ interface TrackSampleState {
   dts: number;
   maxPts: number;
   maxPtsDur: number;
+  /** Duration of the last sample in decode order, even when that duration is zero. */
+  decodeLastDur: number;
+  /** Samples whose presentation start is inside a simple edit list; null when the edit list is too complex to prove. */
+  visibleSamples: number | null;
   hasCto: boolean;
 }
 
@@ -156,10 +480,83 @@ function parseCtts(buf: Buffer): { count: number; offset: number }[] | null {
   return entries;
 }
 
+interface EditRange {
+  start: number;
+  end: number;
+}
+
+/** How many equally spaced presentation starts fall inside [start, end). All times are in media ticks. */
+function countVisible(dts: number, duration: number, offset: number, count: number, edit: EditRange | null): number {
+  if (!edit || count <= 0) return 0;
+  if (duration === 0) {
+    const pts = dts + offset;
+    return pts >= edit.start && pts < edit.end ? count : 0;
+  }
+  const first = dts + offset;
+  const from = Math.max(0, Math.ceil((edit.start - first) / duration));
+  const to = Math.min(count, Math.ceil((edit.end - first) / duration));
+  return Math.max(0, to - from);
+}
+
+function readU64(buf: Buffer, pos: number): number | null {
+  if (pos + 8 > buf.length) return null;
+  const v = buf.readBigUInt64BE(pos);
+  return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+}
+
+function readI64(buf: Buffer, pos: number): number | null {
+  if (pos + 8 > buf.length) return null;
+  const v = buf.readBigInt64BE(pos);
+  return v >= BigInt(-Number.MAX_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+}
+
+/**
+ * The media range shown by a simple edit list: empty lead-in entries may come first, then exactly one normal speed
+ * entry. Anything else (multiple media entries, reverse or paused edits) returns null, which disables count based
+ * proof rather than guessing.
+ */
+function readSimpleEditRange(fd: number, trakChildren: Box[], timescale: number, movieClock: number): EditRange | null {
+  const edtsBox = trakChildren.find((b) => b.type === 'edts');
+  if (!edtsBox) return { start: 0, end: Infinity };
+  const edts = readChildren(fd, edtsBox.dataStart, edtsBox.end);
+  if (!edts) return null;
+  const elstBox = edts.find((b) => b.type === 'elst');
+  if (!elstBox) return { start: 0, end: Infinity };
+  const elst = readPayload(fd, elstBox);
+  if (!elst || elst.length < 8 || movieClock <= 0) return null;
+  const version = elst[0];
+  if (version !== 0 && version !== 1) return null;
+  const count = elst.readUInt32BE(4);
+  let pos = 8;
+  let mediaStart: number | null = null;
+  let mediaLength = 0;
+  for (let i = 0; i < count; i++) {
+    const segmentDuration = version === 1 ? readU64(elst, pos) : pos + 4 <= elst.length ? elst.readUInt32BE(pos) : null;
+    if (segmentDuration === null) return null;
+    pos += version === 1 ? 8 : 4;
+    const mediaTime = version === 1 ? readI64(elst, pos) : pos + 4 <= elst.length ? elst.readInt32BE(pos) : null;
+    if (mediaTime === null) return null;
+    pos += version === 1 ? 8 : 4;
+    if (pos + 4 > elst.length) return null;
+    const rate = elst.readUInt32BE(pos);
+    pos += 4;
+    if (mediaTime === -1) {
+      if (mediaStart !== null) return null;
+      continue;
+    }
+    if (mediaStart !== null || rate !== 0x00010000 || mediaTime < 0) return null;
+    mediaStart = mediaTime;
+    mediaLength = segmentDuration === 0 ? Infinity : ((segmentDuration + 1) / movieClock) * timescale;
+  }
+  if (mediaStart === null) return null;
+  return { start: mediaStart, end: mediaStart + mediaLength };
+}
+
 function applyStblTiming(
   stts: { count: number; duration: number }[],
   ctts: { count: number; offset: number }[] | null,
   state: TrackSampleState,
+  edit: EditRange | null,
 ): void {
   if (!ctts || ctts.length === 0) {
     for (const e of stts) {
@@ -169,8 +566,10 @@ function applyStblTiming(
         state.maxPts = lastPts;
         state.maxPtsDur = e.duration;
       }
+      state.visibleSamples = state.visibleSamples === null ? null : state.visibleSamples + countVisible(state.dts, e.duration, 0, e.count, edit);
       state.dts += e.count * e.duration;
       state.samples += e.count;
+      state.decodeLastDur = e.duration;
     }
     return;
   }
@@ -197,8 +596,10 @@ function applyStblTiming(
       state.maxPts = lastPts;
       state.maxPtsDur = dur;
     }
+    state.visibleSamples = state.visibleSamples === null ? null : state.visibleSamples + countVisible(state.dts, dur, offset, step, edit);
     state.dts += step * dur;
     state.samples += step;
+    state.decodeLastDur = dur;
     sRem -= step;
     if (ci < ctts.length) cRem -= step;
   }
@@ -210,7 +611,7 @@ interface ParsedTrack {
   state: TrackSampleState;
 }
 
-function parseVideoTrack(fd: number, trak: Box, targetTrackId?: number): ParsedTrack | null | 'skip' {
+function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefined, movieClock: number): ParsedTrack | null | 'skip' {
   const children = readChildren(fd, trak.dataStart, trak.end);
   if (!children) return null;
   const tkhdBox = children.find((b) => b.type === 'tkhd');
@@ -264,8 +665,17 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId?: number): ParsedT
     if (!ctts) return null;
   }
 
-  const state: TrackSampleState = { samples: 0, dts: 0, maxPts: -Infinity, maxPtsDur: 0, hasCto: false };
-  applyStblTiming(stts, ctts, state);
+  const edit = readSimpleEditRange(fd, children, timescale, movieClock);
+  const state: TrackSampleState = {
+    samples: 0,
+    dts: 0,
+    maxPts: -Infinity,
+    maxPtsDur: 0,
+    decodeLastDur: 0,
+    visibleSamples: edit ? 0 : null,
+    hasCto: false,
+  };
+  applyStblTiming(stts, ctts, state, edit);
   return { trackId, timescale, state };
 }
 
@@ -326,6 +736,7 @@ function applyMoof(
         }
         state.dts += sampleCount * defaultDur;
         state.samples += sampleCount;
+        state.decodeLastDur = defaultDur;
         continue;
       }
       for (let i = 0; i < sampleCount; i++) {
@@ -342,13 +753,19 @@ function applyMoof(
         }
         state.dts += dur;
         state.samples++;
+        state.decodeLastDur = dur;
       }
     }
   }
   return true;
 }
 
-export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4SampleTiming | null {
+interface ParsedMp4Track {
+  track: ParsedTrack;
+  fragmented: boolean;
+}
+
+function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | null {
   let fd: number;
   try {
     fd = openSync(file, 'r');
@@ -372,6 +789,17 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     const moovChildren = readChildren(fd, moovBox.dataStart, moovBox.end);
     if (!moovChildren) return null;
 
+    let movieClock = 0;
+    const mvhdBox = moovChildren.find((b) => b.type === 'mvhd');
+    if (mvhdBox) {
+      const mvhd = readPayload(fd, mvhdBox);
+      if (mvhd && mvhd.length >= 16) {
+        const mvhdVer = mvhd[0];
+        const clockOff = mvhdVer === 1 ? 20 : 12;
+        if (mvhd.length >= clockOff + 4) movieClock = mvhd.readUInt32BE(clockOff);
+      }
+    }
+
     const trexDefaults = new Map<number, number>();
     const mvexBox = moovChildren.find((b) => b.type === 'mvex');
     if (mvexBox) {
@@ -388,7 +816,7 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     let track: ParsedTrack | null = null;
     for (const child of moovChildren) {
       if (child.type !== 'trak') continue;
-      const parsed = parseVideoTrack(fd, child, targetTrackId);
+      const parsed = parseVideoTrack(fd, child, targetTrackId, movieClock);
       if (parsed === null) return null;
       if (parsed === 'skip') continue;
       track = parsed;
@@ -400,14 +828,42 @@ export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4Sa
     for (const moof of moofBoxes) {
       if (!applyMoof(fd, moof, track.trackId, trexDefaultDur, track.state)) return null;
     }
-    if (track.state.samples <= 0 || track.state.maxPtsDur <= 0) return null;
-    return {
-      samples: track.state.samples,
-      lastDuration: track.state.maxPtsDur / track.timescale,
-    };
+    return { track, fragmented: moofBoxes.length > 0 };
   } catch {
     return null;
   } finally {
     closeSync(fd);
   }
+}
+
+export function mp4LastSampleTiming(file: string, targetTrackId?: number): Mp4SampleTiming | null {
+  const parsed = readMp4Track(file, targetTrackId);
+  if (!parsed || parsed.track.state.samples <= 0 || parsed.track.state.maxPtsDur <= 0) return null;
+  return {
+    samples: parsed.track.state.samples,
+    lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
+  };
+}
+
+export interface Mp4SampleCoverage {
+  samples: number;
+  /** Samples shown after a simple edit list, or null when edits or fragments make that count unproven. */
+  visibleSamples: number | null;
+  /** Duration of the sample with the latest presentation time. */
+  lastDuration: number;
+  /** Duration of the final sample in decode order. ffmpeg 7.1 writes zero here when it does not know it. */
+  decodeLastDuration: number;
+  fragmented: boolean;
+}
+
+export function mp4VideoSampleCoverage(file: string, targetTrackId?: number): Mp4SampleCoverage | null {
+  const parsed = readMp4Track(file, targetTrackId);
+  if (!parsed || parsed.track.state.samples <= 0) return null;
+  return {
+    samples: parsed.track.state.samples,
+    visibleSamples: parsed.fragmented ? null : parsed.track.state.visibleSamples,
+    lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
+    decodeLastDuration: parsed.track.state.decodeLastDur / parsed.track.timescale,
+    fragmented: parsed.fragmented,
+  };
 }

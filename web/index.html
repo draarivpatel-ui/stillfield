@@ -204,9 +204,11 @@
 stillfield https://example.com --duration 10
 stillfield intro.gif --json</pre></div>
     <div><h3>Write a reduced flash version</h3><pre class="code">stillfield clip.mp4 --fix</pre></div>
-    <div><h3>GitHub Action</h3><pre class="code">- uses: actions/checkout@v4
+    <div><h3>GitHub Action</h3><pre class="code">- uses: actions/checkout@v7
   with: { fetch-depth: 2 }
-- uses: draarivpatel-ui/stillfield@v0.7.1</pre></div>
+- uses: actions/setup-node@v7
+  with: { node-version: 22, package-manager-cache: false }
+- uses: draarivpatel-ui/stillfield@v0.7.2</pre></div>
     <div><h3>MCP server</h3><pre class="code">{ "mcpServers": { "stillfield":
   { "command": "stillfield-mcp" } } }</pre></div>
   </div>

@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { OUT } from './helpers.ts';
+import { OUT, lastMdat } from './helpers.ts';
 import { passthroughArgs } from '../src/node/ffmpeg.ts';
-import { cutShort, detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate, mp4Rate, shownTrackId } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -53,11 +53,19 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
   assert.equal(await cutShort(new Blob([cut])), 'cut');
   // Data of the camera behind a whole video is no sign of a cut, whatever its first bytes look like,
   // even when they parse as a media box that declares bytes past the end of the file.
+  const headerTail = (type: string, bytes: number) => {
+    const b = Buffer.alloc(bytes);
+    b.writeUInt32BE(0x7fffffff, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
   for (const more of [
     Buffer.from('camera data, not a box'),
     Buffer.alloc(40),
     Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9]),
-    Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('mdat')]),
+    headerTail('moof', 8),
+    headerTail('mdat', 24),
+    headerTail('sidx', 40),
   ]) {
     assert.equal(await cutShort(new Blob([data, more])), 'whole');
   }
@@ -71,9 +79,18 @@ test('the cut check runs on fragmented MP4, and a clean box border is not called
   assert.ok(rate && Math.abs(rate.fps - 30) < 0.01, `fps: ${rate?.fps}`);
   // A fragmented recording stopped at a clean box border is not provably cut.
   assert.equal(await cutShort(new Blob([data])), null);
-  // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
+  // A free space box after the last fragment says nothing about pictures, even when its size is wrong.
+  const free = Buffer.alloc(8);
+  free.writeUInt32BE(100, 0);
+  free.write('free', 4, 4, 'latin1');
+  assert.equal(await cutShort(new Blob([data, free])), null);
+  // Cut inside media data: the mdat header declares bytes past the end, but with no readable sample table
   // the answer is 'maybe', never a proven cut.
-  const cut = data.subarray(0, data.length - 7);
+  const mdat = lastMdat(data);
+  assert.ok(mdat, 'the fragmented file should have an mdat box');
+  const cutAt = mdat.start + 8 + Math.floor((mdat.end - mdat.start - 8) / 2);
+  assert.ok(cutAt > mdat.start + 8 && cutAt < mdat.end, 'the cut should be inside the media data');
+  const cut = data.subarray(0, cutAt);
   assert.equal(await cutShort(new Blob([cut])), 'maybe');
 });
 
@@ -697,6 +714,29 @@ const fragFile = (o: {
   return Buffer.concat([ftyp, moov, ...(o.extraTopLevel ?? []), ...o.moofs]);
 };
 
+test('fragmented MP4: a cut in a metadata box between fragments still warns', async () => {
+  // The complete file shape has one fragment, then the metadata box, then another fragment. Cutting
+  // inside the metadata box removes everything after it; only free space and an ID3v1 tag are known
+  // harmless enough to stay silent.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 1)));
+  const before = fragFile({ trexDur: 40, moofs: [moof] });
+  const cutInside = (type: string) => {
+    const full = cutBox(type, Buffer.alloc(20));
+    const withFollowing = Buffer.concat([before, full, moof]);
+    return withFollowing.subarray(0, before.length + 12);
+  };
+  const metadataAnswers = [];
+  for (const type of ['emsg', 'styp']) metadataAnswers.push(await cutShort(new Blob([cutInside(type)])));
+  assert.deepEqual(metadataAnswers, ['maybe', 'maybe'], 'emsg and styp between fragments must keep the uncertain warning');
+  assert.equal(await cutShort(new Blob([cutInside('zzzz')])), 'maybe', 'an unknown box keeps the uncertain warning');
+  for (const type of ['free', 'skip']) {
+    assert.equal(await cutShort(new Blob([cutInside(type)])), null, `${type} is only free space`);
+  }
+  const id3 = Buffer.alloc(128);
+  id3.write('TAG', 0, 3, 'latin1');
+  assert.equal(await cutShort(new Blob([Buffer.concat([before, id3])])), null, 'an ID3v1 tail is not box structure');
+});
+
 test('fragmented MP4: trex default duration gives every frame the same time step', async () => {
   // trex says every sample lasts 40 ticks on a 1000 ticks/s clock: 25 fps.
   // One moof, one traf, one trun with no per-sample fields: 10 samples at the default duration.
@@ -1079,6 +1119,15 @@ test('fragmented MP4: a broken top-level box after moov gives no rate', async ()
   assert.equal(await detectFrameRate(new Blob([broken])), null);
 });
 
+test('a fragmented MP4 cut inside its first moof keeps the incomplete warning', async () => {
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const whole = fragFile({ trexDur: 40, moofs: [moof] });
+  const firstMoof = whole.length - moof.length;
+  for (const bytes of [8, 16]) {
+    assert.equal(await cutShort(new Blob([whole.subarray(0, firstMoof + bytes)])), 'maybe', `${bytes} bytes of the first moof`);
+  }
+});
+
 test('fragmented MP4: a damaged stts count of four billion gives no rate instead of freezing', async () => {
   // The stts entry count is 0xffffffff: expanding it would hang the page.
   const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
@@ -1276,8 +1325,132 @@ test('a dash recording stopped exactly between two segments is not provably cut'
   assert.equal(await cutShort(new Blob([cut])), 'cut');
 });
 
+test('healthy ordinary MP4 box layouts stay whole in the web cut check', async () => {
+  const input = make('web-layout-moov-end.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']);
+  const ordinary = readFileSync(input);
+  assert.equal(topLevelBoxes(ordinary).at(-1)?.type, 'moov', 'this ordinary MP4 should have its moov at the end');
+  assert.equal(await cutShort(await openAsBlob(input)), 'whole');
+
+  const fast = make('web-layout-faststart.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
+  const fastbuf = readFileSync(fast);
+  const boxes = topLevelBoxes(fastbuf);
+  const media = boxes.at(-1);
+  assert.equal(media?.type, 'mdat', 'the faststart file should end in its media box');
+  assert.equal(await cutShort(await openAsBlob(fast)), 'whole');
+
+  const spacer = (type: string) => {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(8, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  assert.equal(await cutShort(new Blob([fastbuf, spacer('free'), spacer('skip')])), 'whole', 'free and skip boxes are healthy filler');
+
+  const zeroEnd = Buffer.from(fastbuf);
+  assert.ok(media && zeroEnd.readUInt32BE(media.start) === media.end - media.start, 'the media box should use a 32 bit size');
+  zeroEnd.writeUInt32BE(0, media!.start);
+  assert.equal(await cutShort(new Blob([zeroEnd])), 'whole', 'an mdat of size 0 reaches exactly the end of the file');
+});
+
 test('WebM uses the VP9 key frame profile and bit depth when the track has no CodecPrivate', async () => {
   const file = make('vp9-10.webm', '8', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-pix_fmt', 'yuv420p10le']);
   const rate = await detectFrameRate(await openAsBlob(file), true);
   assert.match(rate?.samples?.config.codec ?? '', /^vp09\.02\.\d\d\.10$/);
+});
+
+test('an MP4 cover picture is not counted as a second video track', () => {
+  const tkhd = (id: number) => cutBox('tkhd', cutU32(1, 0, 0, id));
+  const vide = () => cutBox('hdlr', cutU32(0, 0), Buffer.from('vide'), cutU32(0, 0, 0));
+  const mdhd = () => cutBox('mdhd', cutU32(0, 0, 0, 1000, 0, 0));
+  const timing = (samples: number) => [
+    cutBox('stts', cutU32(0, samples, ...Array.from({ length: samples }, () => [1, 40]).flat())),
+    cutBox('stsz', cutU32(0, 1, samples)),
+  ];
+  const track = (id: number, samples: number, entryType = 'avc1', extra: Buffer[] = []) => {
+    const stsd = cutFull('stsd', cutU32(1), cutBox(entryType, Buffer.alloc(78)));
+    const stbl = cutBox('stbl', stsd, ...timing(samples));
+    return cutBox('trak', tkhd(id), ...extra, cutBox('mdia', mdhd(), vide(), cutBox('minf', stbl)));
+  };
+  const main = track(1, 4);
+  const rateOf = (...tracks: Buffer[]) => mp4Rate(Buffer.concat(tracks));
+  assert.equal(rateOf(main)?.fps, 25, 'the synthetic main video track should be readable');
+
+  for (const type of ['jpeg', 'png ']) {
+    const rate = rateOf(main, track(2, 1, type));
+    assert.equal(rate?.fps, 25, `${type}: the ordinary video should still be timed`);
+    assert.equal(rate?.videoTracks, undefined, `${type}: one still picture is cover art, not a second video track`);
+  }
+
+  const chaptered = cutBox('tref', cutBox('chap', cutU32(2)));
+  const thumbnail = cutBox('tref', cutBox('thmb', cutU32(1)));
+  const mainChap = track(1, 4, 'avc1', [chaptered]);
+  const chapterRate = rateOf(mainChap, track(2, 4, 'avc1'));
+  assert.equal(chapterRate?.fps, 25, 'the ordinary video beside a chapter thumbnail should still be timed');
+  assert.equal(chapterRate?.videoTracks, undefined, 'a chapter video track is attached art, not a second programme');
+  const thumbRate = rateOf(main, track(2, 4, 'avc1', [thumbnail]));
+  assert.equal(thumbRate?.fps, 25, 'the ordinary video beside a thumbnail should still be timed');
+  assert.equal(thumbRate?.videoTracks, undefined, 'a thmb reference marks its own track as a thumbnail');
+
+  const wrongWay = rateOf(track(1, 4, 'avc1', [cutBox('tref', cutBox('thmb', cutU32(2)))]), track(2, 2, 'avc1'));
+  assert.equal(wrongWay?.frames?.at.length, 4, 'a film that names its thumbnails is not the thumbnail');
+  assert.equal(wrongWay?.trackCertain, false);
+
+  const first = track(1, 4);
+  const second = track(2, 4);
+  const pair = rateOf(first, second);
+  assert.equal(pair?.fps, 25, 'two real video tracks should still be readable');
+  assert.equal(pair?.videoTracks, 2, 'two real video tracks still count as two');
+  assert.equal(pair?.trackCertain, false, 'two real video tracks still warn as uncertain');
+});
+
+test('a JPEG or PNG cover that ffmpeg stores as a track of its own is not a second video', async () => {
+  const film = make('cover-film.mp4', '30', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const run = (out: string, ...args: string[]) => {
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args, join(OUT, out)], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return join(OUT, out);
+  };
+  for (const kind of ['jpg', 'png']) {
+    const cover = run(`cover.${kind}`, '-i', film, '-frames:v', '1');
+    for (const ext of ['mp4', 'mov']) {
+      for (const [name, inputs] of [['after', [film, cover]], ['before', [cover, film]]] as const) {
+        const both = run(`cover-${kind}-${name}.${ext}`, '-i', inputs[0], '-i', inputs[1], '-map', '0:v', '-map', '1:v', '-c', 'copy');
+        const rate = await detectFrameRate(await openAsBlob(both));
+        assert.ok(rate && Math.abs(rate.fps - 30) < 0.02, `${ext}, ${kind} ${name} the film: the film is timed, got ${rate?.fps}`);
+        assert.equal(rate.videoTracks, undefined, `${ext}, ${kind} ${name} the film: a cover is not a second video`);
+      }
+    }
+  }
+  // A real MPEG-4 Part 2 video is an mp4v entry too. It stays a video, also with one picture.
+  const old = make('cover-mpeg4.mp4', '30', ['-c:v', 'mpeg4']);
+  const one = run('cover-one.mp4', '-i', old, '-frames:v', '1', '-c', 'copy');
+  for (const other of [old, one]) {
+    const pair = run('cover-two-films.mp4', '-i', film, '-i', other, '-map', '0:v', '-map', '1:v', '-c', 'copy');
+    const rate = await detectFrameRate(await openAsBlob(pair));
+    assert.equal(rate?.videoTracks, 2);
+    assert.equal(rate?.trackCertain, false);
+  }
+});
+
+test('an MP4 with several video tracks times the enabled track and marks the choice uncertain', async () => {
+  const slow = make('multi-track-slow.mp4', '30', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const fast = make('multi-track-fast.mp4', '90', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']);
+  const pair = join(OUT, 'multi-track-pair.mp4');
+  const merged = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', slow, '-i', fast,
+    '-map', '0:v', '-map', '1:v', '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', pair], { encoding: 'utf8' });
+  assert.equal(merged.status, 0, merged.stderr);
+  const rate = await detectFrameRate(await openAsBlob(pair));
+  assert.ok(rate, 'the pair should have a frame rate');
+  assert.ok(Math.abs(rate.fps - 90) < 0.02, `the enabled 90 fps track should be timed, got ${rate.fps}`);
+  assert.equal(rate.videoTracks, 2);
+  assert.equal(rate.trackCertain, false, 'without a browser track ID the shown track is not certain');
+});
+
+test('only one selected track names the track a browser shows', () => {
+  assert.equal(shownTrackId(), undefined, 'a browser without a list');
+  assert.equal(shownTrackId([]), undefined);
+  assert.equal(shownTrackId([{ id: '2', selected: false }]), '2', 'the only track');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: true }]), '2');
+  assert.equal(shownTrackId([{ id: '1', selected: false }, { id: '2', selected: false }]), undefined);
+  assert.equal(shownTrackId([{ id: '1', selected: true }, { id: '2', selected: true }]), undefined, 'WebKit marks every switched-on track');
 });

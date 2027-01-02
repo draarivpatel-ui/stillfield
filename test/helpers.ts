@@ -75,6 +75,26 @@ export async function writeSpatialClip(ext: '.mp4' | '.gif'): Promise<string> {
   return file;
 }
 
+/** The last top-level mdat box in an MP4 buffer, with its byte range. */
+export function lastMdat(buf: Buffer): { start: number; end: number } | null {
+  let pos = 0;
+  let last: { start: number; end: number } | null = null;
+  while (pos + 8 <= buf.length) {
+    let size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    let head = 8;
+    if (size === 1) {
+      if (pos + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(pos + 8));
+      head = 16;
+    } else if (size === 0) size = buf.length - pos;
+    if (size < head || pos + size > buf.length) break;
+    if (type === 'mdat') last = { start: pos, end: pos + size };
+    pos += size;
+  }
+  return last;
+}
+
 export const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
 
 export function runCli(args: string[], env: Record<string, string> = {}, timeoutMs?: number): { code: number; stdout: string; stderr: string; timedOut: boolean } {

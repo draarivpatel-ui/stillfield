@@ -6,7 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import type { Page } from 'playwright-core';
-import { OUT, writeClip } from './helpers.ts';
+import { OUT, lastMdat, writeClip } from './helpers.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -168,8 +168,12 @@ test('a fragmented MP4 cut mid-fragment warns that it may be cut short', async (
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', await writeClip('pass-full-2hz', '.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', frag], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const data = await readFile(frag);
+  const mdat = lastMdat(data);
+  assert.ok(mdat, 'the fragmented file should have an mdat box');
+  const cutAt = mdat.start + 8 + Math.floor((mdat.end - mdat.start - 8) / 2);
+  assert.ok(cutAt > mdat.start + 8 && cutAt < mdat.end, 'the cut should be inside the media data');
   const cut = join(OUT, 'pass-frag-cut.mp4');
-  await writeFile(cut, data.subarray(0, data.length - 7));
+  await writeFile(cut, data.subarray(0, cutAt));
   const d = await dropFile(cut);
   assert.equal(d.verdict, 'Warning', d.reasons);
   assert.match(d.reasons, /cut short/);
@@ -429,4 +433,23 @@ test('a transparent GIF that flashes only on a dark background fails in the page
   assert.deepEqual(passRes.errors, []);
   assert.equal(passRes.verdict, 'Pass', passRes.reasons);
   assert.match(passRes.mediaLine, /Transparent pixels were screened over white and over #000000\./);
+});
+
+test('a multi-track MP4 is checked for the track the browser shows and never passes uncertainly', async () => {
+  const slow = join(OUT, 'multi-web-slow.mp4');
+  let r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:s=96x64:r=30:d=1',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', slow], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const fast = join(OUT, 'multi-web-fast.mp4');
+  r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:s=96x64:r=90:d=1',
+    '-vf', "negate=enable='eq(mod(n\\,3),1)'", '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', fast], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const pair = join(OUT, 'multi-web-pair.mp4');
+  r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', slow, '-i', fast,
+    '-map', '0:v', '-map', '1:v', '-disposition:v:0', '0', '-disposition:v:1', 'default', '-c', 'copy', pair], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const d = await dropFile(pair);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.verdict, 'Fail', d.reasons);
+  assert.match(d.reasons, /2 video tracks/);
 });

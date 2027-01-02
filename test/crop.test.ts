@@ -98,10 +98,10 @@ test('crop geometry uses pixels of the shown picture when pixels are not square'
   assert.equal(rep.wcag231, 'fail', rep.reasons.map((x: { message: string }) => x.message).join(' | '));
 });
 
-test('a crop that starts at an odd column keeps the colours of 10 bit video', () => {
+test('a crop that starts at an odd column keeps the colours of 10 and 12 bit video', () => {
   // Pure red against a grey of the same light: only the colour flashes. ffmpeg's crop reads the colour planes of
   // 10 and 12 bit video from half a sample when x is odd, and the red was gone.
-  for (const format of ['yuv420p10le', 'yuv422p10le', 'yuv420p']) {
+  for (const format of ['yuv420p10le', 'yuv422p10le', 'yuv420p12le', 'yuv420p']) {
     const file = join(OUT, `crop-red-${format}.mkv`);
     ff(['-f', 'lavfi', '-i', `color=red:s=256x144:r=${FPS}:d=2,drawbox=c=0x7F7F7F:t=fill:enable='${FLASH}',scale=out_color_matrix=bt709:out_range=tv,format=${format}`,
       '-c:v', 'ffv1', '-colorspace', 'bt709', file]);
@@ -158,6 +158,12 @@ test('text, quiet output, JSON and SARIF all say that only the crop was screened
   assert.equal(ps.runs[0].properties.screenedRegions[0].crop.option, '9:16');
 });
 
+test('the README says that crop is for local files', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const row = readme.split('\n').find((line) => line.includes('`--crop <part>`')) ?? '';
+  assert.match(row, /Local files only/);
+});
+
 test('pages, bad rectangles and --fix are refused in plain words', () => {
   const file = inside();
   for (const crop of ['0:16', '1x0+0+0', 'nonsense']) {
@@ -177,5 +183,11 @@ test('pages, bad rectangles and --fix are refused in plain words', () => {
     const r = runCli([input, '--crop', '9:16']);
     assert.equal(r.code, 2);
     assert.match(r.stderr, /--crop works on video, GIF and PNG files, not pages/);
+  }
+  for (const input of ['https://example.com/clip.mp4', 'file:///tmp/clip.mp4']) {
+    const media = runCli([input, '--crop', '9:16']);
+    assert.equal(media.code, 2);
+    assert.match(media.stderr, /not media addresses/);
+    assert.doesNotMatch(media.stderr, /not pages/);
   }
 });

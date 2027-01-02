@@ -237,17 +237,24 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   over frame rate) and with ffmpeg's error messages. The end of what was read is the last frame's timestamp plus
   its own duration (ffmpeg 6.0 and newer report it; otherwise one average frame), so a variable frame rate file
   that holds its last frame for seconds is not short; when every stated frame was read there is no gap. Anything
-  more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
-  fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
-  exactly at a fragment boundary cannot be told from a complete shorter file.
+  more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. ffmpeg
+  7.1 can write a file whose last picture has a stated length of zero, and ffmpeg does not pass that picture
+  through when the frame times are kept: the picture never reaches the screen. When the sample table shows exactly one
+  shown picture more than ffmpeg read and the last picture in decode order has a zero length, the screen is
+  incomplete and the report says why. Edit lists, a first picture before the start and pictures hidden by either
+  are counted out before the comparison, so a healthy file is not named. A fragmented MP4 without a total length
+  (no `mehd` box) states only the length of the fragments present. A fragment table names the bytes of its media;
+  when they reach past the end of the file the end is missing, however cleanly decoding stops. Only a cut at the
+  exact end of a fragment's media, before the first byte of the next fragment, cannot be told from a complete
+  shorter file.
   The picture is screened as a screen shows it:
   - With `--crop`, decoding first normalises rotation and pixel shape, cuts the rectangle exactly (odd positions and
     sizes included), and scales only that part to the display size.
   - Pixels that are not square are stretched to their shape before the size on the screen is worked out.
   - PQ and HLG video, and video with BT.2020 or Display P3 primaries, is decoded to 16 bits and converted to sRGB:
     the BT.2100 transfer function (HLG on a 1,000 cd/m2 display), 203 cd/m2 as relative luminance 1.0, the sRGB
-    primaries, then clipped. Read as if it were sRGB, the red (255, 0, 0) of an HDR video has a saturation ratio of
-    0.66 and would not count as saturated.
+    primaries, then clipped. HDR video that is not labelled Display P3 is read as BT.2020. Read as if it were sRGB, the red
+    (255, 0, 0) of a BT.2020 HDR video has a saturation ratio of 0.66 and would not count as saturated.
   - Other video is treated as sRGB. When the file names no colour matrix, BT.709 is used when the smaller side has at least 720 pixels and BT.601
     below, as Chrome does.
   - Transparent pixels are composited over `--background` (default white). The alpha layer of VP8 and VP9 needs an
@@ -334,7 +341,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   checking, asks for the other frames as they come, and a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
   counts only the frames it never asked for. There, and for a trimmed file, it otherwise goes by the frame rate, as it does when it samples at an even rate of up to
   60 fps because the times are missing, damaged or too many, or because the browser does not say how it places a file that
-  starts late or is trimmed: it warns when the
+  starts late or is trimmed. When an MP4 or MOV holds more than 1,000,000 samples, the frame list is never expanded
+  and the page warns that it was sampled, even when the typical rate is within the sampling rate; the sample table is
+  too long to prove that every frame was covered. It warns when the
   fastest rate is higher than the typical one, than 60 fps, or than a rate chosen by hand, or when the file gives times but no rate. The typical rate is the median in MP4 and MOV and
   DefaultDuration in WebM and Matroska. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
   within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so
@@ -353,6 +362,15 @@ between the effectiveness of protection, and image blur". Stillfield's `--fix` i
 - elsewhere the output is the input.
 The output is encoded, decoded again from the file and screened again. If it still fails, tau doubles (up to 3
 tries). The report shows before and after. It never says the output is safe; it says what the screen found.
+
+The video output is labelled so a player reads its colours the way they were written. For SDR video whose primaries
+are not wide gamut, the matrix, primaries, transfer and range of the source are kept, and the RGB to YUV conversion
+uses the same matrix and range. Missing labels are filled in as in section 6: BT.709 for HD and BT.601 below,
+limited range unless the source says full. RGB video has no YUV matrix; the matrix is chosen by size in the same way,
+and full range is kept. HDR and wide gamut video is still the sRGB picture described in section 6, so the output is
+labelled BT.709 with sRGB transfer and the report says it does not keep HDR transfer or wider primaries. The report
+of the written file names the labels written.
+
 `--fix` refuses to write over its input (compared as files, by device and inode, so a case variant, a symlink or a
 hard link of the input is refused too), takes `--fix-out` for one input only, writes nothing when the input could
 not be read in full or is a single frame GIF, writes to a temporary file of its own next to the output and moves it

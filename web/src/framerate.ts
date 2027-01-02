@@ -1,4 +1,5 @@
 import { boxes, boxesStrict, child, fourcc, u16, u32, u64, vint, mp4Samples, webmSamples, type Box, type Samples, type Sample } from './samples.ts';
+import { MAX_SIDX, sidxReach } from '../../src/core/sidx.ts';
 
 // Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts durations and ctts offsets,
 // and for fragmented MP4 the mvex/trex defaults and moof/traf/tfhd/tfdt/trun sample times) and WebM or Matroska (the
@@ -13,6 +14,8 @@ export interface FrameRate {
   maxFps: number;
   /** When each frame is shown, or null when the file's list of frames is damaged or too long. */
   frames: FrameTimes | null;
+  /** True when the frame list was not expanded because it holds more than 1,000,000 samples. */
+  tooManySamples?: boolean;
   container: 'mp4' | 'webm';
   samples?: Samples;
   /** A WebM that ends before one of its parts does. Its frames are those that are there as a whole. */
@@ -20,6 +23,10 @@ export interface FrameRate {
   /** H.273 color metadata, when the container names it. */
   primaries?: string;
   transfer?: string;
+  /** How many video tracks the container holds, when the MP4 reader counted them. */
+  videoTracks?: number;
+  /** False when several video tracks exist and the browser did not confirm which one it shows. */
+  trackCertain?: boolean;
 }
 
 export interface FrameTimes {
@@ -223,17 +230,156 @@ function frameTimes({ pts, finalHold }: { pts: Float64Array; finalHold: number }
   return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last, holdEnd: last, lastHoldUnknown: finalHold === 0 };
 }
 
-/** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
-export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
+interface Mp4VideoChoice {
+  traks: Box[];
+  trak?: Box;
+  count: number;
+  certain: boolean;
+}
+
+/** The track's enabled flag in tkhd. A missing or unreadable header is not proof that it is disabled. */
+function trackEnabled(moov: Uint8Array, trak: Box): boolean {
+  const tkhd = child(moov, trak, 'tkhd');
+  if (!tkhd || tkhd.end - tkhd.start < 4) return true;
+  const flags = (moov[tkhd.start + 1] << 16) | (moov[tkhd.start + 2] << 8) | moov[tkhd.start + 3];
+  return (flags & 1) !== 0;
+}
+
+function videoHandler(moov: Uint8Array, trak: Box): boolean {
+  const mdia = child(moov, trak, 'mdia');
+  const hdlr = mdia && child(moov, mdia, 'hdlr');
+  return !!hdlr && hdlr.end - hdlr.start >= 12 && fourcc(moov, hdlr.start + 8) === 'vide';
+}
+
+/** The sample count in stsz or its compact stz2 form, or null when the table is absent or too short. */
+function tableSampleCount(moov: Uint8Array, stbl: Box): number | null {
+  const sizes = child(moov, stbl, 'stsz') ?? child(moov, stbl, 'stz2');
+  if (!sizes || sizes.end - sizes.start < 12) return null;
+  return u32(moov, sizes.start + 8);
+}
+
+/**
+ * True when a sample entry holds JPEG or PNG pictures. MOV names them in the entry itself. MP4 writes mp4v and
+ * names them in the object type of its esds box: 0x6c is JPEG, 0x6d is PNG.
+ */
+function stillEntry(moov: Uint8Array, entry: Box): boolean {
+  if (entry.type === 'jpeg' || entry.type === 'png ') return true;
+  if (entry.type !== 'mp4v') return false;
+  const esds = boxes(moov, entry.start + 78, entry.end).find((box) => box.type === 'esds');
+  if (!esds) return false;
+  let p = esds.start + 4;
+  // Steps over a descriptor's tag and its length of one to four bytes.
+  const open = (tag: number) => {
+    if (p >= esds.end || moov[p++] !== tag) return false;
+    for (let i = 0; i < 4 && p < esds.end; i++) if (!(moov[p++] & 0x80)) return true;
+    return false;
+  };
+  if (!open(0x03) || p + 3 > esds.end) return false;
+  const flags = moov[p + 2];
+  p += 3;
+  if (flags & 0x80) p += 2; // the stream it depends on
+  if (flags & 0x40) p += 1 + (moov[p] ?? 0); // an address
+  if (flags & 0x20) p += 2; // the clock's stream
+  if (!open(0x04) || p >= esds.end) return false;
+  return moov[p] === 0x6c || moov[p] === 0x6d;
+}
+
+/** The sample table of a trak box. */
+function sampleTable(moov: Uint8Array, trak: Box): Box | undefined {
+  const mdia = child(moov, trak, 'mdia');
+  const minf = mdia && child(moov, mdia, 'minf');
+  return minf && child(moov, minf, 'stbl');
+}
+
+/** True when a video track is one still JPEG or PNG sample, the file form of cover art. */
+function oneStillPicture(moov: Uint8Array, trak: Box): boolean {
+  const stbl = sampleTable(moov, trak);
+  const stsd = stbl && child(moov, stbl, 'stsd');
+  if (!stbl || !stsd || stsd.end - stsd.start < 8) return false;
+  const entry = boxes(moov, stsd.start + 8, stsd.end)[0];
+  return !!entry && stillEntry(moov, entry) && tableSampleCount(moov, stbl) === 1;
+}
+
+/** The reference boxes inside a trak's tref, or none when there is no tref. */
+function trackReferences(moov: Uint8Array, trak: Box): Box[] {
+  const tref = child(moov, trak, 'tref');
+  return tref ? boxes(moov, tref.start, tref.end) : [];
+}
+
+/**
+ * Cover art is not another video programme. A thmb reference is made by the thumbnail track itself;
+ * a chap reference names the chapter track, which ffmpeg exposes as attached pictures. One JPEG or
+ * PNG sample is cover art even without either reference. When every video track is a cover, keep the
+ * old single-track answer rather than inventing an empty video.
+ */
+function playableVideoTracks(moov: Uint8Array, allTraks: Box[]): Box[] {
+  const videos = allTraks.filter((trak) => videoHandler(moov, trak));
+  const chapterTargets = new Set<number>();
+  for (const trak of allTraks) {
+    for (const ref of trackReferences(moov, trak)) {
+      if (ref.type !== 'chap') continue;
+      for (let p = ref.start; p + 4 <= ref.end; p += 4) chapterTargets.add(u32(moov, p));
+    }
+  }
+  // The reference can stand on the film instead and name its thumbnails. The film has more pictures than they do.
+  const pictures = (trak?: Box) => {
+    const stbl = trak && sampleTable(moov, trak);
+    return (stbl && tableSampleCount(moov, stbl)) || 0;
+  };
+  const smallerCopy = (trak: Box, of: number) => {
+    const count = pictures(trak);
+    return count > 0 && count <= pictures(videos.find((other) => trackId(moov, other) === of));
+  };
+  const playable = videos.filter((trak) => {
+    const id = trackId(moov, trak);
+    if (id !== null && chapterTargets.has(id)) return false;
+    if (trackReferences(moov, trak).some((ref) => ref.type === 'thmb' && ref.end - ref.start >= 4 && smallerCopy(trak, u32(moov, ref.start)))) return false;
+    return !oneStillPicture(moov, trak);
+  });
+  return playable.length ? playable : videos;
+}
+
+/**
+ * The ID of the track a browser says it shows, or none when it does not say. WebKit marks every switched-on
+ * video track as selected and shows the first one, so several selected tracks name no single one.
+ */
+export function shownTrackId(tracks?: ArrayLike<{ id?: string; selected?: boolean }>): string | undefined {
+  const all = Array.from(tracks ?? []);
+  const selected = all.filter((track) => track.selected);
+  if (selected.length) return selected.length === 1 ? selected[0].id : undefined;
+  return all.length === 1 ? all[0].id : undefined;
+}
+
+/**
+ * Which video track a player is expected to show. ffmpeg writes the default disposition as the only
+ * enabled video track in MP4; when a browser exposes its own selected numeric track ID, that choice wins.
+ * With several tracks and no browser confirmation the answer is useful but not certain.
+ */
+function chooseMp4VideoTrack(moov: Uint8Array, preferredTrack?: number | string): Mp4VideoChoice {
+  const top = { type: 'moov', start: 0, end: moov.length };
+  const traks = playableVideoTracks(moov, boxes(moov, top.start, top.end).filter((trak) => trak.type === 'trak'));
+  const count = traks.length;
+  if (!count) return { traks, count, certain: true };
+  const wanted = typeof preferredTrack === 'number' ? preferredTrack :
+    preferredTrack && /^\d+$/.test(preferredTrack) ? Number(preferredTrack) : NaN;
+  if (Number.isSafeInteger(wanted) && wanted > 0) {
+    const chosen = traks.find((trak) => trackId(moov, trak) === wanted);
+    if (chosen) return { traks, trak: chosen, count, certain: true };
+  }
+  const enabled = traks.filter((trak) => trackEnabled(moov, trak));
+  return { traks, trak: enabled[0] ?? traks[0], count, certain: count === 1 };
+}
+
+/** Frame durations of the video track of an MP4 or MOV, in its timescale. */
+export function mp4Rate(moov: Uint8Array, collect = false, preferredTrack?: number | string): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
   // A movie-extends box marks a fragmented MP4. Its movie box can still hold an initial sample table, but that table
   // describes only the initial samples, not the frames in the fragments, so it cannot give the rate of the whole file.
   if (child(moov, top, 'mvex')) return null;
-  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+  const choice = chooseMp4VideoTrack(moov, preferredTrack);
+  for (const trak of choice.trak ? [choice.trak] : []) {
     const mdia = child(moov, trak, 'mdia');
-    if (!mdia) continue;
-    const hdlr = child(moov, mdia, 'hdlr');
-    if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+    if (!mdia) return null;
     const edts = child(moov, trak, 'edts');
     const elst = edts && child(moov, edts, 'elst');
     const edit = elst ? readEdit(moov, elst) : null;
@@ -260,8 +406,9 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     }
     if (!sampleCount) return null; // fragmented MP4: the sample table lives in the fragments
     const ctts = child(moov, stbl!, 'ctts');
-    const times = presentationTimes(moov, ctts, entries, collect);
-    const shown = ctts ? times && presentationDurations(times) : entries.filter((e) => e.delta);
+    const tooManySamples = sampleCount > 1_000_000;
+    const times = tooManySamples ? null : presentationTimes(moov, ctts, entries, collect);
+    const shown = ctts && !tooManySamples ? times && presentationDurations(times) : entries.filter((e) => e.delta);
     if (!shown) return null;
     // Several samples with no positive duration at all cannot be separated; one still has an exact start.
     if (!shown.length && sampleCount !== 1) return null;
@@ -272,7 +419,7 @@ export function mp4Rate(moov: Uint8Array, collect = false): FrameRate | null {
     const timing = shown.length ? pace(shown, timescale) : null;
     const fps = timing ? timescale / timing.typical : 0;
     const samples = listed && times.order ? mp4Samples(moov, trak, stbl!, times.order) : undefined;
-    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...mp4Color(moov, stbl!) };
+    return { fps, maxFps: timing ? Math.max(fps, timescale / timing.fastest) : Infinity, ...(samples && { samples }), frames: listed ? frameTimes(times, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4', ...(tooManySamples && { tooManySamples }), ...mp4Color(moov, stbl!), ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}) };
   }
   return null;
 }
@@ -431,7 +578,7 @@ function trackDataEnd(b: Uint8Array, children: Box[], base: number, defaultSize:
  * Returns null when any fragment box is missing, contradictory or cut off, so the page keeps its
  * even sampling and its warning. Only box headers and the small metadata boxes are read, never mdat.
  */
-async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { base: number; start: number; end: number }[], collect: boolean): Promise<FrameRate | null> {
+async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { base: number; start: number; end: number }[], collect: boolean, preferredTrack?: number | string): Promise<FrameRate | null> {
   const top = { type: 'moov', start: 0, end: moov.length };
   const mvex = child(moov, top, 'mvex');
   if (!mvex) return null;
@@ -440,11 +587,10 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
   const mvhd = child(moov, top, 'mvhd');
   const movieClock = mvhd ? clock(moov, mvhd) : 0;
 
-  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+  const choice = chooseMp4VideoTrack(moov, preferredTrack);
+  for (const trak of choice.trak ? [choice.trak] : []) {
     const mdia = child(moov, trak, 'mdia');
-    if (!mdia) continue;
-    const hdlr = child(moov, mdia, 'hdlr');
-    if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+    if (!mdia) return null;
 
     const id = trackId(moov, trak);
     if (id === null) return null;
@@ -600,6 +746,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       container: 'mp4',
       ...(index && { samples: index }),
       ...(stbl ? mp4Color(moov, stbl) : {}),
+      ...(choice.count > 1 ? { videoTracks: choice.count, trackCertain: choice.certain } : {}),
     };
   }
   return null;
@@ -795,7 +942,7 @@ async function webmFrames(blob: Blob, collect = false): Promise<{ maxFps: number
   return { maxFps: second / (Math.min(typical, fastest) + second / 1000), frames, cut, samples };
 }
 
-export async function detectFrameRate(blob: Blob, collect = false): Promise<FrameRate | null> {
+export async function detectFrameRate(blob: Blob, collect = false, preferredTrack?: number | string): Promise<FrameRate | null> {
   try {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
@@ -831,7 +978,7 @@ export async function detectFrameRate(blob: Blob, collect = false): Promise<Fram
         if (size > MAX_MOOV) return null;
         const moov = await bytes(blob, p + head2, p + size);
         const top = { type: 'moov', start: 0, end: moov.length };
-        if (!child(moov, top, 'mvex')) return mp4Rate(moov, collect);
+        if (!child(moov, top, 'mvex')) return mp4Rate(moov, collect, preferredTrack);
         fragmented = moov;
       } else if (type === 'moof') {
         moofRanges.push({ base: p, start: p + head2, end: p + size });
@@ -845,7 +992,7 @@ export async function detectFrameRate(blob: Blob, collect = false): Promise<Fram
     // mvex marks a fragmented file but no moof box follows: the frames of the fragments are not
     // there, so there is nothing to read. Keep the old behaviour of no rate and a warning.
     if (moofRanges.length === 0) return null;
-    return mp4FragmentedRate(blob, fragmented, moofRanges, collect);
+    return mp4FragmentedRate(blob, fragmented, moofRanges, collect, preferredTrack);
   } catch {
     return null;
   }
@@ -992,46 +1139,16 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
   return any ? { end: maxEnd, unknown } : null;
 }
 
-/** The most a sidx box can hold: its header (32 bytes at most) and 65,535 references of 12 bytes. */
-const MAX_SIDX = 32 + 65_535 * 12;
-
-/**
- * first_offset plus the sizes of the references of a sidx box, counted from the end of the box, or
- * null when the box is odd in any way (a version above 1, fields or references that do not fit the
- * box exactly, a nonzero reserved field, no references at all). References of type media (0) and
- * nested sidx (1) both count the same way, by size: they are consecutive segments starting
- * first_offset bytes past the end of the sidx box.
- */
-function sidxReach(b: Uint8Array, start: number, end: number): number | null {
-  const version = b[start];
-  if (version > 1) return null;
-  const wide = version === 1;
-  const head = wide ? 32 : 24;
-  if (end - start < head) return null;
-  const firstOffset = wide ? u64(b, start + 20) : u32(b, start + 16);
-  if (u16(b, start + (wide ? 28 : 20)) !== 0) return null; // reserved
-  const count = u16(b, start + (wide ? 30 : 22));
-  // No references, no indexed material: first_offset is the distance to the first byte of the
-  // indexed material, so with none it points at nothing and the box makes no statement.
-  if (!count) return null;
-  if (end - start !== head + count * 12) return null; // the references must fill the box exactly
-  let reach = firstOffset;
-  for (let i = 0; i < count; i++) {
-    // reference_type is the top bit of the first reference word: 0 media, 1 nested sidx.
-    reach += u32(b, start + head + i * 12) & 0x7fffffff;
-  }
-  return reach;
-}
-
 /**
  * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
  * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
  * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
  * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
- * for nothing whatever it looks like; 'maybe' when no sample table could be read but a top level box declares
- * bytes past the end; null when the file is not a video container or nothing declares missing bytes. A recording
- * stopped at a clean box border is not provably cut and is never called it. 'short' when any part of a WebM
- * or Matroska file declares more bytes than the file has, whether pictures, sound or only an index is missing.
+ * for nothing whatever it looks like; 'maybe' when no sample table could be read but a box declares bytes past
+ * the end, apart from trailing free space or an ID3v1 tag; null when the file is not a video container or
+ * nothing declares missing bytes. A recording stopped at a clean box border is not provably cut and is never
+ * called it. 'short' when any part of a WebM or Matroska file declares more bytes than the file has, whether
+ * pictures, sound or only an index is missing.
  */
 export async function cutShort(blob: Blob): Promise<CutShort> {
   try {
@@ -1051,7 +1168,10 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
       } else if (size === 0) size = blob.size - p;
       if (size < head2) break;
       if (p + size > blob.size) {
-        overflow = true;
+        // Only free space and an ID3v1 tail are known harmless without knowing what followed them. Every
+        // other truncated box can be container structure or media metadata, so it keeps the uncertain answer.
+        const id3v1 = h[0] === 0x54 && h[1] === 0x41 && h[2] === 0x47; // TAG
+        overflow = type !== 'free' && type !== 'skip' && !id3v1;
         break;
       }
       if (type === 'moov') {
@@ -1062,7 +1182,8 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
           const res = sampleMediaEnd(moov);
           if (res) {
             // Only verified self-contained tables prove a cut; an unverified track forbids 'whole', and the
-            // box walk below still answers 'maybe' when a box declares bytes past the end.
+            // box walk below still answers 'maybe' when a box other than free space or an ID3v1 tag
+            // declares bytes past the end.
             if (res.end > blob.size) return 'cut';
             if (!res.unknown) return 'whole';
           }

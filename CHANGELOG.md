@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Each entry gives the joined stretch, its start and end, the plain-language reason from the report and the measured flash rate. Times follow the pictures themselves, including variable frame rate and delayed first pictures; 23.976, 29.97 and 59.94 fps media keep their NTSC frame rates in EDL output. Passes and warning-only screens write valid files with no failure markers, and an incomplete screen says so inside the file. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each input instead of one output replacing the last.
+The web page now has a button beside the JSON download that downloads the same failure markers as SRT.
+
 ## 0.8.2
 
 The web page now follows the text size set in the browser. Before, it ignored it, and where a browser enlarged the text anyway, the page scrolled sideways on phones. At 150% and 200% the page no longer scrolls sideways at any width measured from 320 to 1440 px, and the numbers in the charts and the field map grow too. Long commands and the table of worst windows still scroll sideways in their own boxes.

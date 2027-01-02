@@ -16,7 +16,7 @@ import type {
   WorstWindow,
 } from './types.ts';
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 
 export const DISCLAIMER =
   'Stillfield screens content against the WCAG 2.2 SC 2.3.1 flash thresholds. It is not medical advice and not a ' +

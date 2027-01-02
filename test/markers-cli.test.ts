@@ -674,7 +674,29 @@ test('the first picture time comes from showinfo alone, not from a title, also w
   }
 });
 
-test('a video-only MP4 that starts late gets no added shift', () => {
+test('a transport clock of ten hours does not round the shift to the player', () => {
+  for (const [start, delay, told] of [[36000.02, 0.12, true], [36000.04, 0.12, true], [36000.08, 0.08, false]] as const) {
+    const file = join(OUT, `long-clock-${start}-${delay}.ts`);
+    const made = spawnSync('ffmpeg', ['-v', 'error', '-y',
+      '-f', 'lavfi', '-i', "color=black:s=240x180:r=25:d=2,negate=enable='mod(floor(n/2),2)'",
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2.6',
+      '-filter:v', `setpts=PTS+${Math.round(delay * 25)}`, '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-c:a', 'mp2',
+      '-output_ts_offset', String(start), '-muxdelay', '0', '-f', 'mpegts', file], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    const read = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#1', '-show_frames',
+      '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', file], { encoding: 'utf8' });
+    assert.equal(read.status, 0, read.stderr);
+    const shift = Number(JSON.parse(read.stdout).frames[0].best_effort_timestamp_time) - fileStart(file);
+    assert.equal(shift >= 0.1, told, `made with a shift of ${shift}`);
+    const r = runCli([file, '--json']);
+    assert.equal(r.code, 1, r.stderr);
+    const { presentationOffset } = JSON.parse(r.stdout);
+    if (told) assert.ok(Math.abs(presentationOffset - shift) < 0.0011, `${presentationOffset} != ${shift}`);
+    else assert.equal(presentationOffset, undefined);
+  }
+});
+
+test('a video-only MP4 that starts late keeps the wait in the player shift', () => {
   const file = writeRateFlashClip(OUT, '24', 3, 3, true);
   const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);
@@ -685,8 +707,8 @@ test('a video-only MP4 that starts late gets no added shift', () => {
   const report = JSON.parse(r.stdout);
   const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
   const [start] = firstCueTimes(readFileSync(out, 'utf8'));
-  const shift = exactPresentationShift(file);
-  assert.ok(shift < 0.05, `video-only MP4 shift ${shift}`);
+  const shift = firstCopytsPictureTime(file);
+  assert.ok(shift > 0.1, `video-only MP4 shift ${shift}`);
   const expected = failure.start + shift;
   assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}`);
 });

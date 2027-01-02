@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-base=/tmp/stillfield-base-6f366c3
+base=/tmp/stillfield-base-131f93e
 work=/tmp/still-mov-compare
 rm -rf "$base" "$work"
 mkdir -p "$work"
 git clone --quiet --depth 1 --branch release-0.9.1 https://github.com/draarivpatel-ui/stillfield.git "$base"
-git -C "$base" fetch --quiet --depth 1 origin 6f366c3c179ed80691c18b7c9f65bb8ffab2baae
+git -C "$base" fetch --quiet --depth 1 origin 131f93e5d9c78fc85ca205ee49276b402946a322
 git -C "$base" checkout --quiet FETCH_HEAD
 ln -s "$PWD/node_modules" "$base/node_modules"
 ffmpeg -v error -y -f lavfi -i 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\,2)' -c:v libx264 -bf 0 -pix_fmt yuv420p "$work/ordinary.mp4"

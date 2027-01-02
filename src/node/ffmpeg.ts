@@ -468,10 +468,13 @@ export function firstPictureContainerTime(file: string, info: Probe): number | u
   );
   const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL', env: { ...process.env, AV_LOG_FORCE_NOCOLOR: '1' } });
   if (r.status !== 0) return undefined;
-  // Only showinfo's own line: a title or file name can hold the same words.
-  const m = /^\[Parsed_showinfo.*?\bpts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
+  // Only showinfo's own lines: a title or file name can hold the same words.
+  const m = /^\[Parsed_showinfo.*?\bpts:\s*(\S+)\s+pts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
   if (!m) return undefined;
-  const time = Number(m[1]);
+  // Older ffmpeg rounds pts_time to six digits, which is up to 0.05 s off after hours on a transport stream's clock.
+  const base = /^\[Parsed_showinfo.*?\bconfig in time_base:\s*(\d+\/\d+)/m.exec(r.stderr ?? '');
+  const timeBase = base ? ratio(base[1]) : 0;
+  const time = timeBase ? Number(m[1]) * timeBase : Number(m[2]);
   return Number.isFinite(time) ? time : undefined;
 }
 

@@ -142,9 +142,29 @@ function failureEntries(report: Report, context: MarkerContext = {}): Entry[] {
   return entries.sort((a, b) => a.start - b.start);
 }
 
+/** Entries whose starts fall in one EDL frame are one event: overlapping record times are not a valid EDL. */
+function joinSameEdlStartFrames(entries: Entry[], rate: EdlRate): Entry[] {
+  const groups = new Map<number, Entry>();
+  for (const next of entries) {
+    const frame = frameFloor(next.start, rate);
+    const group = groups.get(frame);
+    if (group) {
+      group.end = Math.max(group.end, next.end);
+      for (const reason of next.reasons) if (!group.reasons.includes(reason)) group.reasons.push(reason);
+    } else {
+      groups.set(frame, { ...next, reasons: [...next.reasons] });
+    }
+  }
+  return [...groups.values()].sort((a, b) => frameFloor(a.start, rate) - frameFloor(b.start, rate));
+}
+
+function edlEntries(report: Report, context: MarkerContext): Entry[] {
+  return joinSameEdlStartFrames(failureEntries(report, context), edlRate(report.media.fps));
+}
+
 /** The number of failure entries a marker file writes after same-span merging and loop folding. */
-export function countFailureMarkers(report: Report, context: MarkerContext = getMarkerContext(report) ?? {}): number {
-  return failureEntries(report, context).length;
+export function countFailureMarkers(report: Report, context: MarkerContext = getMarkerContext(report) ?? {}, format?: MarkerFormat): number {
+  return format === 'edl' ? edlEntries(report, context).length : failureEntries(report, context).length;
 }
 
 function shortNumber(x: number): string {
@@ -186,8 +206,8 @@ function failText(entry: Entry, looping: boolean, timingUncertain: boolean): str
 
 function cues(report: Report, context: MarkerContext = {}, format: MarkerFormat = 'srt'): Cue[] {
   const out: Cue[] = [];
-  const entries = failureEntries(report, context);
   const rate = edlRate(report.media.fps);
+  const entries = format === 'edl' ? joinSameEdlStartFrames(failureEntries(report, context), rate) : failureEntries(report, context);
   const firstFrameFailure = entries.length && (format === 'edl' ? frameFloor(entries[0].start, rate) === 0 : entries[0].start < 1 / rate.real) ? 0 : -1;
   if (!report.complete && firstFrameFailure < 0) {
     const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
@@ -475,7 +495,7 @@ function validEdlEvents(lines: string[], first: number, rate: EdlRate, noFailure
       if (notes || failures || start !== 0 || comment.duration !== 1) return false;
       notes++;
     } else {
-      if (start < lastStart) return false;
+      if (start <= lastStart) return false;
       lastStart = start;
       failures++;
     }

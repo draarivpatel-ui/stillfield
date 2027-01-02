@@ -86,6 +86,19 @@ test('general and red entries with the same times become one entry', () => {
 });
 
 
+test('EDL joins general and red failures whose different starts fall in one frame', () => {
+  const red = reason(1.02, 1.4, '4 red flashes per second over 25,600 CSS px.', 'red-flash');
+  const r = report({ fps: 30, duration: 3, reasons: [reason(1.01, 1.3), red] });
+  const srt = formatMarkers(r, 'srt');
+  assert.equal(srt.split(' --> ').length - 1, 2, srt);
+  const edl = formatMarkers(r, 'edl');
+  assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
+  assert.match(edl, /^001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01$/m);
+  assert.match(edl, /Stillfield fail: general and red flashes, 4 a second/);
+  assert.match(edl, /\|M:General and red flash failure \|D:12$/);
+  assert.equal(countFailureMarkers(r, undefined, 'edl'), 1);
+});
+
 test('a joined general and red entry names each different rate with its kind', () => {
   const general = reason(1, 2, '8 or more general (luminance) flashes per second over 25,600 CSS px.', 'general-flash');
   general.peakFlashesPerSecond = 8;

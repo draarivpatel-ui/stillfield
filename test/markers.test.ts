@@ -1,6 +1,7 @@
 // Marker file formatting: exact text, loop folding and SMPTE timecode labels, without decoding media.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { countFailureMarkers, formatMarkers, markerFormatForPath, setMarkerContext } from '../src/core/markers.ts';
 import type { Reason, Report } from '../src/core/types.ts';
 
@@ -148,6 +149,22 @@ test('folded pieces of different kinds stay separate even when they overlap', ()
   assert.match(text, /00:00:01,500 --> 00:00:02,000\nStillfield fail while looping: general flashes/);
 });
 
+test('the reader\'s mixed loop joins repeated red and general pieces across three plays', () => {
+  const context = { loopDuration: 4, looping: true };
+  const reasons: Reason[] = [];
+  for (let play = 0; play < 3; play++) {
+    const at = play * 4;
+    const red = reason(at + 0.5, at + 2.1, '4 red flashes per second over 25,600 CSS px.', 'red-flash');
+    reasons.push(reason(at + 0.5, at + 3.3), red);
+  }
+  const r = report({ duration: 12, kind: 'gif', reasons });
+  assert.equal(countFailureMarkers(r, context), 2);
+  const text = formatMarkers(r, 'srt', context);
+  assert.equal((text.match(/-->/g) ?? []).length, 2, text);
+  assert.match(text, /00:00:00,500 --> 00:00:02,100\nStillfield fail while looping: red flashes/);
+  assert.match(text, /00:00:00,500 --> 00:00:03,300\nStillfield fail while looping: general flashes/);
+});
+
 test('a floating point play length does not split a seam start by a millisecond', () => {
   const context = { loopDuration: 1.2000000000000006, looping: true };
   const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.2, 1.3)] });
@@ -165,6 +182,14 @@ test('an incomplete note joins a failure that begins on the first frame', () => 
   assert.match(srt, /Stillfield fail: general flashes[^\n]*; screen incomplete; markers cover only the part screened/);
   const edl = formatMarkers(r, 'edl');
   assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
+  assert.match(edl, /screen incomplete/);
+});
+
+test('an incomplete note joins a failure anywhere inside the first EDL frame', () => {
+  const r = report({ complete: false, fps: 30, reasons: [reason(0.02, 1)] });
+  const edl = formatMarkers(r, 'edl');
+  assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
+  assert.doesNotMatch(edl, /ResolveColorYellow/);
   assert.match(edl, /screen incomplete/);
 });
 
@@ -224,6 +249,21 @@ test('millisecond report times still land on their NTSC frame', () => {
 test('non-looping report times are trusted beyond the stated duration', () => {
   const text = formatMarkers(report({ duration: 10, reasons: [reason(12.6, 14.95)] }), 'srt');
   assert.match(text, /00:00:12,600 --> 00:00:14,950/);
+});
+
+test('marker documentation uses the short player timing wording and drops promises files do not keep', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /right-clicking the timeline in the Media Pool/);
+  assert.match(readme, /Set the timeline to the video's frame rate; for a rate such as 10 fps use 30 fps\./);
+  assert.match(readme, /SRT times match what a video player shows\./);
+  assert.doesNotMatch(readme, /says when that start is unknown/);
+  assert.doesNotMatch(readme, /Batch inputs get numbered files\. Foreign files are refused\./);
+  assert.doesNotMatch(readme, /File comments carry rate and timing details\./);
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(changelog, /when that start is not known, entries say they are counted from the first picture/);
+  assert.match(changelog, /\*\*Markers\*\*/);
+  assert.match(changelog, /\*\*Timing\*\*/);
+  assert.match(changelog, /\*\*Files\*\*/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {

@@ -61,6 +61,34 @@ export function writeLoopingFlashingGif(path: string): void {
   writeFileSync(path, bytes.slice(0, writer.end()));
 }
 
+/** The reader's mixed loop: 40 frames at 10 fps, red/black on frames 5-17 and white/black on frames 18-29. */
+export function writeMixedLoopingGif(path: string): void {
+  const width = 64;
+  const height = 64;
+  const bytes = new Uint8Array(1 << 20);
+  const writer = new omggif.GifWriter(bytes, width, height, { loop: 2, palette: [0, 0xff0000, 0xffffff] });
+  const black = new Array(width * height).fill(0);
+  const red = new Array(width * height).fill(1);
+  const white = new Array(width * height).fill(2);
+  for (let i = 0; i < 40; i++) {
+    let pixels = black;
+    if (i >= 5 && i <= 17) pixels = i % 2 ? red : black;
+    else if (i >= 18 && i <= 29) pixels = i % 2 ? white : black;
+    writer.addFrame(0, 0, width, height, pixels, { delay: 10 });
+  }
+  writeFileSync(path, bytes.slice(0, writer.end()));
+}
+
+/** Flashing video-only MP4 whose first picture's timestamp is half a second after zero. */
+export async function writeVideoOnlyLatePictureClip(): Promise<string> {
+  const file = join(OUT, 'video-only-late-first-picture.mp4');
+  if (existsSync(file)) return file;
+  const video = await writeClip('fail-full-4hz', '.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', video, '-c', 'copy', '-output_ts_offset', '0.5', file], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`ffmpeg could not write the video-only late-picture clip: ${r.stderr}`);
+  return file;
+}
+
 /** Writes a sound-only container and then renames it to the caller's chosen misleading name. */
 export function writeSoundOnlyContainer(kind: 'webm' | 'mka' | 'm4a' | 'mp4' | 'mov' | 'avi', out: string): void {
   const real = `${out}.${kind}`;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { OUT, runCli, writeClip, writePngFolder, writeSmallFlashingGif, writeWhiteFlashGif } from './helpers.ts';
+import { OUT, runCli, writeClip, writeMixedLoopingGif, writePngFolder, writeSmallFlashingGif, writeWhiteFlashGif } from './helpers.ts';
 
 function rateNumber(rate: string): number {
   const parts = rate.split('/').map(Number);
@@ -12,8 +12,8 @@ function rateNumber(rate: string): number {
 }
 
 /** A full frame black and white alternation encoded at the exact rate asked for. */
-export function writeRateFlashClip(root: string, rate: string, seconds = 3, toggle = 3, delayed = false): string {
-  const tag = `${rate.replace(/[^a-z0-9]+/gi, '_')}-${String(seconds).replace(/[^a-z0-9]+/gi, '_')}s-${toggle}`;
+export function writeRateFlashClip(root: string, rate: string, seconds = 3, toggle = 3, delayed = false, allKeyframes = false): string {
+  const tag = `${rate.replace(/[^a-z0-9]+/gi, '_')}-${String(seconds).replace(/[^a-z0-9]+/gi, '_')}s-${toggle}${allKeyframes ? '-allkey' : ''}`;
   const file = join(root, `marker-flash-${tag}${delayed ? '-offset-final' : ''}.mp4`);
   if (existsSync(file)) return file;
   const width = 64;
@@ -31,7 +31,7 @@ export function writeRateFlashClip(root: string, rate: string, seconds = 3, togg
   writeFileSync(raw, Buffer.concat(frames));
   const timescale = rate.includes('/') ? rate.split('/')[0] : String(rateNumber(rate));
   const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', rate, '-i', raw,
-    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', timescale, '-use_editlist', '0', plain], { encoding: 'utf8' });
+    '-c:v', 'libx264', '-bf', '0', ...(allKeyframes ? ['-g', '1', '-keyint_min', '1', '-sc_threshold', '0'] : []), '-pix_fmt', 'yuv420p', '-video_track_timescale', timescale, '-use_editlist', '0', plain], { encoding: 'utf8' });
   assert.equal(encoded.status, 0, encoded.stderr);
   if (!delayed) {
     const rename = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', file], { encoding: 'utf8' });
@@ -122,10 +122,36 @@ function writeAudioBeforeVideoClip(root: string): string {
   return file;
 }
 
-function firstDecodedSourceTime(file: string): number {
-  const r = spawnSync('ffmpeg', ['-v', 'info', '-nostats', '-i', file, '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+function firstCopytsPictureTime(file: string): number {
+  const r = spawnSync('ffmpeg', ['-v', 'info', '-nostats', '-copyts', '-i', file, '-map', '0:v:0', '-vf', 'showinfo', '-frames:v', '1', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   assert.equal(r.status, 0, r.stderr);
-  const match = /pts_time:\s*([+eE\d.]+)/.exec(r.stderr);
+  const match = /pts_time:\s*([-+eE\d.]+)/.exec(r.stderr);
+  assert.ok(match, `no copyts showinfo timestamp for ${file}`);
+  return Number(match[1]);
+}
+
+function fileStart(file: string): number {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=start_time', '-of', 'json', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  const start = Number(JSON.parse(probe.stdout).format?.start_time);
+  return Number.isFinite(start) ? start : 0;
+}
+
+function formatName(file: string): string {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=format_name', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  return probe.stdout.trim();
+}
+
+/** The exact player shift the brief names: first decoded picture time on the container clock, minus the file start. */
+function exactPresentationShift(file: string): number {
+  return Math.max(0, firstCopytsPictureTime(file) - fileStart(file));
+}
+
+function firstDecodedSourceTime(file: string): number {
+  const r = spawnSync('ffmpeg', ['-v', 'info', '-nostats', '-i', file, '-map', '0:v:0', '-vf', 'showinfo', '-frames:v', '1', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(r.status, 0, r.stderr);
+  const match = /pts_time:\s*([-+eE\d.]+)/.exec(r.stderr);
   assert.ok(match, `no showinfo timestamp for ${file}`);
   return Number(match[1]);
 }
@@ -139,9 +165,9 @@ function streamMinusFileStart(file: string): number {
   return Math.max(0, Number(video.start_time) - Number(meta.format.start_time));
 }
 
-/** Flashing MPEG-TS cut after a keyframe, so the first decodable picture is later than the stream start. */
-function writeCutTransportStream(root: string): string {
-  const file = join(root, 'marker-cut-between-keyframes.ts');
+/** The keyframe-flashing video elementary input shared by the transport-stream marker fixtures. */
+function writeTransportVideo(root: string): string {
+  const file = join(root, 'marker-transport-video.mp4');
   if (existsSync(file)) return file;
   const width = 64;
   const height = 64;
@@ -153,12 +179,17 @@ function writeCutTransportStream(root: string): string {
     frames.push(data);
   }
   const raw = join(root, 'marker-transport.rgb');
-  const base = join(root, 'marker-transport-base.ts');
   writeFileSync(raw, Buffer.concat(frames));
   const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', raw,
     '-c:v', 'libx264', '-bf', '0', '-g', '24', '-keyint_min', '24', '-sc_threshold', '0', '-pix_fmt', 'yuv420p',
-    '-mpegts_copyts', '1', '-output_ts_offset', '2.65', '-f', 'mpegts', base], { encoding: 'utf8' });
+    '-video_track_timescale', '24000', '-use_editlist', '0', file], { encoding: 'utf8' });
   assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
+}
+
+/** Remove video packets before a non-keyframe cut while keeping sound and control packets at their original times. */
+function cutTransportVideoPackets(root: string, base: string, file: string): string {
+  if (existsSync(file)) return file;
   const data = readFileSync(base);
   const packetPid = (pos: number) => ((data[pos + 1] & 0x1f) << 8) | data[pos + 2];
   const pesPayload = (pos: number): number | null => {
@@ -191,6 +222,104 @@ function writeCutTransportStream(root: string): string {
     if (packetPid(pos) !== videoPid || pos >= cut.pos) parts.push(data.subarray(pos, pos + 188));
   }
   writeFileSync(file, Buffer.concat(parts));
+  return file;
+}
+
+/** Flashing MPEG-TS cut after a keyframe, so the first decodable picture is later than the stream start. */
+function writeCutTransportStream(root: string): string {
+  const file = join(root, 'marker-cut-between-keyframes.ts');
+  if (existsSync(file)) return file;
+  const video = writeTransportVideo(root);
+  const base = join(root, 'marker-transport-base.ts');
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', video, '-c', 'copy', '-mpegts_copyts', '1', '-output_ts_offset', '2.65', '-f', 'mpegts', base], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return cutTransportVideoPackets(root, base, file);
+}
+
+/** Flashing MPEG-TS whose sound begins before the video, cut between keyframes as a broadcast capture can be. */
+function writeCutTransportStreamWithSound(root: string): string {
+  const file = join(root, 'marker-sound-cut-between-keyframes.ts');
+  if (existsSync(file)) return file;
+  const video = writeTransportVideo(root);
+  const base = join(root, 'marker-sound-transport-base.ts');
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
+    '-itsoffset', '1.6', '-i', video,
+    '-map', '0:a', '-map', '1:v', '-c:a', 'mp2', '-c:v', 'copy',
+    '-mpegts_copyts', '1', '-output_ts_offset', '2.627', '-f', 'mpegts', base], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return cutTransportVideoPackets(root, base, file);
+}
+
+/** Flashing MPEG program stream whose sound begins before the video, byte-cut between keyframes. */
+function writeCutProgramStreamWithSound(root: string): string {
+  const file = join(root, 'marker-sound-cut-between-keyframes.mpg');
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const fps = 24;
+  const frames: Buffer[] = [];
+  for (let i = 0; i < 7 * fps; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (Math.floor(i / 3) % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, 'marker-program.rgb');
+  const video = join(root, 'marker-program-video.m2v');
+  const base = join(root, 'marker-program-base.mpg');
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', raw,
+    '-c:v', 'mpeg2video', '-bf', '2', '-g', '24', '-keyint_min', '24', '-sc_threshold', '0', '-pix_fmt', 'yuv420p', '-f', 'mpeg2video', video], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const muxed = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=7',
+    '-itsoffset', '1.6', '-i', video,
+    '-map', '0:a', '-map', '1:v', '-c:a', 'mp2', '-c:v', 'copy',
+    '-output_ts_offset', '2.627', '-f', 'mpeg', base], { encoding: 'utf8' });
+  assert.equal(muxed.status, 0, muxed.stderr);
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time,pos,flags', '-of', 'json', base], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(probe.status, 0, probe.stderr);
+  const timed = (JSON.parse(probe.stdout).packets ?? [])
+    .filter((x: { pts_time?: string; pos?: string }) => x.pts_time !== undefined && x.pos !== undefined && x.pts_time !== 'N/A' && x.pos !== 'N/A')
+    .map((x: { pts_time: string; pos: string; flags?: string }) => ({ pts: Number(x.pts_time), pos: Number(x.pos), flags: x.flags ?? '' }));
+  assert.ok(timed.length >= 2, `too few timed program stream packets: ${probe.stdout.slice(0, 500)}`);
+  const first = timed[0].pts;
+  const pick = timed.find((x) => x.pts >= first + 1.55 && !x.flags.includes('K')) ?? timed.find((x) => x.pts >= first + 1.55);
+  assert.ok(pick, 'the generated program stream is too short for a cut between keyframes');
+  const data = readFileSync(base);
+  writeFileSync(file, data.subarray(pick.pos));
+  return file;
+}
+
+/** An all-keyframe flashing MP4 stream-copied after 0.1 s, which ffmpeg writes with an edit list. */
+function writeEditListTrimmedClip(root: string): string {
+  const file = join(root, 'marker-edit-list-trim.mp4');
+  if (existsSync(file)) return file;
+  const base = writeRateFlashClip(root, '24', 3, 3, false, true);
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-ss', '0.1', '-i', base, '-c', 'copy', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const bytes = readFileSync(file);
+  assert.ok(bytes.includes('elst'), 'ffmpeg did not write the edit list this fixture needs');
+  return file;
+}
+
+/** Flashing video copied into Matroska with a negative input offset. */
+function writeNegativeOffsetMkvClip(root: string): string {
+  const file = join(root, 'marker-negative-offset.mkv');
+  if (existsSync(file)) return file;
+  const base = writeRateFlashClip(root, '24');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-itsoffset', '-0.5', '-i', base, '-c', 'copy', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
+/** Flashing MPEG-TS whose 33 bit presentation clock starts at 95,443 s and wraps negative. */
+function writeHighTimestampTransportClip(root: string): string {
+  const file = join(root, 'marker-high-timestamp.ts');
+  if (existsSync(file)) return file;
+  const base = writeRateFlashClip(root, '24');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', base, '-c', 'copy', '-mpegts_copyts', '1', '-output_ts_offset', '95443', '-f', 'mpegts', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
   return file;
 }
 
@@ -254,6 +383,19 @@ test('a looping GIF folds failure times onto one play', () => {
   const times = cueTimes(srt);
   assert.equal(times.length, 1, srt);
   assert.ok(times[0][1] <= 2.001, `folded end ${times[0][1]}`);
+});
+
+test('the reader\'s 40 frame mixed GIF writes one cue per kind across repeated plays', () => {
+  const file = join(OUT, 'mixed-loop-40.gif');
+  writeMixedLoopingGif(file);
+  const out = join(OUT, 'mixed-loop-40.srt');
+  const r = runCli([file, '--display', '1024x768', '--markers', out]);
+  assert.equal(r.code, 1, r.stderr);
+  const srt = readFileSync(out, 'utf8');
+  const times = cueTimes(srt);
+  assert.equal(times.length, 2, srt);
+  assert.equal((srt.match(/red flashes/g) ?? []).length, 1, srt);
+  assert.equal((srt.match(/general flashes/g) ?? []).length, 1, srt);
 });
 
 test('a dark background failure writes one entry, not a duplicate', () => {
@@ -397,10 +539,8 @@ test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {
   }
 });
 
-test('a video without sound uses the first decoded picture time once, never twice', () => {
+test('a video without sound uses the exact first decoded picture shift once, never twice', () => {
   const file = writeRateFlashClip(OUT, '24', 3, 3, true);
-  const streamOffset = streamMinusFileStart(file);
-  const firstPicture = firstDecodedSourceTime(file);
   const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);
   assert.ok(Number(probe.stdout.trim().split('\n')[0]) > 0.1, probe.stdout);
@@ -410,9 +550,10 @@ test('a video without sound uses the first decoded picture time once, never twic
   const report = JSON.parse(r.stdout);
   const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
   const [start] = firstCueTimes(readFileSync(out, 'utf8'));
-  const expected = failure.start + Math.max(streamOffset, firstPicture);
+  const shift = exactPresentationShift(file);
+  assert.ok(shift < 0.05, `video-only MP4 shift ${shift}`);
+  const expected = failure.start + shift;
   assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}`);
-  assert.ok(Math.abs(start - (failure.start + streamOffset + firstPicture)) > 0.05 || streamOffset === 0 || firstPicture === 0, 'the two shifts must not both be added');
 });
 
 test('a transport stream cut between keyframes starts at its first decodable picture', () => {
@@ -427,8 +568,64 @@ test('a transport stream cut between keyframes starts at its first decodable pic
   const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
   assert.ok(failure, r.stdout);
   const [start] = firstCueTimes(readFileSync(out, 'utf8'));
-  const expected = failure.start + Math.max(streamOffset, firstPicture);
+  const expected = failure.start + exactPresentationShift(file);
   assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}; stream ${streamOffset}, first picture ${firstPicture}`);
+});
+
+test('a transport stream with sound first, cut between keyframes, uses the exact decoded-picture shift', () => {
+  const file = writeCutTransportStreamWithSound(OUT);
+  assert.equal(formatName(file), 'mpegts');
+  const streamOffset = streamMinusFileStart(file);
+  const firstPicture = firstCopytsPictureTime(file);
+  const shift = exactPresentationShift(file);
+  assert.ok(streamOffset > 1, `sound should start well before the video stream: ${streamOffset}`);
+  assert.ok(firstPicture - fileStart(file) > streamOffset + 0.2, `stream offset ${streamOffset}, exact shift ${shift}`);
+  const out = join(OUT, 'sound-cut-transport-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+  assert.ok(failure, r.stdout);
+  const [start] = firstCueTimes(readFileSync(out, 'utf8'));
+  const expected = failure.start + shift;
+  assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}; exact shift ${shift}`);
+});
+
+test('a program stream with sound first, cut between keyframes, uses the exact decoded-picture shift', () => {
+  const file = writeCutProgramStreamWithSound(OUT);
+  assert.equal(formatName(file), 'mpeg');
+  const streamOffset = streamMinusFileStart(file);
+  const firstPicture = firstCopytsPictureTime(file);
+  const shift = exactPresentationShift(file);
+  assert.ok(streamOffset > 0.4, `sound should start before the video stream: ${streamOffset}`);
+  assert.ok(firstPicture - fileStart(file) > streamOffset + 0.04, `stream offset ${streamOffset}, exact shift ${shift}`);
+  const out = join(OUT, 'sound-cut-program-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+  assert.ok(failure, r.stdout);
+  const [start] = firstCueTimes(readFileSync(out, 'utf8'));
+  const expected = failure.start + shift;
+  assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}; exact shift ${shift}`);
+});
+
+test('edit list, negative Matroska and wrapped transport starts keep the exact decoded-picture shift', () => {
+  for (const [name, file] of [
+    ['edit-list', writeEditListTrimmedClip(OUT)],
+    ['negative-mkv', writeNegativeOffsetMkvClip(OUT)],
+    ['high-ts', writeHighTimestampTransportClip(OUT)],
+  ] as const) {
+    const out = join(OUT, `${name}-exact-shift.srt`);
+    const r = runCli([file, '--markers', out, '--json']);
+    assert.equal(r.code, 1, `${name}: ${r.stderr}`);
+    const report = JSON.parse(r.stdout);
+    const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+    assert.ok(failure, `${name}: ${r.stdout}`);
+    const [start] = firstCueTimes(readFileSync(out, 'utf8'));
+    const expected = failure.start + exactPresentationShift(file);
+    assert.ok(Math.abs(start - expected) < 0.05, `${name}: ${start} != ${expected}`);
+  }
 });
 
 test('variable frame rate times come from the pictures, not the average rate', () => {

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { OUT, writeClip, writeLatePictureClip } from './helpers.ts';
+import { OUT, writeClip, writeLatePictureClip, writeVideoOnlyLatePictureClip } from './helpers.ts';
+import { probeVideo } from './frag-media.ts';
 import { base, browser } from './web-page.ts';
 
 test('the report can download failure markers as SRT', async () => {
@@ -54,5 +55,23 @@ test('a video whose picture starts late writes the times its player shows', asyn
   const [start, end] = firstCueTimes(await readFile(path, 'utf8'));
   assert.ok(Math.abs(start - 0.5) < 0.15, `first cue starts at ${start}`);
   assert.ok(end > 3.2, `first cue ends at ${end}`);
+  await page.close();
+});
+
+test('a video-only MP4 with a late first picture writes the clock its own player shows', async () => {
+  const file = await writeVideoOnlyLatePictureClip();
+  const player = await probeVideo(file);
+  const playerFirst = player.firstTS ?? player.firstCT;
+  assert.ok(playerFirst !== null, 'the browser player did not name its first picture time');
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${base}/index.html`);
+  await page.setInputFiles('#file', file);
+  await page.waitForSelector('#report:not([hidden])', { timeout: 90000 });
+  assert.equal(await page.locator('#download-markers:not([hidden])').count(), 1);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download-markers')]);
+  const path = join(OUT, 'downloaded-video-only-late-markers.srt');
+  await download.saveAs(path);
+  const [start] = firstCueTimes(await readFile(path, 'utf8'));
+  assert.ok(Math.abs(start - playerFirst) < 0.15, `cue ${start}, browser player first picture ${playerFirst}`);
   await page.close();
 });

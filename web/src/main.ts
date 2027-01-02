@@ -63,15 +63,18 @@ function newWorker(): Worker {
 
 // ------------------------------------------------------------------ view states
 
-let lastState = 'empty';
 function show(state: 'empty' | 'busy' | 'error' | 'report'): void {
   for (const id of ['empty', 'busy', 'error', 'report']) $(id).hidden = id !== state;
   $('result').setAttribute('aria-busy', String(state === 'busy'));
-  // on narrow screens the result sits under the intake column: bring it into view when the state changes
-  if (state !== lastState && state !== 'empty' && window.matchMedia('(max-width: 53.75em)').matches) {
-    $('result').scrollIntoView({ block: 'start' });
-  }
-  lastState = state;
+}
+
+// Only at the visitor's start or stop, never on progress, completion or a redraw.
+// Focus the stable section, not the verdict that the live region will announce.
+function revealResult(): void {
+  if (!window.matchMedia('(max-width: 53.75em)').matches) return;
+  const result = $('result');
+  result.focus({ preventScroll: true });
+  result.scrollIntoView({ block: 'start' });
 }
 
 function busy(name: string, frac: number, detail: string): void {
@@ -84,11 +87,11 @@ function busy(name: string, frac: number, detail: string): void {
 }
 
 function fail(message: string, cli?: string): void {
-  show('error');
   $('error-text').textContent = message;
   const pre = $('error-cli');
   pre.hidden = !cli;
   pre.textContent = cli ?? '';
+  show('error');
 }
 
 /** The text size set in the browser, against the usual 16 px. */
@@ -940,10 +943,10 @@ const VERDICT_WORD = { pass: 'Pass', warn: 'Warning', fail: 'Fail' } as const;
 
 function render(r: Result): void {
   const rep = r.before;
-  show('report');
   const v = $('verdict');
   v.textContent = VERDICT_WORD[rep.verdict];
   v.className = `verdict ${rep.verdict}`;
+  show('report');
   $('download-markers').hidden = countFailureMarkers(rep) === 0 && rep.complete;
   const g = rep.general;
   const red = rep.red;
@@ -1142,10 +1145,14 @@ function run(work: (signal: AbortSignal) => Promise<void>): void {
   work(signal).catch((e) => {
     if (!signal.aborted) fail(e instanceof Error ? e.message : String(e));
   });
+  revealResult();
 }
 
 function start(blob: Blob, name: string): void {
-  run((signal) => screenBlob(blob, name, signal));
+  run((signal) => {
+    busy(name, 0, 'Reading file');
+    return screenBlob(blob, name, signal);
+  });
 }
 
 function setup(): void {
@@ -1190,6 +1197,7 @@ function setup(): void {
   $('cancel').addEventListener('click', () => {
     newJob();
     show(current ? 'report' : 'empty');
+    revealResult();
   });
   $('again').addEventListener('click', () => {
     // Keep the current report until a file is actually chosen; canceling
@@ -1222,12 +1230,13 @@ function setup(): void {
     return `<li><button type="button" data-name="${s.name}" aria-pressed="false"><span>${s.label}</span><span class="expect ${ex}" aria-label="expected result ${ex}">${ex}</span></button></li>`;
   }).join('');
   list.querySelectorAll('button').forEach((b) =>
-    b.addEventListener('click', () => {
+    b.addEventListener('click', (event) => {
       extraFilesNote = '';
       list.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       const name = b.dataset.name!;
       const spec = CLIPS.find((c) => c.name === name)!;
       runJob(newJob(), async (w) => post(w, { type: 'synthetic', name, areaRule: settings().area }), `${name}`, true, spec.duration);
+      if (event.isTrusted) revealResult(); // not the demo selected by the URL below
     }),
   );
   // a synthetic clip can be preselected for screenshots and demos: #sample=<name>

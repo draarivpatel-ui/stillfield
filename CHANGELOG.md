@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
+
 ## 0.9.0 (2027-01-06)
 
 The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. EDL timelines start one hour in; the Resolve rates up to 60 fps are kept, and any other rate uses 30 fps timecode as a clock. When a video's first picture starts after the file start, SRT times are shifted to the player's clock; when that start is not known, entries say they are counted from the first picture. Passes and warning-only screens write no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker. Existing files that do not look like Stillfield marker files are refused instead of overwritten. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each screened input instead of one output replacing the last.

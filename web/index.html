@@ -82,7 +82,7 @@
     <p class="privacy">Files are screened on this computer; an animated PNG named .png can be dropped. Nothing is uploaded, and nothing you drop is played.</p>
   </aside>
 
-  <section id="result" class="result" aria-live="polite" aria-busy="false">
+  <section id="result" class="result" tabindex="-1" aria-label="Screening result" aria-live="polite" aria-busy="false">
     <div id="empty" class="empty">
       <h1 class="empty-title">Drop a file to screen it.</h1>
       <figure class="rule-figure">
@@ -115,7 +115,7 @@
       <button id="cancel" class="button button-quiet" type="button">Stop</button>
     </div>
 
-    <div id="error" class="error" role="alert" hidden>
+    <div id="error" class="error" hidden>
       <h1 class="error-title">Could not screen this</h1>
       <p id="error-text"></p>
       <pre id="error-cli" class="code" hidden></pre>

@@ -4,7 +4,7 @@
 
 **Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.
 
-**Timing**. EDL timelines start one hour in; the Resolve rates up to 60 fps are kept, and any other rate uses 30 fps timecode as a clock. When a video's first picture starts after the file start, SRT times are shifted to the player's clock from the first decoded picture's own container time.
+**Timing**. EDL timelines start one hour in; the Resolve rates up to 60 fps are kept, and any other rate uses 30 fps timecode as a clock. When a video's first picture starts after the file start, SRT times follow the video's own clock, from the first picture ffmpeg decodes.
 
 **Files**. Existing files that do not look like Stillfield marker files are refused instead of overwritten. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each screened input instead of one output replacing the last.
 The web page now has a button beside the JSON download that downloads the same failure markers as `clip.flashes.srt`. It is hidden when a complete screen has nothing failed.

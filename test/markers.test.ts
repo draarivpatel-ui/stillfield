@@ -251,19 +251,21 @@ test('non-looping report times are trusted beyond the stated duration', () => {
   assert.match(text, /00:00:12,600 --> 00:00:14,950/);
 });
 
-test('marker documentation uses the short player timing wording and drops promises files do not keep', () => {
+test('the README names exactly the timeline rates the EDL keeps, and says Resolve itself was not tried', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.match(readme, /right-clicking the timeline in the Media Pool/);
-  assert.match(readme, /Set the timeline to the video's frame rate; marker times for a rate such as 10 fps need a 30 fps timeline\./);
-  assert.match(readme, /SRT times match what a video player shows\./);
-  assert.doesNotMatch(readme, /says when that start is unknown/);
-  assert.doesNotMatch(readme, /Batch inputs get numbered files\. Foreign files are refused\./);
-  assert.doesNotMatch(readme, /File comments carry rate and timing details\./);
-  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
-  assert.doesNotMatch(changelog, /when that start is not known, entries say they are counted from the first picture/);
-  assert.match(changelog, /\*\*Markers\*\*/);
-  assert.match(changelog, /\*\*Timing\*\*/);
-  assert.match(changelog, /\*\*Files\*\*/);
+  const list = /video's frame rate when that is ([\d., or]+), drop frame for ([\d. and]+)\./.exec(readme);
+  assert.ok(list, 'the README lists the rates');
+  const numbers = (text: string) => (text.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+  const edl = (fps: number) => formatMarkers(report({ fps, reasons: [reason(1, 2)] }), 'edl');
+  const named = numbers(list[1]);
+  const drop = numbers(list[2]);
+  assert.equal(named.length, 10);
+  for (const fps of named) {
+    assert.doesNotMatch(edl(fps), /used as a clock/, `${fps} fps`);
+    assert.equal(/^FCM: DROP FRAME$/m.test(edl(fps)), drop.includes(fps), `${fps} fps`);
+  }
+  for (const fps of [10, 12.5, 15, 72, 90, 100, 119.88, 120]) assert.match(edl(fps), /Import into a 30 fps timeline/, `${fps} fps`);
+  assert.match(readme, /has not been tried in Resolve itself/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {

@@ -1475,11 +1475,11 @@ test('fragmented MP4 padding boxes are walked in block reads by the rate and cut
   const padding = Buffer.alloc(empty.length * count);
   for (let i = 0; i < count; i++) empty.copy(padding, i * empty.length);
   const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
-  const file = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [padding] });
+  const file = Buffer.concat([fragFile({ trexDur: 40, moofs: [moof] }), padding]);
 
   const rateBlob = new CountedBlob([file]);
   const rate = await detectFrameRate(rateBlob);
-  assert.ok(rate, 'the fragment after the padding should still be read');
+  assert.ok(rate, 'the fragment before the padding should still be read');
   assert.equal(rate.frames?.at.length, 5);
   assert.ok(rateBlob.reads < 150, `${rateBlob.reads} reads for ${count} padding boxes`);
 

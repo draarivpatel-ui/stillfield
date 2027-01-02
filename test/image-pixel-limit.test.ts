@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createDeflate, deflateSync } from 'node:zlib';
 import { OUT, runCli } from './helpers.ts';
 import { decodeGif } from '../src/core/index.ts';
+import { openSource } from '../src/node/sources.ts';
 
 const crcTable = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -94,6 +95,12 @@ function scanlineData(width: number, height: number, bitDepth: number, colorType
 function validPng(width: number, height: number, bitDepth = 8, colorType = 6, interlace = 0, palette?: Uint8Array): Uint8Array {
   const raw = scanlineData(width, height, bitDepth, colorType, interlace);
   return pngChunks(width, height, deflateSync(raw, { level: 9 }), { bitDepth, colorType, interlace, palette });
+}
+
+async function readFirstFrame(file: string): Promise<Uint8Array> {
+  const source = await openSource(file, { display: 'native' });
+  for await (const frame of source.frames) return Uint8Array.from(frame.data);
+  throw new Error('no frame');
 }
 
 async function deflateFlatRgba(width: number, height: number, rgba: [number, number, number, number]): Promise<Uint8Array> {
@@ -271,7 +278,6 @@ test('an interlaced PNG is still screened', () => {
   assert.equal(report.media.height, 13);
 });
 
-
 test('depth and colour pairs that pngjs accepts are still read', () => {
   const palette = Uint8Array.of(0, 0, 0, 255, 255, 255);
   const cases = [
@@ -306,7 +312,6 @@ test('a PNG whose compressed stream is split across many IDAT chunks is still sc
   assert.equal(report.schema, 'stillfield/report@1');
 });
 
-
 test('a still PNG whose compressed stream ends early is not screened', () => {
   const file = join(OUT, 'short-zlib-still.png');
   writeFileSync(file, cutNoisePng());
@@ -330,6 +335,54 @@ test('a short PNG in a folder of frames names the frame and stops the run', () =
   assert.match(report.error, /ends before the stated 256 x 256 picture is complete/);
 });
 
+test('a cut PNG is refused at every size and place, whatever the missing part would show', async () => {
+  for (const size of [16, 64, 512, 1024]) {
+    const compressed = deflateSync(noisyRgbaScanlines(size, size));
+    for (const part of [0.3, 0.6, 0.95]) {
+      const file = join(OUT, `cut-${size}-${part}.png`);
+      writeFileSync(file, pngChunks(size, size, compressed.subarray(0, Math.floor(compressed.length * part))));
+      await assert.rejects(readFirstFrame(file), /ends before the stated \d+ x \d+ picture is complete/, `${size} ${part}`);
+    }
+  }
+});
+
+test('a PNG with a broken block in its stream is called damaged', async () => {
+  const raw = noisyRgbaScanlines(64, 64);
+  const half = raw.length / 2;
+  const block = (bytes: Uint8Array, flip: number): Uint8Array =>
+    cat(Uint8Array.of(0, bytes.length & 255, bytes.length >>> 8, ((~bytes.length) & 255) ^ flip, ((~bytes.length) >>> 8) & 255), bytes);
+  const stream = cat(Uint8Array.of(0x78, 0x01), block(raw.subarray(0, half), 0), block(raw.subarray(half), 1));
+  const file = join(OUT, 'broken-block.png');
+  writeFileSync(file, pngChunks(64, 64, stream));
+  await assert.rejects(readFirstFrame(file), /picture data in broken-block\.png is damaged/);
+});
+
+test('a PNG with more data than its picture needs is never said to end early', async () => {
+  const row = 1 + 64 * 4;
+  const raw = noisyRgbaScanlines(64, 65);
+  const exact = deflateSync(raw.subarray(0, 64 * row));
+  const streams = { 'extra-row': deflateSync(raw), 'extra-byte': deflateSync(raw.subarray(0, 64 * row + 1)), 'bytes-after-the-end': cat(exact, Uint8Array.of(1, 2, 3, 4)) };
+  for (const [name, stream] of Object.entries(streams)) {
+    const file = join(OUT, `${name}.png`);
+    writeFileSync(file, pngChunks(64, 64, stream));
+    try {
+      await readFirstFrame(file);
+    } catch (e) {
+      // pngjs 7 itself stops at some of these files, as in every earlier version. Only the reason must not be false.
+      assert.doesNotMatch(String(e), /ends before|is damaged/, name);
+    }
+  }
+});
+
+test('a PNG without its zlib checksum is read pixel for pixel', async () => {
+  const raw = noisyRgbaScanlines(64, 64);
+  const whole = deflateSync(raw);
+  const file = join(OUT, 'whole.png');
+  const bare = join(OUT, 'no-checksum.png');
+  writeFileSync(file, pngChunks(64, 64, whole));
+  writeFileSync(bare, pngChunks(64, 64, whole.subarray(0, whole.length - 4)));
+  assert.deepEqual(await readFirstFrame(bare), await readFirstFrame(file));
+});
 
 test('a PNG cut inside the IHDR checksum is measured before decoding', () => {
   const file = join(OUT, 'cut-ihdr-crc.png');

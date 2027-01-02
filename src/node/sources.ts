@@ -602,17 +602,25 @@ function pngCompressedData(buf: Uint8Array): { width: number; height: number; ne
   return { width, height, needed, compressed: pieces.length === 1 ? pieces[0] : Buffer.concat(pieces) };
 }
 
+/**
+ * Refuses a PNG whose picture data ends early or is broken. pngjs 7 ignores those zlib errors in a picture that is not
+ * interlaced and fills the missing part with whatever its memory held, so its result cannot show the fault.
+ */
 function refuseIncompletePngStream(file: string, buf: Uint8Array): void {
   const png = pngCompressedData(buf);
   if (!png || png.needed > BigInt(Number.MAX_SAFE_INTEGER - 1)) return;
-  const maxOutputLength = Number(png.needed) + 1;
+  // One block for the whole picture: many small ones cost more time and memory.
+  const room = Math.max(64, Number(png.needed) + 1);
   let length: number;
   try {
-    // Raw inflation skips the zlib header and checksum, so permitted trailing bytes do not count as picture data.
-    // PNG.sync.read still applies its own zlib checks; this first check only proves the picture end is present.
-    length = inflateRawSync(png.compressed.subarray(2), { maxOutputLength }).length;
-  } catch {
-    throw new Error(`the PNG picture data in ${basename(file)} ends before the stated ${png.width} x ${png.height} picture is complete`);
+    // Raw inflation skips the zlib header and checksum, so bytes after the end do not count as picture data.
+    length = inflateRawSync(png.compressed.subarray(2), { maxOutputLength: room, chunkSize: room }).length;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'Z_DATA_ERROR') throw new Error(`the PNG picture data in ${basename(file)} is damaged`);
+    // More data than the picture needs is no early end, and neither is a lack of memory: pngjs decides those.
+    if (code !== 'Z_BUF_ERROR') return;
+    length = 0;
   }
   if (BigInt(length) < png.needed) {
     throw new Error(`the PNG picture data in ${basename(file)} ends before the stated ${png.width} x ${png.height} picture is complete`);

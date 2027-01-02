@@ -1,7 +1,6 @@
 // GIF decoding with frame disposal. omggif (MIT) reads the blocks; the pictures are decoded here, so that damaged
 // data is noticed. Works in Node and the browser.
 import omggif from 'omggif';
-import { MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS_TEXT } from './image-pixels.ts';
 
 export interface GifFrames {
   width: number;
@@ -32,6 +31,10 @@ export interface GifDecodeState {
   /** Frames whose picture data stopped before the frame was full. */
   damagedFrames: number;
 }
+
+/** Pixels of one GIF logical screen or composited picture, a little above the 33,177,600 of a 7680 x 4320 frame. */
+const MAX_GIF_PIXELS = 33_554_432;
+const MAX_GIF_PIXELS_TEXT = '33,554,432';
 
 /**
  * The pixels of all frames together (512 MB) that a picture may have which grows for its first frame. A few bytes can
@@ -94,8 +97,8 @@ export class GifDecoder {
       (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61;
     const logicalWidth = gifSignature && bytes.length >= 10 ? bytes[6] | (bytes[7] << 8) : 0;
     const logicalHeight = gifSignature && bytes.length >= 10 ? bytes[8] | (bytes[9] << 8) : 0;
-    if (logicalWidth * logicalHeight > MAX_IMAGE_PIXELS) {
-      throw new Error(`the GIF logical screen is ${logicalWidth} x ${logicalHeight} pixels, above the ${MAX_IMAGE_PIXELS_TEXT} pixel limit`);
+    if (logicalWidth * logicalHeight > MAX_GIF_PIXELS) {
+      throw new Error(`the GIF logical screen is ${logicalWidth} x ${logicalHeight} pixels, above the ${MAX_GIF_PIXELS_TEXT} pixel limit`);
     }
     this.blocks = readBlocks(bytes);
     if (!this.blocks.trailer && this.blocks.completeEnd === 0) {
@@ -115,8 +118,8 @@ export class GifDecoder {
     const first = n > 0 ? this.reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
     this.width = Math.max(this.reader.width, first.x + first.width);
     this.height = Math.max(this.reader.height, first.y + first.height);
-    if (this.width * this.height > MAX_IMAGE_PIXELS) {
-      throw new Error(`the GIF picture is ${this.width} x ${this.height} pixels, above the ${MAX_IMAGE_PIXELS_TEXT} pixel limit`);
+    if (this.width * this.height > MAX_GIF_PIXELS) {
+      throw new Error(`the GIF picture is ${this.width} x ${this.height} pixels, above the ${MAX_GIF_PIXELS_TEXT} pixel limit`);
     }
     const grown = this.width * this.height > this.reader.width * this.reader.height;
     if (grown && this.width * this.height * n > MAX_GROWN_PIXELS) {

@@ -3,7 +3,6 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
-import { MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS_TEXT } from '../core/image-pixels.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
 import { animationPlaybackLoops } from '../core/animation.ts';
 import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
@@ -249,10 +248,8 @@ function readContainerStart(file: string): Buffer {
 }
 
 /** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
-export function readPngFile(file: string, start = readStart(file, 24)): Buffer | null {
-  if (!hasPngSignature(start)) return null;
-  refuseOversizePng(start.length >= 24 ? start : readStart(file, 24));
-  return readFileSync(file);
+export function readPngFile(file: string, start = readStart(file, 8)): Buffer | null {
+  return hasPngSignature(start) ? readFileSync(file) : null;
 }
 
 /** Refuses animated or uncertain WebP before its extension sends it down another path. */
@@ -542,23 +539,60 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
-function pngIhdrDimensions(buf: Uint8Array): { width: number; height: number } | null {
-  if (!hasPngSignature(buf) || buf.length < 24 || uint32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
-  return { width: uint32(buf, 16), height: uint32(buf, 20) };
+// zlib Technical Details, "Maximum Compression Factor": one deflate byte can describe at most 1032 bytes out.
+const PNG_DEFLATE_MAX_OUTPUT = 1032n;
+
+function pngSamplesPerPixel(colorType: number): number | null {
+  return colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 6 ? 4 : null;
 }
 
-function refuseOversizePng(buf: Uint8Array): void {
-  const dimensions = pngIhdrDimensions(buf);
-  if (dimensions && dimensions.width * dimensions.height > MAX_IMAGE_PIXELS) {
-    throw new Error(`the PNG is ${dimensions.width} x ${dimensions.height} pixels, above the ${MAX_IMAGE_PIXELS_TEXT} pixel limit`);
+function pngPlainScanlineBytes(width: number, height: number, bitDepth: number, colorType: number): bigint | null {
+  const samples = pngSamplesPerPixel(colorType);
+  const allowed: Record<number, number[]> = {
+    0: [1, 2, 4, 8, 16],
+    2: [8, 16],
+    3: [1, 2, 4, 8],
+    4: [8, 16],
+    6: [8, 16],
+  };
+  if (!width || !height || !samples || !allowed[colorType]?.includes(bitDepth)) return null;
+  const rowBits = BigInt(width) * BigInt(samples * bitDepth);
+  return BigInt(height) * (1n + (rowBits + 7n) / 8n);
+}
+
+function pngDataTooShort(buf: Uint8Array): { width: number; height: number } | null {
+  if (!hasPngSignature(buf) || buf.length < 33 || uint32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
+  const width = uint32(buf, 16);
+  const height = uint32(buf, 20);
+  const needed = pngPlainScanlineBytes(width, height, buf[24], buf[25]);
+  if (!needed) return null;
+  let compressed = 0n;
+  let p = 33;
+  while (p + 8 <= buf.length) {
+    const len = uint32(buf, p);
+    const type = ascii4(buf, p + 4);
+    const available = buf.length - p;
+    if (len > available - 12) {
+      // A broken length cannot name data the file does not have. Count every byte physically left as a safe upper bound.
+      const possible = compressed + BigInt(Math.max(0, available - 8));
+      return possible * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+    }
+    if (type === 'IDAT') compressed += BigInt(len);
+    if (compressed * PNG_DEFLATE_MAX_OUTPUT >= needed) return null;
+    p += 12 + len;
+    if (type === 'IEND') break;
   }
+  return compressed * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+}
+
+function refuseShortPng(buf: Uint8Array): void {
+  const short = pngDataTooShort(buf);
+  if (short) throw new Error(`the PNG picture is stated as ${short.width} x ${short.height}, but its data is too short for that picture`);
 }
 
 function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
-  if (!bytes) refuseOversizePng(readStart(file, 24));
   const buf = bytes ?? readFileSync(file);
-  refuseOversizePng(buf);
   if (isWebp(buf)) {
     const state = webpAnimationState(buf);
     if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
@@ -568,6 +602,7 @@ function readPng(file: string, bytes?: Buffer): PNG {
       `${basename(file)} is an animated PNG (APNG). Screen it as its own file; it cannot be one frame of a PNG folder.`,
     );
   }
+  refuseShortPng(buf);
   return PNG.sync.read(buf);
 }
 

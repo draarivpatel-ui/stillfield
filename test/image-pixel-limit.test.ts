@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { createDeflate, deflateSync } from 'node:zlib';
 import { OUT, runCli } from './helpers.ts';
 import { decodeGif } from '../src/core/index.ts';
 
@@ -32,19 +33,96 @@ function chunk(type: string, payload: Uint8Array): Uint8Array {
   const name = ascii(type);
   return cat(u32(payload.length), name, payload, u32(crc32(cat(name, payload))));
 }
-function pngChunks(width: number, height: number, idat: Uint8Array | null): Uint8Array {
-  const ihdr = cat(u32(width), u32(height), Uint8Array.of(8, 6, 0, 0, 0));
+function pngChunks(
+  width: number,
+  height: number,
+  idat: Uint8Array | null,
+  opts: { bitDepth?: number; colorType?: number; interlace?: number; palette?: Uint8Array; idatPieces?: Uint8Array[] } = {},
+): Uint8Array {
+  const ihdr = cat(u32(width), u32(height), Uint8Array.of(opts.bitDepth ?? 8, opts.colorType ?? 6, 0, 0, opts.interlace ?? 0));
+  const pieces = opts.idatPieces ?? (idat ? [idat] : []);
   return cat(
     Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
     chunk('IHDR', ihdr),
-    ...(idat ? [chunk('IDAT', idat)] : []),
+    ...(opts.palette ? [chunk('PLTE', opts.palette)] : []),
+    ...pieces.map((piece) => chunk('IDAT', piece)),
     chunk('IEND', new Uint8Array(0)),
   );
 }
-function validZeroPng(width: number, height: number): Uint8Array {
-  const raw = Buffer.alloc(height * (1 + width * 4));
-  return pngChunks(width, height, deflateSync(raw, { level: 9 }));
+
+const ADAM7 = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+function samplesPerPixel(colorType: number): number {
+  return colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
 }
+function scanlineBytes(width: number, bitsPerPixel: number): number {
+  return Math.ceil((width * bitsPerPixel) / 8);
+}
+function passSize(width: number, height: number, pass: readonly [number, number, number, number] | number[]): [number, number] {
+  const [x0, y0, xs, ys] = pass;
+  return [width > x0 ? Math.ceil((width - x0) / xs) : 0, height > y0 ? Math.ceil((height - y0) / ys) : 0];
+}
+function scanlineData(width: number, height: number, bitDepth: number, colorType: number, interlace: number): Uint8Array {
+  const bits = samplesPerPixel(colorType) * bitDepth;
+  const passes = interlace ? ADAM7 : [[0, 0, 1, 1]] as const;
+  let total = 0;
+  for (const pass of passes) {
+    const [pw, ph] = passSize(width, height, pass);
+    if (pw && ph) total += ph * (1 + scanlineBytes(pw, bits));
+  }
+  const out = new Uint8Array(total);
+  const fill = colorType === 3 ? 0 : 0xff;
+  let at = 0;
+  for (const pass of passes) {
+    const [pw, ph] = passSize(width, height, pass);
+    if (!pw || !ph) continue;
+    for (let y = 0; y < ph; y++) {
+      out[at++] = 0;
+      out.fill(fill, at, at + scanlineBytes(pw, bits));
+      at += scanlineBytes(pw, bits);
+    }
+  }
+  return out;
+}
+function validPng(width: number, height: number, bitDepth = 8, colorType = 6, interlace = 0, palette?: Uint8Array): Uint8Array {
+  const raw = scanlineData(width, height, bitDepth, colorType, interlace);
+  return pngChunks(width, height, deflateSync(raw, { level: 9 }), { bitDepth, colorType, interlace, palette });
+}
+
+async function deflateFlatRgba(width: number, height: number, rgba: [number, number, number, number]): Promise<Uint8Array> {
+  const row = Buffer.alloc(1 + width * 4);
+  for (let x = 0; x < width; x++) {
+    row[1 + x * 4] = rgba[0];
+    row[2 + x * 4] = rgba[1];
+    row[3 + x * 4] = rgba[2];
+    row[4 + x * 4] = rgba[3];
+  }
+  const rowsPerWrite = 4;
+  const rows = Buffer.alloc(row.length * rowsPerWrite);
+  for (let y = 0; y < rowsPerWrite; y++) row.copy(rows, y * row.length);
+  const deflate = createDeflate({ level: 9 });
+  const pieces: Buffer[] = [];
+  deflate.on('data', (piece: Buffer) => pieces.push(piece));
+  const done = new Promise<void>((resolve, reject) => {
+    deflate.once('end', resolve);
+    deflate.once('error', reject);
+  });
+  for (let y = 0; y < height; y += rowsPerWrite) {
+    const count = Math.min(rowsPerWrite, height - y);
+    if (!deflate.write(count === rowsPerWrite ? rows : rows.subarray(0, count * row.length))) await once(deflate, 'drain');
+  }
+  deflate.end();
+  await done;
+  return cat(...pieces);
+}
+
 function largeLogicalScreenGif(width: number, height: number): Uint8Array {
   return Uint8Array.from([
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
@@ -57,15 +135,136 @@ function largeLogicalScreenGif(width: number, height: number): Uint8Array {
   ]);
 }
 
-test('a PNG over the pixel limit is not screened and says the size and limit', () => {
-  const file = join(OUT, 'over-limit.png');
+function boundaryCompressedPng(): Uint8Array {
+  return deflateSync(Buffer.alloc(1024 * (1 + 1024 * 4)), { level: 9 });
+}
+
+test('a PNG whose compressed data cannot hold its stated picture is not screened', () => {
+  const file = join(OUT, 'short-for-picture.png');
   writeFileSync(file, pngChunks(16384, 8192, null));
   const r = runCli([file, '--json'], {}, 10000);
   assert.equal(r.code, 2, r.stderr);
   const report = JSON.parse(r.stdout);
   assert.equal(report.schema, 'stillfield/not-screened@1');
-  assert.match(report.error, /16384 x 8192 pixels/);
-  assert.match(report.error, /16,777,216 pixel limit/);
+  assert.match(report.error, /stated as 16384 x 8192/);
+  assert.match(report.error, /data is too short/);
+});
+
+test('PNG data just below the deflate proof is refused before decoding', () => {
+  const compressed = boundaryCompressedPng();
+  const scanlineBytesNeeded = 1024 * (1 + 1024 * 4);
+  const minimumCompressedBytes = Math.ceil(scanlineBytesNeeded / 1032);
+  assert.ok(compressed.length >= minimumCompressedBytes);
+  const file = join(OUT, 'just-below-deflate-bound.png');
+  writeFileSync(file, pngChunks(1024, 1024, compressed.subarray(0, minimumCompressedBytes - 1)));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.match(report.error, /stated as 1024 x 1024/);
+  assert.match(report.error, /data is too short/);
+});
+
+test('PNG data just above the deflate proof is still screened', () => {
+  const compressed = boundaryCompressedPng();
+  const scanlineBytesNeeded = 1024 * (1 + 1024 * 4);
+  const minimumCompressedBytes = Math.ceil(scanlineBytesNeeded / 1032);
+  assert.ok(compressed.length - minimumCompressedBytes < 100, `compressed length ${compressed.length}, minimum ${minimumCompressedBytes}`);
+  const file = join(OUT, 'just-above-deflate-bound.png');
+  writeFileSync(file, pngChunks(1024, 1024, compressed));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/report@1');
+  assert.equal(report.media.width, 1024);
+  assert.equal(report.media.height, 1024);
+});
+
+test('a flat-colour 7680 x 4320 PNG is still screened', async () => {
+  const compressed = await deflateFlatRgba(7680, 4320, [255, 255, 255, 255]);
+  assert.ok(BigInt(compressed.length) * 1032n >= BigInt(4320 * (1 + 7680 * 4)));
+  const file = join(OUT, 'flat-8k.png');
+  writeFileSync(file, pngChunks(7680, 4320, compressed));
+  const r = runCli([file, '--json'], {}, 30000);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/report@1');
+  assert.equal(report.media.width, 7680);
+  assert.equal(report.media.height, 4320);
+  assert.equal(report.wcag231, 'pass');
+});
+
+test('a flat-colour 1440 x 20000 PNG is still screened', async () => {
+  const compressed = await deflateFlatRgba(1440, 20000, [255, 255, 255, 255]);
+  assert.ok(BigInt(compressed.length) * 1032n >= BigInt(20000 * (1 + 1440 * 4)));
+  const file = join(OUT, 'long-page.png');
+  writeFileSync(file, pngChunks(1440, 20000, compressed));
+  const r = runCli([file, '--json'], {}, 30000);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/report@1');
+  assert.equal(report.media.width, 1440);
+  assert.equal(report.media.height, 20000);
+  assert.equal(report.wcag231, 'pass');
+});
+
+test('16 bit, palette, 1 bit and grey PNG scanlines are counted by format', () => {
+  const palette = Uint8Array.of(0, 0, 0, 255, 255, 255);
+  const cases = [
+    ['grey-16', 16, 0, undefined],
+    ['grey-1', 1, 0, undefined],
+    ['palette-8', 8, 3, palette],
+    ['palette-1', 1, 3, palette],
+    ['truecolour-16', 16, 2, undefined],
+  ] as const;
+  for (const [name, bitDepth, colorType, plte] of cases) {
+    const file = join(OUT, `${name}.png`);
+    writeFileSync(file, validPng(19, 13, bitDepth, colorType, 0, plte));
+    const r = runCli([file, '--json'], {}, 10000);
+    assert.equal(r.code, 0, `${name}: ${r.stderr}`);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.schema, 'stillfield/report@1');
+    assert.equal(report.media.width, 19);
+    assert.equal(report.media.height, 13);
+  }
+});
+
+test('an interlaced PNG is still screened', () => {
+  const file = join(OUT, 'interlaced.png');
+  writeFileSync(file, validPng(19, 13, 8, 0, 1));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/report@1');
+  assert.equal(report.media.width, 19);
+  assert.equal(report.media.height, 13);
+});
+
+test('a PNG whose compressed stream is split across many IDAT chunks is still screened', () => {
+  const width = 32;
+  const height = 32;
+  const compressed = deflateSync(scanlineData(width, height, 8, 6, 0), { level: 9 });
+  const pieces: Uint8Array[] = [];
+  for (let at = 0; at < compressed.length; at += 7) pieces.push(compressed.subarray(at, at + 7));
+  assert.ok(pieces.length > 3);
+  const file = join(OUT, 'many-idat.png');
+  writeFileSync(file, pngChunks(width, height, null, { idatPieces: pieces }));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/report@1');
+});
+
+test('a broken PNG chunk length is an ordinary damaged file, not a short-data proof', () => {
+  const broken = Buffer.from(validPng(32, 16));
+  broken.writeUInt32BE(0x7fffffff, 33);
+  const file = join(OUT, 'broken-chunk-length.png');
+  writeFileSync(file, broken);
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.doesNotMatch(report.error, /data is too short/);
 });
 
 test('a GIF logical screen over the pixel limit is not screened and says the size and limit', () => {
@@ -76,25 +275,25 @@ test('a GIF logical screen over the pixel limit is not screened and says the siz
   const report = JSON.parse(r.stdout);
   assert.equal(report.schema, 'stillfield/not-screened@1');
   assert.match(report.error, /34564 x 3329 pixels/);
-  assert.match(report.error, /16,777,216 pixel limit/);
+  assert.match(report.error, /33,554,432 pixel limit/);
 });
 
-test('a valid large PNG under the pixel limit is still screened', () => {
-  const file = join(OUT, 'large-camera-size.png');
-  writeFileSync(file, validZeroPng(4000, 3000));
+test('a GIF at the pixel limit still decodes', () => {
+  const gif = decodeGif(largeLogicalScreenGif(8192, 4096));
+  assert.equal(gif.width, 8192);
+  assert.equal(gif.height, 4096);
+  assert.equal(gif.frames.length, 1);
+});
+
+test('an 8K GIF that 0.9.0 screened is still screened with the same result', () => {
+  const file = join(OUT, '8k.gif');
+  writeFileSync(file, largeLogicalScreenGif(7680, 4320));
   const r = runCli([file, '--json'], {}, 30000);
   assert.equal(r.code, 0, r.stderr);
   const report = JSON.parse(r.stdout);
   assert.equal(report.schema, 'stillfield/report@1');
-  assert.equal(report.media.kind, 'images');
-  assert.equal(report.media.width, 4000);
-  assert.equal(report.media.height, 3000);
+  assert.equal(report.media.kind, 'gif');
+  assert.equal(report.media.width, 7680);
+  assert.equal(report.media.height, 4320);
   assert.equal(report.wcag231, 'pass');
-});
-
-test('a GIF at the pixel limit still decodes', () => {
-  const gif = decodeGif(largeLogicalScreenGif(4096, 4096));
-  assert.equal(gif.width, 4096);
-  assert.equal(gif.height, 4096);
-  assert.equal(gif.frames.length, 1);
 });

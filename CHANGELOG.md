@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.9.1
+## 0.9.1 (2027-01-07)
 
-**Files.** Still PNG files no longer have a pixel limit. A PNG is refused before image-sized memory only when its IDAT bytes cannot possibly inflate to the scanline bytes its header states. GIFs keep a higher pixel limit of 33,554,432, just above one 8K frame; the older APNG canvas limit is unchanged. The web page reads MP4 box headers in blocks, so long runs of empty padding boxes no longer take seconds.
+**Large and damaged files.** A tiny damaged PNG can claim a picture of billions of pixels. The command line now says that the file is too short for that picture instead of running out of memory. A GIF larger than 33,554,432 pixels, just above one 8K frame, is now refused with its size, in the command line and on the web page, even if it is healthy and 0.9.0 could screen it. The web page no longer spends seconds on an MP4 with hundreds of thousands of empty padding boxes.
 
 When a video's first picture starts 0.1 s or more into the file, a report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON).
 

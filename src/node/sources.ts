@@ -548,14 +548,7 @@ function pngSamplesPerPixel(colorType: number): number | null {
 
 function pngPlainScanlineBytes(width: number, height: number, bitDepth: number, colorType: number): bigint | null {
   const samples = pngSamplesPerPixel(colorType);
-  const allowed: Record<number, number[]> = {
-    0: [1, 2, 4, 8, 16],
-    2: [8, 16],
-    3: [1, 2, 4, 8],
-    4: [8, 16],
-    6: [8, 16],
-  };
-  if (!width || !height || !samples || !allowed[colorType]?.includes(bitDepth)) return null;
+  if (!width || !height || !samples || ![1, 2, 4, 8, 16].includes(bitDepth)) return null;
   const rowBits = BigInt(width) * BigInt(samples * bitDepth);
   return BigInt(height) * (1n + (rowBits + 7n) / 8n);
 }

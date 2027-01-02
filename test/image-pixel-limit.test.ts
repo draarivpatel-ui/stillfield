@@ -240,6 +240,26 @@ test('an interlaced PNG is still screened', () => {
   assert.equal(report.media.height, 13);
 });
 
+
+test('depth and colour pairs that pngjs accepts are still read', () => {
+  const palette = Uint8Array.of(0, 0, 0, 255, 255, 255);
+  const cases = [
+    ['truecolour-depth-4', 4, 2, undefined],
+    ['grey-alpha-depth-1', 1, 4, undefined],
+    ['palette-depth-16', 16, 3, palette],
+  ] as const;
+  for (const [name, bitDepth, colorType, plte] of cases) {
+    const file = join(OUT, `${name}.png`);
+    writeFileSync(file, validPng(8, 8, bitDepth, colorType, 0, plte));
+    const r = runCli([file, '--json'], {}, 10000);
+    assert.equal(r.code, 0, `${name}: ${r.stderr}`);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.schema, 'stillfield/report@1');
+    assert.equal(report.media.width, 8);
+    assert.equal(report.media.height, 8);
+  }
+});
+
 test('a PNG whose compressed stream is split across many IDAT chunks is still screened', () => {
   const width = 32;
   const height = 32;

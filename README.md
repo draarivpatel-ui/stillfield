@@ -89,7 +89,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
-| `--markers <file>` | Failure stretches as `.srt` subtitles or a Resolve `.edl` marker file. With several inputs, one numbered file is written for each input. A file that Stillfield did not write is not overwritten. Its own marker file is, even if you changed times or numbers in it. |
+| `--markers <file>` | Failure stretches as `.srt` subtitles or a Resolve `.edl` marker file. With several inputs, one numbered file is written for each input. A file that Stillfield did not write is not overwritten, unless it is empty. It does write over its own marker file, even if you changed times or numbers in it, so copy it first to keep your changes. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. Cannot be used with `--fix`. |
 | `--no-loop`, `--background`, `--red-floor` | GIF and APNG looping (on by default), colour behind transparent pixels in GIF, APNG, PNG and video, near black floor for the red test. |
@@ -217,9 +217,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
 6. APNG decoding has fixed memory limits in both the command line and the web page: the canvas is capped at 16,777,216 pixels
-   and zlib output is capped at the exact scanline bytes of the frame. GIFs have their own cap of 33,554,432 pixels,
-   about 33.5 million and just above one 8K frame of 7680 x 4320. Still PNG files have no pixel cap; before decoding,
-   the command line refuses one whose IDAT bytes cannot possibly inflate to the scanline bytes its header states.
+   and zlib output is capped at the exact scanline bytes of the frame. A GIF may have at most 33,554,432 pixels, just above one 8K picture (7680 x 4320). A still PNG has no size limit, but the command line refuses one that holds far too little picture data for the width and height it claims.
    On the command line, GIF and APNG pictures that fit in
    256 MiB are kept in memory; larger animations are decoded picture by picture and the compressed input is decoded again for
    each loop. On the web page, an APNG past the same 256 MiB decoded-picture limit is reported incomplete instead of being
@@ -259,9 +257,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
-- GIF pictures over 33,554,432 pixels (about 33.5 million, just above one 8K frame) and APNG canvases over
-  16,777,216 pixels are refused as not screened. Still PNG files have no pixel cap, but a PNG whose compressed data is
-  provably too short for its stated width, height, bit depth and colour type is refused before image-sized memory is allocated.
+- A GIF over 33,554,432 pixels and an APNG over 16,777,216 pixels are reported as not screened. So is a still PNG with far too little data for the size it claims.
 - A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video; the web page warns only when the browser does not identify which track it is showing.
 - A Matroska or WebM video whose picture starts later than its sound can be reported as incomplete although it is whole. One tested workaround is `ffmpeg -i input.mkv -map 0:v -map "0:a?" -c copy output.mp4`, then screen `output.mp4`. This does not work for VP8 video, which many WebM files use. ffmpeg cannot copy VP8 into MP4 and stops with an error.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside

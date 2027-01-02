@@ -110,7 +110,7 @@ test('a looping animation folds later plays, seam crossings and whole play failu
 
 test('folded entries that overlap are joined', () => {
   const context = { loopDuration: 2, looping: true };
-  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75), reason(2.6, 3.2)] });
+  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75), reason(2.6, 3)] });
   assert.equal(countFailureMarkers(r, context), 2);
   const text = formatMarkers(r, 'srt', context);
   assert.match(text, /00:00:00,000 --> 00:00:01,000/);

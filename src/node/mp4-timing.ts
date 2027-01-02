@@ -450,12 +450,8 @@ interface TrackSampleState {
   /** Samples whose presentation start is inside a simple edit list; null when the edit list is too complex to prove. */
   visibleSamples: number | null;
   hasCto: boolean;
-  /** First sample's decode time in media ticks when the file states it firmly. */
-  firstDecodeTime: number | null;
-  /** Whether the first fragment that holds this track still has to state its tfdt. */
-  firstDecodeTimeOpen: boolean;
-  /** The first fragment for this track did not state one readable tfdt. */
-  firstDecodeTimeUnproven: boolean;
+  /** First sample's decode time in media ticks. Undefined before the first samples, null when the file does not state it. */
+  firstDecodeTime: number | null | undefined;
 }
 
 function parseStts(buf: Buffer): { count: number; duration: number }[] | null {
@@ -611,17 +607,9 @@ function applyStblTiming(
   }
 }
 
-/** Duration in a version 0 or 1 header box. All ones means unknown (ISO/IEC 14496-12), and so does zero here. */
-function headerDuration(buf: Buffer, version: number, at: number): number | null {
-  const ticks = version === 1 ? readU64(buf, at) : buf.readUInt32BE(at);
-  return ticks === null || ticks === 0 || (version !== 1 && ticks === 0xffffffff) ? null : ticks;
-}
-
 interface ParsedTrack {
   trackId: number;
   timescale: number;
-  /** Duration declared by mdhd in media ticks, or null when it is zero or unknown. */
-  mediaDuration: number | null;
   state: TrackSampleState;
 }
 
@@ -653,11 +641,9 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefine
   if (!mdhd || mdhd.length < 16) return null;
   const mdhdVer = mdhd[0];
   const tsOff = mdhdVer === 1 ? 20 : 12;
-  const durOff = tsOff + 4;
-  if (mdhd.length < durOff + (mdhdVer === 1 ? 8 : 4)) return null;
+  if (mdhd.length < tsOff + 4) return null;
   const timescale = mdhd.readUInt32BE(tsOff);
   if (timescale <= 0) return null;
-  const mediaDuration = headerDuration(mdhd, mdhdVer, durOff);
 
   const minf = readChildren(fd, minfBox.dataStart, minfBox.end);
   if (!minf) return null;
@@ -690,16 +676,11 @@ function parseVideoTrack(fd: number, trak: Box, targetTrackId: number | undefine
     decodeLastDur: 0,
     visibleSamples: edit ? 0 : null,
     hasCto: false,
-    firstDecodeTime: null,
-    firstDecodeTimeOpen: true,
-    firstDecodeTimeUnproven: false,
+    firstDecodeTime: undefined,
   };
   applyStblTiming(stts, ctts, state, edit);
-  if (state.samples > 0) {
-    state.firstDecodeTime = 0;
-    state.firstDecodeTimeOpen = false;
-  }
-  return { trackId, timescale, mediaDuration, state };
+  if (state.samples > 0) state.firstDecodeTime = 0;
+  return { trackId, timescale, state };
 }
 
 function applyMoof(
@@ -722,23 +703,11 @@ function applyMoof(
     const tfhdFlags = (tfhd[1] << 16) | (tfhd[2] << 8) | tfhd[3];
     if (tfhd.readUInt32BE(4) !== trackId) continue;
 
-    if (state.firstDecodeTimeOpen) {
-      state.firstDecodeTimeOpen = false;
+    if (state.firstDecodeTime === undefined) {
       const tfdtBoxes = traf.filter((b) => b.type === 'tfdt');
-      if (tfdtBoxes.length !== 1) {
-        state.firstDecodeTimeUnproven = true;
-      } else {
-        const tfdt = readPayload(fd, tfdtBoxes[0]);
-        const time = !tfdt || tfdt.length < 8
-          ? null
-          : tfdt[0] === 0
-            ? tfdt.readUInt32BE(4)
-            : tfdt[0] === 1
-              ? readU64(tfdt, 4)
-              : null;
-        if (time === null) state.firstDecodeTimeUnproven = true;
-        else state.firstDecodeTime = time;
-      }
+      const tfdt = tfdtBoxes.length === 1 ? readPayload(fd, tfdtBoxes[0]) : null;
+      if (!tfdt || tfdt.length < 8 || tfdt[0] > 1) state.firstDecodeTime = null;
+      else state.firstDecodeTime = tfdt[0] === 1 ? readU64(tfdt, 4) : tfdt.readUInt32BE(4);
     }
 
     let p = 8;
@@ -805,8 +774,6 @@ function applyMoof(
 interface ParsedMp4Track {
   track: ParsedTrack;
   fragmented: boolean;
-  /** End of media promised by mehd or mdhd in seconds from the zero of the media timeline. */
-  promisedEnd: number | null;
 }
 
 function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | null {
@@ -845,22 +812,11 @@ function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | nu
     }
 
     const trexDefaults = new Map<number, number>();
-    let mehdDuration: number | null = null;
     const mvexBox = moovChildren.find((b) => b.type === 'mvex');
     if (mvexBox) {
       const mvex = readChildren(fd, mvexBox.dataStart, mvexBox.end);
       if (!mvex) return null;
-      let mehdSeen = false;
       for (const b of mvex) {
-        if (b.type === 'mehd') {
-          if (mehdSeen) return null;
-          mehdSeen = true;
-          const mehd = readPayload(fd, b);
-          if (!mehd || mehd.length < (mehd[0] === 1 ? 12 : 8)) return null;
-          const duration = headerDuration(mehd, mehd[0], 4);
-          if (duration !== null && movieClock > 0) mehdDuration = duration / movieClock;
-          continue;
-        }
         if (b.type !== 'trex') continue;
         const trex = readPayload(fd, b);
         if (!trex || trex.length < 16) return null;
@@ -883,10 +839,7 @@ function readMp4Track(file: string, targetTrackId?: number): ParsedMp4Track | nu
     for (const moof of moofBoxes) {
       if (!applyMoof(fd, moof, track.trackId, trexDefaultDur, track.state)) return null;
     }
-    const trackDuration = track.mediaDuration !== null ? track.mediaDuration / track.timescale : null;
-    const trackCount = moovChildren.filter((b) => b.type === 'trak').length;
-    const promises = [trackCount === 1 ? mehdDuration : null, trackDuration].filter((v): v is number => v !== null);
-    return { track, fragmented: moofBoxes.length > 0, promisedEnd: promises.length ? Math.max(...promises) : null };
+    return { track, fragmented: moofBoxes.length > 0 };
   } catch {
     return null;
   } finally {
@@ -909,10 +862,8 @@ export interface Mp4SampleCoverage {
   visibleSamples: number | null;
   /** Sum of every declared sample duration in decode order. */
   sampleDuration: number;
-  /** Decode time of the first sample in seconds, or null when the file does not state it firmly. */
+  /** Decode time of the first sample in seconds, or null when the file does not state it. */
   firstDecodeTime: number | null;
-  /** End of media promised by mehd or mdhd in seconds from the zero of the media timeline. */
-  promisedEnd: number | null;
   /** Duration of the sample with the latest presentation time. */
   lastDuration: number;
   /** Duration of the final sample in decode order. ffmpeg 7.1 writes zero here when it does not know it. */
@@ -923,15 +874,12 @@ export interface Mp4SampleCoverage {
 export function mp4VideoSampleCoverage(file: string, targetTrackId?: number): Mp4SampleCoverage | null {
   const parsed = readMp4Track(file, targetTrackId);
   if (!parsed || parsed.track.state.samples <= 0) return null;
-  const firstDecodeTime = parsed.track.state.firstDecodeTimeUnproven || parsed.track.state.firstDecodeTime === null
-    ? null
-    : parsed.track.state.firstDecodeTime / parsed.track.timescale;
+  const firstDecodeTime = parsed.track.state.firstDecodeTime ?? null;
   return {
     samples: parsed.track.state.samples,
     visibleSamples: parsed.fragmented ? null : parsed.track.state.visibleSamples,
     sampleDuration: parsed.track.state.dts / parsed.track.timescale,
-    firstDecodeTime,
-    promisedEnd: parsed.promisedEnd,
+    firstDecodeTime: firstDecodeTime === null ? null : firstDecodeTime / parsed.track.timescale,
     lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
     decodeLastDuration: parsed.track.state.decodeLastDur / parsed.track.timescale,
     fragmented: parsed.fragmented,

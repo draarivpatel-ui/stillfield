@@ -2,7 +2,7 @@
 
 ## 0.9.3 (2027-01-09)
 
-**Saved parts of a stream.** A fragmented MP4 that starts late and has B-frames, such as a saved part of an HLS stream, is now screened as complete when nothing is missing. Before, it was reported as incomplete. A file that says it is longer than what is there still is.
+**Saved parts of a stream.** A fragmented MP4 that starts late and has B-frames, such as a saved part of an HLS stream, is now screened as complete when nothing is missing. Before, it could be reported as incomplete.
 
 ## 0.9.2 (2027-01-08)
 

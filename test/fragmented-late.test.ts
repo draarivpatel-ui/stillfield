@@ -118,50 +118,6 @@ function cutAfterLastSidx(data: Buffer): Buffer {
   return data.subarray(0, sidx.end);
 }
 
-/** Patch the first video mdhd duration, which is zero in the HLS init segment and therefore does not change box sizes. */
-function patchMdhd(data: Buffer, seconds: number): Buffer {
-  const out = Buffer.from(data);
-  const typeAt = out.indexOf('mdhd');
-  assert.ok(typeAt >= 0, 'no mdhd box');
-  const payload = typeAt + 4;
-  const version = out[payload];
-  const timescaleAt = payload + (version === 1 ? 20 : 12);
-  const timescale = out.readUInt32BE(timescaleAt);
-  const duration = Math.round(seconds * timescale);
-  if (version === 1) out.writeBigUInt64BE(BigInt(duration), timescaleAt + 4);
-  else out.writeUInt32BE(duration, timescaleAt + 4);
-  return out;
-}
-
-function mvhdTimescale(data: Buffer): number {
-  const typeAt = data.indexOf('mvhd');
-  assert.ok(typeAt >= 0, 'no mvhd box');
-  const payload = typeAt + 4;
-  const version = data[payload];
-  return data.readUInt32BE(payload + (version === 1 ? 20 : 12));
-}
-
-/** Insert a version zero mehd as the first mvex child, growing mvex and moov without moving media data addresses. */
-function insertMehd(data: Buffer, seconds: number): Buffer {
-  assert.equal(data.indexOf('mehd'), -1, 'the file already has a mehd box');
-  const moovType = data.indexOf('moov');
-  const mvexType = data.indexOf('mvex');
-  assert.ok(moovType >= 0 && mvexType >= 0, 'no moov or mvex box');
-  const moovStart = moovType - 4;
-  const mvexStart = mvexType - 4;
-  const moovSize = data.readUInt32BE(moovStart);
-  const mvexSize = data.readUInt32BE(mvexStart);
-  const mehd = Buffer.alloc(16);
-  mehd.writeUInt32BE(mehd.length, 0);
-  mehd.write('mehd', 4, 'latin1');
-  mehd.writeUInt32BE(Math.round(seconds * mvhdTimescale(data)), 12);
-  const insertAt = mvexStart + 8;
-  const out = Buffer.concat([data.subarray(0, insertAt), mehd, data.subarray(insertAt)]);
-  out.writeUInt32BE(moovSize + mehd.length, moovStart);
-  out.writeUInt32BE(mvexSize + mehd.length, mvexStart);
-  return out;
-}
-
 async function assertWhole(file: string, fps: number): Promise<void> {
   const packets = packetCount(file);
   assert.equal(packets, fps * 4, 'the recipe should leave exactly four seconds of video');
@@ -199,22 +155,6 @@ test('a late fragmented HLS part with sound and B-frames reads whole', async (t)
     `missing ${missingSeconds(result)} of ${result.info.videoDuration}`);
 });
 
-test('a length field of all ones means unknown, not a promise of more', async (t) => {
-  const { root } = temp(t);
-  const whole = readFileSync(writeHlsPart(root, 'unknown', 30, 3));
-  const mdhd = patchMdhd(whole, 8);
-  const at = mdhd.indexOf('mdhd') + 4;
-  assert.equal(mdhd[at], 0, 'the recipe writes a version 0 mdhd');
-  mdhd.writeUInt32BE(0xffffffff, at + 16);
-  const mehd = insertMehd(whole, 8);
-  mehd.writeUInt32BE(0xffffffff, mehd.indexOf('mehd') + 8);
-  for (const [name, data] of [['mdhd', mdhd], ['mehd', mehd]] as const) {
-    const file = join(root, `${name}-unknown.mp4`);
-    writeFileSync(file, data);
-    await assertWhole(file, 30);
-  }
-});
-
 for (const bf of [0, 3]) {
   test(`a late fragmented part cut inside a fragment stays incomplete with bf ${bf}`, async (t) => {
     const { root } = temp(t);
@@ -237,17 +177,4 @@ for (const bf of [0, 3]) {
     assert.ok(missingSeconds(result) > 0.5 || result.status.errors.length > 0,
       `missing ${missingSeconds(result)}, errors ${result.status.errors.length}`);
   });
-
-  for (const kind of ['mdhd', 'mehd'] as const) {
-    test(`a late fragmented part whose ${kind} promises more stays incomplete with bf ${bf}`, async (t) => {
-      const { root } = temp(t);
-      const whole = readFileSync(writeHlsPart(root, `cut-${kind}-${bf}`, 30, bf));
-      const promised = kind === 'mdhd' ? patchMdhd(whole, 8) : insertMehd(whole, 8);
-      const file = join(root, 'cut.mp4');
-      writeFileSync(file, promised);
-      const result = await readVideo(file);
-      assert.ok(missingSeconds(result) > 0.5,
-        `missing ${missingSeconds(result)} of ${result.info.videoDuration}`);
-    });
-  }
 }

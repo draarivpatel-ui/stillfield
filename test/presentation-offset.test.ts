@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatMarkers } from '../src/core/markers.ts';
+import { probe as probeVideo } from '../src/node/ffmpeg.ts';
 import { OUT, runCli, writeClip, writeVideoOnlyLatePictureClip } from './helpers.ts';
 import { writeVariableRateClip } from './vfr-media.ts';
 
@@ -188,6 +189,52 @@ function writeFragmentedVideoOnlyLateClip(): string {
   return file;
 }
 
+
+type FragmentedDurationKind = 'delay-moov' | 'dash-single' | 'bframes';
+
+/** Small five-second fragmented files in the forms ffmpeg writes for delayed media. */
+function writeFragmentedDurationClip(kind: FragmentedDurationKind, indexed = false): string {
+  const tag = indexed ? '-sidx' : '';
+  const file = join(OUT, `fragmented-duration-${kind}${tag}.mp4`);
+  if (existsSync(file)) return file;
+  const input = 'testsrc=size=160x120:rate=10:duration=5';
+  const head = ['-v', 'error', '-y', '-f', 'lavfi', '-i', input,
+    '-fps_mode', 'passthrough', '-c:v', 'libx264', '-g', '10', '-pix_fmt', 'yuv420p', '-output_ts_offset', '2'];
+  if (kind === 'dash-single') {
+    const mpd = join(OUT, `fragmented-duration-${kind}${tag}.mpd`);
+    const r = spawnSync('ffmpeg', [...head, '-bf', '0', '-f', 'dash', '-seg_duration', '1', '-single_file', '1', mpd], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  } else {
+    const flags = kind === 'delay-moov'
+      ? 'frag_keyframe+empty_moov+delay_moov+default_base_moof'
+      : 'frag_keyframe+empty_moov+default_base_moof';
+    const r = spawnSync('ffmpeg', [...head, '-bf', kind === 'bframes' ? '2' : '0',
+      '-movflags', indexed ? `${flags}+dash` : flags, file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  assert.ok(existsSync(file), `ffmpeg did not write ${file}`);
+  return file;
+}
+
+/** Cut everything after the last complete sidx. The index still promises the fragment that follows it. */
+function writeSidxPromisedCutClip(kind: FragmentedDurationKind): string {
+  const source = writeFragmentedDurationClip(kind, true);
+  const file = join(OUT, `fragmented-duration-${kind}-cut.mp4`);
+  if (existsSync(file)) return file;
+  const data = readFileSync(source);
+  const boxes = topBoxes(data);
+  const indexes = boxes.filter((x) => x.type === 'sidx');
+  assert.ok(indexes.length >= 2, `${kind}: only ${indexes.length} sidx boxes`);
+  writeFileSync(file, data.subarray(0, indexes[indexes.length - 1].end));
+  return file;
+}
+
+function ffprobeStreamDuration(file: string): number {
+  const video = probeMeta(file).streams.find((x) => x.codec_type === 'video');
+  assert.ok(video?.duration, JSON.stringify(probeMeta(file)));
+  return Number(video.duration);
+}
+
 /** The same flashing video with sound and picture starting together. */
 async function writeTogetherClip(): Promise<string> {
   const file = join(OUT, 'presentation-offset-together.mp4');
@@ -211,8 +258,8 @@ async function writeRawH264Clip(): Promise<string> {
   return file;
 }
 
-function probeMeta(file: string): { streams: { codec_type: string; start_time?: string; avg_frame_rate?: string }[]; format: { start_time?: string } } {
-  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time,avg_frame_rate:format=start_time', '-of', 'json', file], { encoding: 'utf8' });
+function probeMeta(file: string): { streams: { codec_type: string; start_time?: string; duration?: string; avg_frame_rate?: string }[]; format: { start_time?: string } } {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time,duration,avg_frame_rate:format=start_time', '-of', 'json', file], { encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);
   return JSON.parse(probe.stdout);
 }
@@ -364,6 +411,37 @@ test('a fragmented MP4 whose only track starts late counts the wait from zero', 
   assert.equal(jsonRun.code, 1, jsonRun.stderr);
   const report = JSON.parse(jsonRun.stdout);
   assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}`);
+});
+
+test('a healthy fragmented MP4 keeps its declared media length in every ffmpeg muxer form', () => {
+  for (const kind of ['delay-moov', 'dash-single', 'bframes'] as const) {
+    const file = writeFragmentedDurationClip(kind);
+    const raw = ffprobeStreamDuration(file);
+    const info = probeVideo(file);
+    assert.ok(info.movDuration !== undefined, `${kind}: no MOV duration`);
+    assert.ok(Math.abs(info.movDuration - 5) < 0.02,
+      `${kind}: movDuration ${info.movDuration}, ffprobe stream duration ${raw}`);
+    const jsonRun = runCli([file, '--json']);
+    assert.equal(jsonRun.code, 0, `${kind}: ${jsonRun.stderr}`);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.equal(report.complete, true, `${kind}: ${JSON.stringify(report.reasons)}`);
+    assert.ok(Math.abs(report.media.duration - 5) < 0.2, `${kind}: report duration ${report.media.duration}`);
+  }
+});
+
+test('a fragmented MP4 cut after a sidx promise keeps the ffprobe length and stays incomplete', () => {
+  for (const kind of ['delay-moov', 'dash-single', 'bframes'] as const) {
+    const file = writeSidxPromisedCutClip(kind);
+    const raw = ffprobeStreamDuration(file);
+    const info = probeVideo(file);
+    assert.ok(info.movDuration !== undefined, `${kind}: no MOV duration`);
+    assert.ok(Math.abs(info.movDuration - raw) < 0.02,
+      `${kind}: movDuration ${info.movDuration} changed from ffprobe stream duration ${raw}`);
+    const jsonRun = runCli([file, '--json']);
+    assert.ok(jsonRun.code === 0 || jsonRun.code === 1, `${kind}: ${jsonRun.stderr}`);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.equal(report.complete, false, `${kind}: ${JSON.stringify(report.reasons)}`);
+  }
 });
 
 test('a variable rate picture delay uses the same 0.1 s threshold', () => {

@@ -73,7 +73,7 @@ test('animated WebP renamed as a PNG frame in a folder is named rather than read
   assert.equal(r.code, 2, r.stdout + r.stderr);
   const result = JSON.parse(r.stdout);
   assert.equal(result.schema, 'stillfield/not-screened@1');
-  assert.equal(result.error, ANIMATED_WEBP_NOT_CHECKED);
+  assert.equal(result.error, `frame01.png: ${ANIMATED_WEBP_NOT_CHECKED}`);
 });
 
 test('a batch counts animated WebP as not screened and still screens the still WebP control', () => {

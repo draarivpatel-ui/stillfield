@@ -336,53 +336,6 @@ function readTrexMediaDefaults(fd: number, moov: Box | null): Map<number, TrexMe
   return out;
 }
 
-/** Moof offsets named by one track fragment random access box, or null when the box is not exact enough to use. */
-function tfraMoofOffsets(buf: Buffer): number[] | null {
-  if (buf.length < 16) return null;
-  const version = buf[0];
-  if (version !== 0 && version !== 1) return null;
-  const packed = buf.readUInt32BE(8);
-  if (packed >>> 6) return null;
-  const trafBytes = ((packed >>> 4) & 3) + 1;
-  const trunBytes = ((packed >>> 2) & 3) + 1;
-  const sampleBytes = (packed & 3) + 1;
-  const count = buf.readUInt32BE(12);
-  const timeBytes = version === 1 ? 8 : 4;
-  const entryBytes = timeBytes * 2 + trafBytes + trunBytes + sampleBytes;
-  if (count > 1_000_000 || buf.length !== 16 + count * entryBytes) return null;
-  const offsets: number[] = [];
-  let pos = 16;
-  for (let i = 0; i < count; i++) {
-    const offsetPos = pos + timeBytes;
-    const moofOffset = version === 1 ? readU64(buf, offsetPos) : buf.readUInt32BE(offsetPos);
-    if (moofOffset === null) return null;
-    offsets.push(moofOffset);
-    pos += entryBytes;
-  }
-  return offsets;
-}
-
-/**
- * Firm proof that the random access fragment index names a fragment the file does not hold. As with the media
- * tables, false means only that no missing fragment was proven.
- */
-function fragmentIndexPastEnd(fd: number, mfraBoxes: Box[], moofStarts: Set<number>, fileSize: number): boolean {
-  for (const mfra of mfraBoxes) {
-    const children = readChildren(fd, mfra.dataStart, mfra.end);
-    if (!children) continue;
-    for (const child of children) {
-      if (child.type !== 'tfra') continue;
-      const payload = readPayload(fd, child);
-      const offsets = payload ? tfraMoofOffsets(payload) : null;
-      if (!offsets) continue;
-      for (const offset of offsets) {
-        if (offset >= fileSize || !moofStarts.has(offset)) return true;
-      }
-    }
-  }
-  return false;
-}
-
 /**
  * Firm proof that a fragment table names media bytes outside the file. Returning false means no proof; it never
  * means the file is known to be whole.
@@ -424,7 +377,6 @@ export function mp4Structure(file: string): Mp4Structure {
     let pos = 0;
     let moovBox: Box | null = null;
     const moofBoxes: Box[] = [];
-    const mfraBoxes: Box[] = [];
     while (pos < fileSize) {
       const scan = scanTopBox(fd, pos, fileSize);
       if (scan.kind === 'unknown') break;
@@ -439,8 +391,6 @@ export function mp4Structure(file: string): Mp4Structure {
       if (box.type === 'moof') {
         fragmented = true;
         moofBoxes.push(box);
-      } else if (box.type === 'mfra') {
-        mfraBoxes.push(box);
       } else if (box.type === 'moov') {
         moovBox = box;
         // Movie extends mean the media continues in fragments. This evidence is independent of
@@ -463,8 +413,7 @@ export function mp4Structure(file: string): Mp4Structure {
       pos = box.end;
     }
     const missingMedia = fragmentMediaPastEnd(fd, moofBoxes, moovBox, fileSize);
-    const missingIndex = fragmentIndexPastEnd(fd, mfraBoxes, new Set(moofBoxes.map((box) => box.start)), fileSize);
-    return { fragmented, complete: !missingMedia && !missingIndex };
+    return { fragmented, complete: !missingMedia };
   } catch {
     return { fragmented, complete: true };
   } finally {

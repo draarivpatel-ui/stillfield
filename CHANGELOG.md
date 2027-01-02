@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-**Late video starts**. In an MP4 or MOV in which every track starts late, `presentationOffset` and SRT marker times now count the empty wait from zero. In a fragmented one, the shared wait is not mistaken for missing pictures at the end. The web page needed no change. EDL files still count from the first picture; Resolve itself was not tried.
+**Videos that start with a wait.** In an MP4 or MOV in which every track starts late, the time to add in a player (`presentationOffset` in JSON) and the times in SRT marker files now count that wait. Before, they were too small by it, or nothing was said. The web page's times were right already. EDL marker files still count from the first picture.
 
-**EDL markers**. Two failures whose different starts fall in one EDL frame now write one marker with both flash kinds. Two events at the same record in point overlap, which is not valid EDL.
+**EDL markers.** When a general and a red flash failure start in the same frame, the EDL file now has one marker that names both. Before, it had two at the same place.
 
 ## 0.9.1 (2027-01-07)
 
@@ -12,7 +12,7 @@
 
 **Cut picture data.** A still PNG whose compressed picture data ends before the picture is complete, or cannot be unpacked, is now refused. Before, the missing part could be read as black or as random pixels. In a PNG that is not interlaced, data that unpacks to the full size with a wrong checksum is still screened as it unpacks. In a folder of PNG frames the message names the frame.
 
-When a video's first picture starts 0.1 s or more into the file, a command line report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON). It does not when decoding stopped early. The web page's times already match your player.
+When a video's first picture starts 0.1 s or more into the file, a command line report with a timed warning or failure now says how much to add to its times to find them in a player (`presentationOffset` in JSON). It does not when decoding stopped early. When every track starts late, as after some cuts without a new encode, players can count that wait too and the number is too small or missing. The web page's times already match your player.
 
 ## 0.9.0 (2027-01-06)
 

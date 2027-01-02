@@ -69,8 +69,8 @@ function writeDroppedFrameVfrClip(root: string): string {
 function writeThreeStretchClip(root: string): string {
   const file = join(root, 'marker-three-stretches.mp4');
   if (existsSync(file)) return file;
-  const width = 64;
-  const height = 64;
+  const width = 256;
+  const height = 192;
   const fps = 24;
   const spans: [number, number][] = [[0.5, 2], [4.5, 6], [8.5, 10]];
   const frames: Buffer[] = [];

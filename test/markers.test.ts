@@ -254,7 +254,7 @@ test('non-looping report times are trusted beyond the stated duration', () => {
 test('marker documentation uses the short player timing wording and drops promises files do not keep', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.match(readme, /right-clicking the timeline in the Media Pool/);
-  assert.match(readme, /Set the timeline to the video's frame rate; for a rate such as 10 fps use 30 fps\./);
+  assert.match(readme, /Set the timeline to the video's frame rate; marker times for a rate such as 10 fps need a 30 fps timeline\./);
   assert.match(readme, /SRT times match what a video player shows\./);
   assert.doesNotMatch(readme, /says when that start is unknown/);
   assert.doesNotMatch(readme, /Batch inputs get numbered files\. Foreign files are refused\./);

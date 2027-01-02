@@ -64,7 +64,7 @@ Stillfield does not check animated or doubtful WebP yet, and says so. The Action
 
 `--markers clip.flashes.srt` or `clip.flashes.edl` writes failing stretches for players or DaVinci Resolve timelines. Import an EDL by right-clicking the timeline in the Media Pool and choosing Timelines, Import, Timeline Markers from EDL. The markers start at `01:00:00:00`.
 
-Resolve rates keep their own rate; others use a 30 fps clock. Set the timeline to the video's frame rate; for a rate such as 10 fps use 30 fps. EDL times count from the first picture; sound-first import is untried in Resolve.
+Resolve rates keep their own rate; others use a 30 fps clock. Set the timeline to the video's frame rate; marker times for a rate such as 10 fps need a 30 fps timeline. EDL times count from the first picture; sound-first import is untried in Resolve.
 
 SRT times match what a video player shows. Looping GIF/APNG failures fold onto one play, and entries at the same times join. An empty `.srt` means nothing failed, but some programs do not open one. Incomplete screens are marked inside, and `--fix` entries describe the original.
 

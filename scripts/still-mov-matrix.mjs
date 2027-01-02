@@ -1,6 +1,6 @@
 // Temporary proof helper: builds small clips with late starts and measures what players show.
 import { createServer } from 'node:http';
-import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { chromium, webkit } from 'playwright-core';

@@ -44,9 +44,59 @@ export interface FrameTimes {
 }
 
 const MAX_MOOV = 64 << 20;
+const MP4_TOP_BLOCK = 64 << 10;
 
 async function bytes(blob: Blob, start: number, end: number): Promise<Uint8Array> {
   return new Uint8Array(await blob.slice(start, Math.min(end, blob.size)).arrayBuffer());
+}
+
+class Mp4TopScan {
+  private readonly blob: Blob;
+  private at = 0;
+  private block: Uint8Array = new Uint8Array(0);
+
+  constructor(blob: Blob) {
+    this.blob = blob;
+  }
+
+  async header(p: number): Promise<Uint8Array> {
+    const need = Math.min(16, this.blob.size - p);
+    if (p < this.at || p + need > this.at + this.block.length) {
+      this.block = await bytes(this.blob, p, p + MP4_TOP_BLOCK);
+      this.at = p;
+    }
+    return this.block.subarray(p - this.at, p - this.at + need);
+  }
+}
+
+interface Mp4TopBox {
+  start: number;
+  size: number;
+  type: string;
+  head: number;
+  header: Uint8Array;
+  tooSmall: boolean;
+  outside: boolean;
+}
+
+async function* mp4TopBoxes(blob: Blob): AsyncGenerator<Mp4TopBox> {
+  const scan = new Mp4TopScan(blob);
+  let p = 0;
+  while (p + 8 <= blob.size) {
+    const header = await scan.header(p);
+    let size = u32(header, 0);
+    const type = fourcc(header, 4);
+    let head = 8;
+    if (size === 1) {
+      size = u64(header, 8);
+      head = 16;
+    } else if (size === 0) size = blob.size - p;
+    const tooSmall = size < head;
+    const outside = p + size > blob.size;
+    yield { start: p, size, type, head, header, tooSmall, outside };
+    if (tooSmall || outside) return;
+    p += size;
+  }
 }
 
 interface ColorInfo {
@@ -963,36 +1013,26 @@ export async function detectFrameRate(blob: Blob, collect = false, preferredTrac
     // Walk the top level boxes by reading only their headers. An ordinary MP4 returns its rate as
     // soon as moov is read, without looking past it, so trailing junk cannot spoil the result.
     // A fragmented MP4 (mvex in moov) keeps walking to record the moof boxes, wherever they sit.
-    let p = 0;
     let fragmented: Uint8Array | null = null;
     const moofRanges: { base: number; start: number; end: number }[] = [];
-    while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
-      let size = u32(h, 0);
-      const type = fourcc(h, 4);
-      let head2 = 8;
-      if (size === 1) {
-        size = u64(h, 8);
-        head2 = 16;
-      } else if (size === 0) size = blob.size - p;
-      if (size < head2 || p + size > blob.size) {
+    for await (const box of mp4TopBoxes(blob)) {
+      if (box.tooSmall || box.outside) {
         // A broken box after a fragmented moov means the fragment list cannot be trusted.
         if (fragmented) return null;
         break;
       }
-      if (type === 'moov') {
-        if (size > MAX_MOOV) return null;
-        const moov = await bytes(blob, p + head2, p + size);
+      if (box.type === 'moov') {
+        if (box.size > MAX_MOOV) return null;
+        const moov = await bytes(blob, box.start + box.head, box.start + box.size);
         const top = { type: 'moov', start: 0, end: moov.length };
         if (!child(moov, top, 'mvex')) return mp4Rate(moov, collect, preferredTrack);
         fragmented = moov;
-      } else if (type === 'moof') {
-        moofRanges.push({ base: p, start: p + head2, end: p + size });
+      } else if (box.type === 'moof') {
+        moofRanges.push({ base: box.start, start: box.start + box.head, end: box.start + box.size });
         // Counted while walking, before any fragment is read: past the budget the old behaviour
         // stays (no rate, even sampling and the warning) instead of minutes of small reads.
         if (moofRanges.length > MAX_MOOF_BOXES) return null;
       }
-      p += size;
     }
     if (!fragmented) return null;
     // mvex marks a fragmented file but no moof box follows: the frames of the fragments are not
@@ -1161,28 +1201,19 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return (await webmFrames(blob)).cut ? 'short' : null;
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
-    let p = 0;
     let overflow = false;
-    while (p + 8 <= blob.size) {
-      const h = await bytes(blob, p, p + 16);
-      let size = u32(h, 0);
-      const type = fourcc(h, 4);
-      let head2 = 8;
-      if (size === 1) {
-        size = u64(h, 8);
-        head2 = 16;
-      } else if (size === 0) size = blob.size - p;
-      if (size < head2) break;
-      if (p + size > blob.size) {
+    for await (const box of mp4TopBoxes(blob)) {
+      if (box.tooSmall) break;
+      if (box.outside) {
         // Only free space and an ID3v1 tail are known harmless without knowing what followed them. Every
         // other truncated box can be container structure or media metadata, so it keeps the uncertain answer.
-        const id3v1 = h[0] === 0x54 && h[1] === 0x41 && h[2] === 0x47; // TAG
-        overflow = type !== 'free' && type !== 'skip' && !id3v1;
+        const id3v1 = box.header[0] === 0x54 && box.header[1] === 0x41 && box.header[2] === 0x47; // TAG
+        overflow = box.type !== 'free' && box.type !== 'skip' && !id3v1;
         break;
       }
-      if (type === 'moov') {
-        if (size > MAX_MOOV) break;
-        const moov = await bytes(blob, p + head2, p + size);
+      if (box.type === 'moov') {
+        if (box.size > MAX_MOOV) break;
+        const moov = await bytes(blob, box.start + box.head, box.start + box.size);
         // A movie-extends box marks a fragmented file: its sample tables describe only the initial samples.
         if (!child(moov, { type: 'moov', start: 0, end: moov.length }, 'mvex')) {
           const res = sampleMediaEnd(moov);
@@ -1194,15 +1225,14 @@ export async function cutShort(blob: Blob): Promise<CutShort> {
             if (!res.unknown) return 'whole';
           }
         }
-      } else if (type === 'sidx' && size - head2 <= MAX_SIDX) {
+      } else if (box.type === 'sidx' && box.size - box.head <= MAX_SIDX) {
         // A sidx box lists the segments after it with their sizes. When first_offset plus those sizes,
         // counted from the end of the box, reach past the end of the file, the file itself proves bytes
         // missing. Read strictly: anything odd in the box means no statement from it.
-        const sidx = await bytes(blob, p + head2, p + size);
+        const sidx = await bytes(blob, box.start + box.head, box.start + box.size);
         const reach = sidxReach(sidx, 0, sidx.length);
-        if (reach !== null && p + size + reach > blob.size) return 'cut';
+        if (reach !== null && box.start + box.size + reach > blob.size) return 'cut';
       }
-      p += size;
     }
     return overflow ? 'maybe' : null;
   } catch {

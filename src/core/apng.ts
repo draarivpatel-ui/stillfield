@@ -1,6 +1,7 @@
 // Animated PNG decoding with disposal and blending. The PNG and APNG structure is read here, so that damaged
 // data is noticed. Works in Node and the browser through DecompressionStream; no Node APIs are used.
 import { animationLoopTimestamps, animationPlaybackLoops as sharedAnimationPlaybackLoops } from './animation.ts';
+import { MAX_IMAGE_PIXELS } from './image-pixels.ts';
 
 export const MISNAMED_APNG_NOT_CHECKED = 'This is an animated PNG with another name. Rename it to .png and check it again.';
 
@@ -38,7 +39,7 @@ export interface ApngDecodeState {
  * This cap bounds one frame's RGBA and scanline memory, independent of the animation's frame count. It is not a
  * cap on a whole decoding pass; retained pictures have their own budget below.
  */
-const MAX_CANVAS_PIXELS = 1 << 24;
+const MAX_CANVAS_PIXELS = MAX_IMAGE_PIXELS;
 
 /**
  * Decoded RGBA bytes of every picture in an APNG below which screening keeps the pictures instead of replaying the

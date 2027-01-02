@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+**Files.** PNG and GIF pictures over 16,777,216 pixels are now refused before image-sized memory is allocated, instead of a small damaged file being able to ask for about a gigabyte. The web page reads MP4 box headers in blocks, so long runs of empty padding boxes no longer take seconds.
+
 ## 0.9.0 (2027-01-06)
 
 **Markers**. The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes timeline markers in DaVinci Resolve's format, not yet tried in Resolve itself. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. A complete pass or warning-only screen writes no failure entries; for SRT that is an empty file, which some programs do not open. An incomplete screen says so inside the file; in EDL that note is a yellow first-frame marker unless a failure already starts there, where it joins the failure's marker.

@@ -3,6 +3,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
+import { MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS_TEXT } from '../core/image-pixels.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
 import { animationPlaybackLoops } from '../core/animation.ts';
 import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
@@ -248,8 +249,10 @@ function readContainerStart(file: string): Buffer {
 }
 
 /** Reads a file only when its first eight bytes are the PNG signature; animation is decided from the bytes. */
-export function readPngFile(file: string, start = readStart(file, 8)): Buffer | null {
-  return hasPngSignature(start) ? readFileSync(file) : null;
+export function readPngFile(file: string, start = readStart(file, 24)): Buffer | null {
+  if (!hasPngSignature(start)) return null;
+  refuseOversizePng(start.length >= 24 ? start : readStart(file, 24));
+  return readFileSync(file);
 }
 
 /** Refuses animated or uncertain WebP before its extension sends it down another path. */
@@ -539,9 +542,23 @@ export function isApng(buf: Uint8Array): boolean {
   return false;
 }
 
+function pngIhdrDimensions(buf: Uint8Array): { width: number; height: number } | null {
+  if (!hasPngSignature(buf) || buf.length < 24 || u32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
+  return { width: u32(buf, 16), height: u32(buf, 20) };
+}
+
+function refuseOversizePng(buf: Uint8Array): void {
+  const dimensions = pngIhdrDimensions(buf);
+  if (dimensions && dimensions.width * dimensions.height > MAX_IMAGE_PIXELS) {
+    throw new Error(`the PNG is ${dimensions.width} x ${dimensions.height} pixels, above the ${MAX_IMAGE_PIXELS_TEXT} pixel limit`);
+  }
+}
+
 function readPng(file: string, bytes?: Buffer): PNG {
   refuseLfsPointer(file);
+  if (!bytes) refuseOversizePng(readStart(file, 24));
   const buf = bytes ?? readFileSync(file);
+  refuseOversizePng(buf);
   if (isWebp(buf)) {
     const state = webpAnimationState(buf);
     if (state !== 'still') throw new Error(webpNotCheckedMessage(state));

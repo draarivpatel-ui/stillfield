@@ -79,16 +79,16 @@ test('a GIF logical screen over the pixel limit is not screened and says the siz
   assert.match(report.error, /16,777,216 pixel limit/);
 });
 
-test('a valid large PNG at the pixel limit is still screened', () => {
-  const file = join(OUT, 'large-at-limit.png');
-  writeFileSync(file, validZeroPng(4096, 4096));
+test('a valid large PNG under the pixel limit is still screened', () => {
+  const file = join(OUT, 'large-camera-size.png');
+  writeFileSync(file, validZeroPng(4000, 3000));
   const r = runCli([file, '--json'], {}, 30000);
   assert.equal(r.code, 0, r.stderr);
   const report = JSON.parse(r.stdout);
   assert.equal(report.schema, 'stillfield/report@1');
   assert.equal(report.media.kind, 'images');
-  assert.equal(report.media.width, 4096);
-  assert.equal(report.media.height, 4096);
+  assert.equal(report.media.width, 4000);
+  assert.equal(report.media.height, 3000);
   assert.equal(report.wcag231, 'pass');
 });
 

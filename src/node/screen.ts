@@ -100,11 +100,12 @@ async function screenSingleWithTiming(
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
+  const firstSourceTime = src.firstSourceTime;
   setMarkerContext(r, {
     loopDuration: src.playDuration,
     looping: src.looped,
-    presentationOffset: src.presentationOffset,
-    presentationOffsetKnown: src.presentationOffsetKnown,
+    presentationOffset: Math.max(0, src.presentationOffset ?? 0, firstSourceTime ?? 0),
+    presentationOffsetKnown: src.presentationOffsetKnown === true || firstSourceTime !== undefined,
   });
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||

@@ -69,12 +69,17 @@ function sameSpanEntries(report: Report): Entry[] {
   return [...groups.values()].sort((a, b) => a.start - b.start);
 }
 
-function joinReasons(entries: Entry[]): Entry[] {
+function kindKey(entry: Entry): string {
+  return [...new Set(entry.reasons.map((r) => r.code))].sort().join('\u0000');
+}
+
+/** After loop folding, join overlapping pieces only when they name the same kind or kinds of flash. */
+function joinSameKindOverlaps(entries: Entry[]): Entry[] {
   const sorted = entries.map((x) => ({ ...x, reasons: [...x.reasons] })).sort((a, b) => a.start - b.start);
   const out: Entry[] = [];
   for (const next of sorted) {
     const cur = out[out.length - 1];
-    if (cur && next.start <= cur.end + 1e-6) {
+    if (cur && kindKey(cur) === kindKey(next) && next.start <= cur.end + 1e-6) {
       cur.end = Math.max(cur.end, next.end);
       for (const reason of next.reasons) if (!cur.reasons.includes(reason)) cur.reasons.push(reason);
     } else {
@@ -84,12 +89,17 @@ function joinReasons(entries: Entry[]): Entry[] {
   return out;
 }
 
+const LOOP_EDGE_TOLERANCE = 0.002;
+
 function foldEntry(entry: Entry, play: number): Entry[] {
   const length = Math.max(0, entry.end - entry.start);
-  if (length >= play - 1e-9) return [{ ...entry, start: 0, end: play }];
-  const start = ((entry.start % play) + play) % play;
+  if (length >= play - LOOP_EDGE_TOLERANCE) return [{ ...entry, start: 0, end: play }];
+  let start = ((entry.start % play) + play) % play;
+  // GIF and APNG delays add up with floating point error. A start within a couple of milliseconds
+  // of a seam is the same frame boundary, not a separate one millisecond cue.
+  if (start < LOOP_EDGE_TOLERANCE || play - start < LOOP_EDGE_TOLERANCE) start = 0;
   const end = start + length;
-  if (end <= play + 1e-9) return [{ ...entry, start, end: Math.min(play, end) }];
+  if (end <= play + LOOP_EDGE_TOLERANCE) return [{ ...entry, start, end: Math.min(play, end) }];
   return [
     { ...entry, start, end: play },
     { ...entry, start: 0, end: end - play },
@@ -97,15 +107,12 @@ function foldEntry(entry: Entry, play: number): Entry[] {
 }
 
 function failureEntries(report: Report, context: MarkerContext = {}): Entry[] {
-  let entries = joinReasons(sameSpanEntries(report));
+  let entries = sameSpanEntries(report);
   const play = context.loopDuration ?? 0;
   if (context.looping && play > 0) {
-    entries = joinReasons(entries.flatMap((entry) => foldEntry(entry, play)));
-  }
-  const limit = context.looping && play > 0 ? play : report.media.duration;
-  if (limit > 0) {
+    entries = joinSameKindOverlaps(entries.flatMap((entry) => foldEntry(entry, play)));
     entries = entries
-      .map((entry) => ({ ...entry, start: Math.max(0, Math.min(entry.start, limit)), end: Math.max(0, Math.min(entry.end, limit)) }))
+      .map((entry) => ({ ...entry, start: Math.max(0, Math.min(entry.start, play)), end: Math.max(0, Math.min(entry.end, play)) }))
       .filter((entry) => entry.end >= entry.start);
   }
   return entries.sort((a, b) => a.start - b.start);
@@ -139,7 +146,9 @@ function failText(entry: Entry, looping: boolean, timingUncertain: boolean): str
 
 function cues(report: Report, context: MarkerContext = {}): Cue[] {
   const out: Cue[] = [];
-  if (!report.complete) {
+  const entries = failureEntries(report, context);
+  const firstFrameFailure = entries.length && entries[0].start <= 0.001 ? 0 : -1;
+  if (!report.complete && firstFrameFailure < 0) {
     const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
     out.push({
       start: 0,
@@ -150,9 +159,11 @@ function cues(report: Report, context: MarkerContext = {}): Cue[] {
   }
   const looping = context.looping === true && (context.loopDuration ?? 0) > 0;
   const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
-  for (const entry of failureEntries(report, context)) {
-    out.push({ start: Math.max(0, entry.start), end: Math.max(0, entry.end), text: failText(entry, looping, timingUncertain) });
-  }
+  entries.forEach((entry, index) => {
+    let text = failText(entry, looping, timingUncertain);
+    if (!report.complete && index === firstFrameFailure) text += '; screen incomplete, markers cover only the part screened';
+    out.push({ start: Math.max(0, entry.start), end: Math.max(0, entry.end), text });
+  });
   return out;
 }
 
@@ -280,7 +291,7 @@ function edlEvents(items: Cue[], rate: EdlRate, fps: number): string {
     `FCM: ${rate.drop ? 'DROP FRAME' : 'NON-DROP FRAME'}`,
     `* Times start at ${start}, Resolve's usual timeline start; change it in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode.`,
     rate.clock
-      ? `* Frame rate: 30 fps timecode used as a clock; the media's rate is ${shortNumber(fps)} fps.`
+      ? `* Frame rate: 30 fps timecode used as a clock; the media's rate is ${shortNumber(fps)} fps. Import into a 30 fps timeline.`
       : `* Frame rate: ${rate.label} fps. Import into a ${rate.label} fps${rate.drop ? ' drop frame' : ''} timeline.`,
   ];
   const failuresOnly = items.filter((x) => !x.note);

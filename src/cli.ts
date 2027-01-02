@@ -386,7 +386,7 @@ async function main(argv: string[]): Promise<number> {
         : `stillfield: ${what} for ${inputs[item.index]} written to ${path}${empty}${incomplete}`);
     }
     const missing = inputs.length - markerReports.length;
-    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because it was not screened`);
+    if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because it was not screened; ${missing === 1 ? 'its old marker file was left as it was' : 'their old marker files were left as they were'}`);
   }
   return code;
 }

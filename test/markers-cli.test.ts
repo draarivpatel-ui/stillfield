@@ -371,7 +371,9 @@ test('a video without sound uses the first decoded picture time once, never twic
   const file = writeRateFlashClip(OUT, '24', 3, 3, true);
   const streamOffset = streamMinusFileStart(file);
   const firstPicture = firstDecodedSourceTime(file);
-  assert.ok(Math.max(streamOffset, firstPicture) > 0.1, `stream ${streamOffset}, first picture ${firstPicture}`);
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.ok(Number(probe.stdout.trim().split('\n')[0]) > 0.1, probe.stdout);
   const out = join(OUT, 'delayed-markers.srt');
   const r = runCli([file, '--markers', out, '--json']);
   assert.equal(r.code, 1, r.stderr);

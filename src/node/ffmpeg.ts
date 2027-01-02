@@ -227,6 +227,8 @@ export interface DecodedFrame {
   t: number;
   /** Presentation time relative to the input container, before subtracting the first video timestamp. */
   sourceTime: number;
+  /** False when ffmpeg gave no timestamp and the frame rate fallback was used. */
+  sourceTimeExact?: boolean;
 }
 
 /** What a decode run found besides frames: filled in as decoding goes, final once the generator has ended. */
@@ -579,8 +581,9 @@ export async function* decodeVideo(
         data = flat.rgb;
         if (flat.transparent) status.transparent = true;
       }
-      let t = await waitTime(index);
-      if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
+      const measuredTime = await waitTime(index);
+      const sourceTimeExact = measuredTime !== undefined && Number.isFinite(measuredTime);
+      const t: number = measuredTime !== undefined && Number.isFinite(measuredTime) ? measuredTime : lastPts === null ? 0 : lastPts + 1 / fps;
       lastPts = t;
       if (firstPts === null) firstPts = t;
       const relative = t - firstPts;
@@ -603,7 +606,7 @@ export async function* decodeVideo(
       status.frames = ++index;
       status.lastT = relative;
       status.lastEnd = Number.isFinite(own) && own > 0 ? relative + own : null;
-      yield { data, steps, t: relative, sourceTime: t };
+      yield { data, steps, t: relative, sourceTime: t, sourceTimeExact };
     }
   }
   const code = await exit;

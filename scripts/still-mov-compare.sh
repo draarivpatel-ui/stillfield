@@ -9,7 +9,7 @@ git -C "$base" fetch --quiet --depth 1 origin 131f93e5d9c78fc85ca205ee49276b4029
 git -C "$base" checkout --quiet FETCH_HEAD
 ln -s "$PWD/node_modules" "$base/node_modules"
 ffmpeg -v error -y -f lavfi -i 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\,2)' -c:v libx264 -bf 0 -pix_fmt yuv420p "$work/ordinary.mp4"
-ffmpeg -v error -y -i "$work/ordinary.mp4" -c copy -output_ts_offset 0.5 "$work/late.mp4"
+ffmpeg -v error -y -f lavfi -i 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\\,2)' -c:v libx264 -bf 0 -pix_fmt yuv420p "$work/ordinary.mov"
 ffmpeg -v error -y \
   -f lavfi -i 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\,2)' \
   -f lavfi -i 'sine=frequency=440:duration=3' \
@@ -17,7 +17,7 @@ ffmpeg -v error -y \
 
 compare_one() {
   local tag=$1
-  local input="$work/$tag.mp4"
+  local input="$work/$tag"
   set +e
   node "$base/src/cli.ts" "$input" --json > "$work/base-$tag.json" 2> "$work/base-$tag-json.err"
   local base_json_rc=$?
@@ -48,6 +48,6 @@ compare_one() {
   printf '%s output byte comparison: identical (json, text, srt, edl), exit %s\n' "$tag" "$new_json_rc"
 }
 
-compare_one ordinary
-compare_one late
-compare_one sound
+compare_one ordinary.mp4 ordinary
+compare_one ordinary.mov mov
+compare_one sound.mp4 sound

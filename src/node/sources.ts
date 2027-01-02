@@ -561,13 +561,20 @@ function pngPlainScanlineBytes(width: number, height: number, bitDepth: number, 
 }
 
 function pngDataTooShort(buf: Uint8Array): { width: number; height: number } | null {
-  if (!hasPngSignature(buf) || buf.length < 33 || uint32(buf, 8) !== 13 || ascii4(buf, 12) !== 'IHDR') return null;
+  if (!hasPngSignature(buf) || buf.length < 29 || ascii4(buf, 12) !== 'IHDR') return null;
+  const ihdrLength = uint32(buf, 8);
+  if (ihdrLength < 13) return null;
   const width = uint32(buf, 16);
   const height = uint32(buf, 20);
   const needed = pngPlainScanlineBytes(width, height, buf[24], buf[25]);
   if (!needed) return null;
   let compressed = 0n;
-  let p = 33;
+  let p = 8 + 12 + ihdrLength;
+  if (p > buf.length) {
+    // Even a cut or overlong IHDR has told us the picture size. Count the bytes physically after its data as an upper bound.
+    const possible = BigInt(buf.length - 29);
+    return possible * PNG_DEFLATE_MAX_OUTPUT < needed ? { width, height } : null;
+  }
   while (p + 8 <= buf.length) {
     const len = uint32(buf, p);
     const type = ascii4(buf, p + 4);

@@ -255,6 +255,33 @@ test('a PNG whose compressed stream is split across many IDAT chunks is still sc
   assert.equal(report.schema, 'stillfield/report@1');
 });
 
+test('a PNG cut inside the IHDR checksum is measured before decoding', () => {
+  const file = join(OUT, 'cut-ihdr-crc.png');
+  writeFileSync(file, pngChunks(16384, 8192, null).subarray(0, 32));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.match(report.error, /stated as 16384 x 8192/);
+  assert.match(report.error, /data is too short/);
+});
+
+test('an overlong IHDR cannot hide missing PNG image data', () => {
+  const ihdr = cat(u32(16384), u32(8192), Uint8Array.of(8, 6, 0, 0, 0), Uint8Array.of(0));
+  const file = join(OUT, 'overlong-ihdr.png');
+  writeFileSync(file, cat(
+    Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    chunk('IHDR', ihdr),
+    chunk('IEND', new Uint8Array(0)),
+  ));
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.match(report.error, /stated as 16384 x 8192/);
+  assert.match(report.error, /data is too short/);
+});
+
 test('a broken PNG chunk length is an ordinary damaged file, not a short-data proof', () => {
   const broken = Buffer.from(validPng(32, 16));
   broken.writeUInt32BE(0x7fffffff, 33);

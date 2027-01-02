@@ -59,6 +59,68 @@ function ts(file, videoOffset, audioOffset) {
     '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(dir, file)]);
 }
 
+function topBoxes(b) {
+  const out = [];
+  let p = 0;
+  while (p + 8 <= b.length) {
+    let size = b.readUInt32BE(p);
+    const type = b.toString('latin1', p + 4, p + 8);
+    let head = 8;
+    if (size === 1) {
+      size = Number(b.readBigUInt64BE(p + 8));
+      head = 16;
+    } else if (size === 0) size = b.length - p;
+    if (size < head || p + size > b.length) break;
+    out.push({ type, start: p, end: p + size });
+    p += size;
+  }
+  return out;
+}
+
+function shiftTfdt(b, seconds) {
+  const out = Buffer.from(b);
+  const boxes = topBoxes(out);
+  const moov = boxes.find((x) => x.type === 'moov');
+  if (!moov) throw new Error('no moov box');
+  const mdhd = out.indexOf('mdhd', moov.start + 8, 'latin1');
+  if (mdhd < 0 || mdhd >= moov.end) throw new Error('no mdhd box');
+  const version = out[mdhd + 4];
+  const timescale = out.readUInt32BE(mdhd + 4 + (version === 1 ? 20 : 12));
+  const add = BigInt(Math.round(seconds * timescale));
+  let patched = 0;
+  for (const box of boxes) {
+    if (box.type !== 'moof') continue;
+    let p = box.start + 8;
+    while (p + 8 <= box.end) {
+      const size = out.readUInt32BE(p);
+      const type = out.toString('latin1', p + 4, p + 8);
+      if (size < 8 || p + size > box.end) break;
+      if (type === 'traf') {
+        let q = p + 8;
+        while (q + 8 <= p + size) {
+          const s2 = out.readUInt32BE(q);
+          const t2 = out.toString('latin1', q + 4, q + 8);
+          if (s2 < 8 || q + s2 > p + size) break;
+          if (t2 === 'tfdt') {
+            const v = out[q + 8];
+            if (v === 0) {
+              out.writeUInt32BE((out.readUInt32BE(q + 12) + Number(add)) >>> 0, q + 12);
+              patched++;
+            } else if (v === 1) {
+              out.writeBigUInt64BE(out.readBigUInt64BE(q + 12) + add, q + 12);
+              patched++;
+            }
+          }
+          q += s2;
+        }
+      }
+      p += size;
+    }
+  }
+  if (!patched) throw new Error('no tfdt box found to patch');
+  return out;
+}
+
 const clips = [];
 function add(file, make, note) {
   make();
@@ -72,7 +134,24 @@ add('mp4-v1-a3.mp4', () => movish('mp4-v1-a3.mp4', 1, 3), 'sound 3, picture 1');
 add('mp4-v2-a0.mp4', () => movish('mp4-v2-a0.mp4', 2, 0), 'sound 0, picture 2');
 add('mov-v3-a1.mov', () => movish('mov-v3-a1.mov', 3, 1), 'MOV sound 1, picture 3');
 add('mov-v2-nosound.mov', () => movish('mov-v2-nosound.mov', 2, null), 'MOV video 2, no sound');
-add('mp4-frag-v3-a1.mp4', () => movish('mp4-frag-v3-a1.mp4', 3, 1, ['-movflags', 'frag_keyframe']), 'fragmented, sound 1, picture 3');
+add('mp4-v05-outoffset-nosound.mp4', () => {
+  const plain = join(dir, 'outoffset-plain.mp4');
+  const out = join(dir, 'mp4-v05-outoffset-nosound.mp4');
+  if (!existsSync(out)) {
+    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=192x128:rate=10:duration=2,drawbox=x=0:y=0:w=96:h=128:c=white:t=fill:enable='lt(n\,5)+mod(n\,10) lt 5'`, '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-use_editlist', '0', plain]);
+    run('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', '-output_ts_offset', '0.5', out]);
+  }
+  return out;
+}, 'output_ts_offset 0.5, no sound');
+add('mp4-frag-v2-nosound.mp4', () => {
+  const plain = join(dir, 'fragmented-plain.mp4');
+  const out = join(dir, 'mp4-frag-v2-nosound.mp4');
+  if (!existsSync(out)) {
+    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', videoInput(), '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', plain]);
+    writeFileSync(out, shiftTfdt(readFileSync(plain), 2));
+  }
+  return out;
+}, 'fragmented video 2, no sound');
 add('mkv-v3-a1.mkv', () => mkv('mkv-v3-a1.mkv', 3, 1), 'MKV sound 1, picture 3');
 add('webm-v3-a1.webm', () => webm('webm-v3-a1.webm', 3, 1), 'WebM sound 1, picture 3');
 add('ts-v3-a1.ts', () => ts('ts-v3-a1.ts', 3, 1), 'TS sound 1, picture 3');

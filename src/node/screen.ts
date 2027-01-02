@@ -30,9 +30,7 @@ export function measurePresentationOffset(input: string, report?: Report): { pre
     const info = (report ? videoProbes.get(report) : undefined) ?? probe(input);
     const first = firstPictureContainerTime(input, info);
     if (first === undefined || info.startTime === undefined) return { presentationOffset: 0, presentationOffsetKnown: false };
-    // A positive start in the MOV family is an empty wait every track shares. Players keep that wait on the file's clock.
-    const start = info.startTime > 0 && (info.formatName ?? '').split(',').includes('mov') ? 0 : info.startTime;
-    return { presentationOffset: Math.max(0, first - start), presentationOffsetKnown: true };
+    return { presentationOffset: Math.max(0, first - info.startTime), presentationOffsetKnown: true };
   } catch {
     return { presentationOffset: 0, presentationOffsetKnown: false };
   }

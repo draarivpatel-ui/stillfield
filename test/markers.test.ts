@@ -95,7 +95,7 @@ test('EDL joins general and red failures whose different starts fall in one fram
   assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
   assert.match(edl, /^001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01$/m);
   assert.match(edl, /Stillfield fail: general and red flashes, 4 a second/);
-  assert.match(edl, /\|M:General and red flash failure \|D:12$/);
+  assert.match(edl, /\|M:General and red flash failure \|D:12$/m);
   assert.equal(countFailureMarkers(r, undefined, 'edl'), 1);
 });
 
@@ -354,6 +354,16 @@ test('unknown video start times leave EDL text byte for byte unchanged', () => {
     formatMarkers(input, 'edl', { presentationOffsetKnown: false }),
     formatMarkers(input, 'edl'),
   );
+});
+
+test('the strict reader refuses two EDL failures at one record in point', () => {
+  const first = reason(1, 1.4);
+  const second = reason(2, 2.4);
+  const edl = formatMarkers(report({ fps: 30, duration: 3, reasons: [first, second] }), 'edl');
+  assert.equal(hasStillfieldMarkerForm(edl, 'edl'), true, edl);
+  const overlapping = edl.replaceAll('01:00:02:00', '01:00:01:00');
+  assert.notEqual(overlapping, edl);
+  assert.equal(hasStillfieldMarkerForm(overlapping, 'edl'), false);
 });
 
 test('the strict marker reader accepts complete exports and rejects every other line shape', () => {

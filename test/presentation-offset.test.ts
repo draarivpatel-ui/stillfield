@@ -104,6 +104,90 @@ function writeAllLateClip(ext: 'mp4' | 'mov', videoOffset = '3', soundOffset = '
   return file;
 }
 
+interface TopBox {
+  type: string;
+  start: number;
+  end: number;
+}
+
+function topBoxes(b: Buffer): TopBox[] {
+  const out: TopBox[] = [];
+  let p = 0;
+  while (p + 8 <= b.length) {
+    let size = b.readUInt32BE(p);
+    const type = b.toString('latin1', p + 4, p + 8);
+    let head = 8;
+    if (size === 1) {
+      size = Number(b.readBigUInt64BE(p + 8));
+      head = 16;
+    } else if (size === 0) size = b.length - p;
+    if (size < head || p + size > b.length) break;
+    out.push({ type, start: p, end: p + size });
+    p += size;
+  }
+  return out;
+}
+
+/** Move a single-track fragmented file's whole decode timeline later by patching every tfdt. */
+function shiftTfdt(b: Buffer, seconds: number): Buffer {
+  const out = Buffer.from(b);
+  const boxes = topBoxes(out);
+  const moov = boxes.find((x) => x.type === 'moov');
+  assert.ok(moov, 'no moov box');
+  const mdhd = out.indexOf('mdhd', moov.start + 8, 'latin1');
+  assert.ok(mdhd >= 0 && mdhd < moov.end, 'no mdhd box');
+  const version = out[mdhd + 4];
+  const timescale = out.readUInt32BE(mdhd + 4 + (version === 1 ? 20 : 12));
+  const add = BigInt(Math.round(seconds * timescale));
+  let patched = 0;
+  for (const box of boxes) {
+    if (box.type !== 'moof') continue;
+    let p = box.start + 8;
+    while (p + 8 <= box.end) {
+      const size = out.readUInt32BE(p);
+      const type = out.toString('latin1', p + 4, p + 8);
+      if (size < 8 || p + size > box.end) break;
+      if (type === 'traf') {
+        let q = p + 8;
+        while (q + 8 <= p + size) {
+          const s2 = out.readUInt32BE(q);
+          const t2 = out.toString('latin1', q + 4, q + 8);
+          if (s2 < 8 || q + s2 > p + size) break;
+          if (t2 === 'tfdt') {
+            const v = out[q + 8];
+            if (v === 0) {
+              out.writeUInt32BE((out.readUInt32BE(q + 12) + Number(add)) >>> 0, q + 12);
+              patched++;
+            } else if (v === 1) {
+              out.writeBigUInt64BE(out.readBigUInt64BE(q + 12) + add, q + 12);
+              patched++;
+            }
+          }
+          q += s2;
+        }
+      }
+      p += size;
+    }
+  }
+  assert.ok(patched > 0, 'no tfdt box found to patch');
+  return out;
+}
+
+/** Flashing fragmented MP4 whose one video track starts two seconds after zero. */
+function writeFragmentedVideoOnlyLateClip(): string {
+  const base = join(OUT, 'presentation-offset-fragmented-base.mp4');
+  const file = join(OUT, 'presentation-offset-fragmented-late.mp4');
+  if (!existsSync(base)) {
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\\,2)',
+      '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof', base], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  if (!existsSync(file)) writeFileSync(file, shiftTfdt(readFileSync(base), 2));
+  return file;
+}
+
 /** The same flashing video with sound and picture starting together. */
 async function writeTogetherClip(): Promise<string> {
   const file = join(OUT, 'presentation-offset-together.mp4');
@@ -269,6 +353,17 @@ test('a silent MP4 whose only track starts late counts the wait in JSON, text an
   assert.equal(text.code, 1, text.stderr);
   assert.ok(text.stdout.includes(note(starts.video)), text.stdout);
   assert.ok(firstSrtCueStart(readFileSync(srt, 'utf8')) >= starts.video - 0.02, readFileSync(srt, 'utf8'));
+});
+
+test('a fragmented MP4 whose only track starts late counts the wait from zero', () => {
+  const file = writeFragmentedVideoOnlyLateClip();
+  const starts = streamAndFormatStarts(file);
+  assert.ok(starts.format > 1.9, `format start ${starts.format}`);
+  assert.ok(starts.video > 1.9, `video start ${starts.video}`);
+  const jsonRun = runCli([file, '--json']);
+  assert.equal(jsonRun.code, 1, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}`);
 });
 
 test('a variable rate picture delay uses the same 0.1 s threshold', () => {

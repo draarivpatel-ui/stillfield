@@ -496,9 +496,9 @@ function validEdlEvents(lines: string[], first: number, rate: EdlRate, noFailure
       notes++;
     } else {
       if (start <= lastStart) return false;
-      lastStart = start;
       failures++;
     }
+    lastStart = start;
     eventNumber++;
     if (at < lines.length) {
       if (lines[at] !== '' || at + 1 >= lines.length) return false;

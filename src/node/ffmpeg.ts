@@ -95,8 +95,6 @@ export interface Probe {
   hasAudio: boolean;
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
-  /** Container format names ffprobe reports, comma separated. */
-  formatName?: string;
   videoStartTime?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
@@ -212,7 +210,6 @@ export function probe(file: string): Probe {
     range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
-    formatName: String(j.format?.format_name ?? ''),
     startTime: Number.isFinite(containerStartTime) ? containerStartTime : undefined,
     videoStartTime,
     movDuration,

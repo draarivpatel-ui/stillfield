@@ -159,8 +159,38 @@ function writeCutTransportStream(root: string): string {
     '-c:v', 'libx264', '-bf', '0', '-g', '24', '-keyint_min', '24', '-sc_threshold', '0', '-pix_fmt', 'yuv420p',
     '-mpegts_copyts', '1', '-output_ts_offset', '2.65', '-f', 'mpegts', base], { encoding: 'utf8' });
   assert.equal(encoded.status, 0, encoded.stderr);
-  const cut = spawnSync('ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', base, '-ss', '4.15', '-c', 'copy', '-mpegts_copyts', '1', '-f', 'mpegts', file], { encoding: 'utf8' });
-  assert.equal(cut.status, 0, cut.stderr);
+  const data = readFileSync(base);
+  const packetPid = (pos: number) => ((data[pos + 1] & 0x1f) << 8) | data[pos + 2];
+  const pesPayload = (pos: number): number | null => {
+    if ((data[pos + 1] & 0x40) === 0) return null;
+    const adaptation = (data[pos + 3] >> 4) & 3;
+    let at = pos + 4;
+    if (adaptation & 2) at += 1 + data[pos + 4];
+    return (adaptation & 1) && at + 14 <= pos + 188 ? at : null;
+  };
+  let videoPid: number | null = null;
+  const starts: { pos: number; pts: number }[] = [];
+  for (let pos = 0; pos + 188 <= data.length; pos += 188) {
+    assert.equal(data[pos], 0x47, 'the generated transport stream lost packet alignment');
+    const at = pesPayload(pos);
+    if (at === null || data[at] !== 0 || data[at + 1] !== 0 || data[at + 2] !== 1) continue;
+    const streamId = data[at + 3];
+    if (streamId < 0xe0 || streamId > 0xef) continue;
+    const pid = packetPid(pos);
+    videoPid ??= pid;
+    if (pid !== videoPid || (data[at + 7] & 0x80) === 0) continue;
+    const q = at + 9;
+    const pts = (((data[q] >> 1) & 7) * 2 ** 30 + data[q + 1] * 2 ** 22 + ((data[q + 2] >> 1) & 0x7f) * 2 ** 15 + data[q + 3] * 2 ** 7 + ((data[q + 4] >> 1) & 0x7f)) / 90000;
+    starts.push({ pos, pts });
+  }
+  assert.ok(videoPid !== null && starts.length > 48, 'the generated transport stream has no timed video');
+  const cut = starts.find((x) => x.pts >= starts[0].pts + 1.55);
+  assert.ok(cut, 'the generated transport stream is too short for a cut between keyframes');
+  const parts: Buffer[] = [];
+  for (let pos = 0; pos + 188 <= data.length; pos += 188) {
+    if (packetPid(pos) !== videoPid || pos >= cut.pos) parts.push(data.subarray(pos, pos + 188));
+  }
+  writeFileSync(file, Buffer.concat(parts));
   return file;
 }
 

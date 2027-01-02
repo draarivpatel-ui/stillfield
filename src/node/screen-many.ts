@@ -8,7 +8,7 @@ import { GIF_FRAME_CACHE_BYTES, GifDecoder } from '../core/gif.ts';
 import type { Report } from '../core/types.ts';
 import { screen } from './screen.ts';
 import type { ScreenOptions } from './screen.ts';
-import { isUrl, REFERENCE } from './sources.ts';
+import { isPngFile, isUrl, REFERENCE } from './sources.ts';
 
 const MAX_THREADS = 4;
 /** Pixels of all GIFs on the threads together, about 90 bytes each while they are checked. A larger one runs alone. */
@@ -49,7 +49,7 @@ function gifNeed(file: string, display: ScreenOptions['display']): Need {
  * input once and in order: the threads work ahead, but anything that is not a GIF starts when it is asked for.
  */
 export function screenMany(inputs: string[], opts: ScreenOptions, threads = Math.min(MAX_THREADS, availableParallelism())): (index: number) => Promise<Report> {
-  const gifs = inputs.map((input) => !isUrl(input) && extname(input).toLowerCase() === '.gif');
+  const gifs = inputs.map((input) => !isUrl(input) && extname(input).toLowerCase() === '.gif' && !isPngFile(input));
   const count = Math.min(threads, gifs.filter(Boolean).length);
   if (count < 2) return (index) => screen(inputs[index], opts);
 

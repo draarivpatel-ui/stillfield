@@ -39,7 +39,7 @@ export interface AnalyzerOptions {
 
 export interface MediaInfo {
   source: string;
-  kind: 'video' | 'gif' | 'images' | 'url' | 'frames';
+  kind: 'video' | 'gif' | 'apng' | 'images' | 'url' | 'frames';
   width: number;
   height: number;
   fps: number;
@@ -117,6 +117,12 @@ export interface ChannelSummary {
   failSeconds: number;
 }
 
+/**
+ * Measurement-only answer for a general flash failure: `field` when the mean luminance of a whole search window
+ * reached the flash rate, `quarter` when only that of a quarter of one did, `none` when neither did.
+ */
+export type FieldMeanMeasurement = 'field' | 'quarter' | 'none';
+
 export interface Timeline {
   t: number[];
   generalFlashes: number[];
@@ -176,6 +182,8 @@ export interface Report {
   failSeconds?: number;
   general: ChannelSummary;
   red: ChannelSummary;
+  /** Added measurement for a general flash failure; older reports and reports without one omit it. */
+  fieldMean?: FieldMeanMeasurement;
   worstWindows: WorstWindow[];
   perSecond: { second: number; general: number; red: number }[];
   timeline?: Timeline;
@@ -195,4 +203,6 @@ export interface NotScreened {
   source: string;
   /** Why no frame of it could be screened. */
   error: string;
+  /** Present when the input is a warning rather than an error; omitted means error. */
+  level?: 'error' | 'warning';
 }

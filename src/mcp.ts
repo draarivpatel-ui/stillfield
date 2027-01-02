@@ -18,14 +18,14 @@ const TOOL = {
   name: 'screen_media',
   title: 'Screen media for seizure risk flashing',
   description:
-    'Screens a video file, GIF, folder of PNG frames, local HTML file or http(s) URL for flashing over the WCAG 2.2 ' +
+    'Screens a video file, GIF, animated PNG, folder of PNG frames, local HTML file or http(s) URL for flashing over the WCAG 2.2 ' +
     'SC 2.3.1 general flash and red flash thresholds (more than 3 flashes in any second over more than 25% of a ' +
     '10 degree field). Returns a pass, warn or fail verdict with reasons and the worst time windows. This is a ' +
     'screen, not a certification and not medical advice. Use it to check animations, videos and pages you create.',
   inputSchema: {
     type: 'object',
     properties: {
-      path_or_url: { type: 'string', description: 'Absolute or relative file path, folder of .png frames, or http(s) URL' },
+      path_or_url: { type: 'string', description: 'Absolute or relative file path, animated PNG, folder of .png frames, or http(s) URL' },
       area: { type: 'string', enum: AREAS, description: 'Area rule (default wcag: 25% of any 341 x 256 CSS px field)' },
       display: { type: 'string', description: 'Size shown at, CSS px, like 1280x720; or native, fullscreen, auto (default)' },
       duration: { type: 'number', exclusiveMinimum: 0, maximum: MAX_DURATION, description: `Seconds to record a web page (default 10, at most ${MAX_DURATION})` },
@@ -99,7 +99,7 @@ async function handle(msg: Json): Promise<void> {
           protocolVersion: asked && PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'stillfield', title: 'Stillfield', version: VERSION },
-          instructions: 'Call screen_media on any video, GIF or page you generate that animates. It screens; it does not certify.',
+          instructions: 'Call screen_media on any video, GIF, APNG or page you generate that animates. It screens; it does not certify.',
         };
         break;
       }

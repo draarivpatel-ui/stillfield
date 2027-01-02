@@ -2,11 +2,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import omggif from 'omggif';
+import { PNG } from 'pngjs';
 import type { Page } from 'playwright-core';
 import { OUT, lastMdat, writeClip } from './helpers.ts';
+import { makeApngRgba, pngChunk, solid } from './apng-media.ts';
+import { ANIMATED_WEBP, STILL_WEBP } from './webp-media.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
 
@@ -21,6 +25,37 @@ test('the Before and After canvases have an accessible name', async () => {
   assert.match(label(before), /before/i, 'the Before canvas needs an aria-label that says what it shows');
   assert.match(label(after), /after/i, 'the After canvas needs an aria-label that says what it shows');
   assert.notEqual(label(before), label(after), 'the two canvases need different labels');
+});
+
+test('the file picker accepts PNG files', async () => {
+  const html = await readFile(join(root, 'index.html'), 'utf8');
+  const accept = /<input[^>]*\bid="file"[^>]*\baccept="([^"]+)"/.exec(html)?.[1] ?? '';
+  const tokens = accept.split(',').map((x) => x.trim().toLowerCase());
+  assert.ok(tokens.includes('.png'), accept);
+  assert.ok(tokens.includes('image/png'), accept);
+});
+
+test('a still PNG chosen on the page gets the existing video decode message', async () => {
+  const png = new PNG({ width: 8, height: 8 });
+  png.data.fill(255);
+  const file = join(OUT, 'web-still.png');
+  await writeFile(file, PNG.sync.write(png));
+  const r = await dropFile(file);
+  assert.ok(r.errors.some((e) => e.includes('This browser cannot decode this video')), r.errors.join(' | '));
+});
+
+test('animated WebP chosen on the page is not checked, while still WebP keeps the old video error', async () => {
+  const animated = join(OUT, 'web-animated.webp');
+  const still = join(OUT, 'web-still-control.webp');
+  await writeFile(animated, ANIMATED_WEBP);
+  await writeFile(still, STILL_WEBP);
+  const refused = await dropFile(animated);
+  assert.equal(refused.verdict, '');
+  assert.equal(refused.rows, 0);
+  assert.ok(refused.errors.some((e) => e.includes('Animated WebP is not checked yet, so this file was not checked.')), refused.errors.join(' | '));
+  const control = await dropFile(still);
+  assert.ok(control.errors.some((e) => e.includes('This browser cannot decode this video')), control.errors.join(' | '));
+  assert.ok(!control.errors.some((e) => e.includes('not checked yet')), control.errors.join(' | '));
 });
 
 test('a seek that never finishes stops screening with an error', async () => {
@@ -102,6 +137,7 @@ test('a failing MP4 dropped on the page fails, and nothing is played', async () 
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);
   assert.equal(r.verdict, 'Fail');
+  assert.match(r.reasons, /This does not change the result\./);
   assert.ok(r.rows >= 1);
   assert.equal(r.played, false);
 });
@@ -109,6 +145,131 @@ test('a failing MP4 dropped on the page fails, and nothing is played', async () 
 test('a passing MP4 passes and a looping failing GIF fails', async () => {
   assert.equal((await dropFile(await writeClip('pass-full-2hz', '.mp4'))).verdict, 'Pass');
   assert.equal((await dropFile(await writeClip('fail-red-4hz', '.gif'))).verdict, 'Fail');
+});
+
+
+test('a looping failing APNG dropped on the page fails without being played', async () => {
+  const file = join(OUT, 'web-failing.png');
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }));
+  await writeFile(file, makeApngRgba(200, 200, frames));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Fail', r.reasons);
+  assert.equal(r.played, false);
+  assert.match(r.mediaLine, /looping/i);
+});
+
+
+test('a two-picture looping GIF or APNG missing only its end fails on the page', async () => {
+  const frames = [0, 1].map((i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i ? [255, 255, 255, 255] : [0, 0, 0, 255]),
+    delayNum: 100,
+  }));
+  const apng = makeApngRgba(200, 200, frames).slice(0, -12);
+  const buf = new Uint8Array(1 << 20);
+  const g = new omggif.GifWriter(buf as unknown as number[], 200, 200, { loop: 0 });
+  const palette = [0x000000, 0xffffff];
+  g.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(0), { palette, delay: 10 });
+  g.addFrame(0, 0, 200, 200, new Array(200 * 200).fill(1), { palette, delay: 10 });
+  const gif = buf.slice(0, g.end() - 1);
+  for (const [name, bytes] of [['web-two-cut.png', apng], ['web-two-cut.gif', gif]] as const) {
+    const file = join(OUT, name);
+    await writeFile(file, bytes);
+    const r = await dropFile(file);
+    assert.deepEqual(r.errors, [], name);
+    assert.equal(r.verdict, 'Fail', `${name}: ${r.reasons}`);
+    assert.match(r.reasons, /incomplete|cut short|does not end with its trailer/i, name);
+    assert.match(r.mediaLine, /looping/i, `${name}: ${r.mediaLine}`);
+  }
+});
+
+
+test('a memory-limited looping APNG is not joined at the missing seam', async () => {
+  // Sixty-four 1024x1024 frames exactly fill the page's 256 MiB decoded-picture budget. This file has 128 frames,
+  // so the second half is never materialised. Two white pictures at the start are too far from their honest repeat
+  // to flash; joining the readable prefix back on itself moves them about 700 ms closer and would invent a failure.
+  const width = 1024;
+  const height = 1024;
+  const frameCount = 128;
+  function rgbaScanlines(colour: [number, number, number, number]): Buffer {
+    const row = Buffer.alloc(1 + width * 4);
+    for (let x = 0; x < width; x++) {
+      row[1 + x * 4] = colour[0];
+      row[2 + x * 4] = colour[1];
+      row[3 + x * 4] = colour[2];
+      row[4 + x * 4] = colour[3];
+    }
+    const out = Buffer.alloc(row.length * height);
+    for (let y = 0; y < height; y++) row.copy(out, y * row.length);
+    return out;
+  }
+  function control(seq: number): Buffer {
+    const data = Buffer.alloc(26);
+    data.writeUInt32BE(seq, 0);
+    data.writeUInt32BE(width, 4);
+    data.writeUInt32BE(height, 8);
+    data.writeUInt16BE(11, 20);
+    data.writeUInt16BE(1000, 22);
+    return pngChunk('fcTL', data) as Buffer;
+  }
+  function frameData(seq: number, compressed: Buffer): Buffer {
+    const data = Buffer.alloc(4 + compressed.length);
+    data.writeUInt32BE(seq, 0);
+    compressed.copy(data, 4);
+    return pngChunk('fdAT', data) as Buffer;
+  }
+  const black = deflateSync(rgbaScanlines([0, 0, 0, 255]));
+  const white = deflateSync(rgbaScanlines([255, 255, 255, 255]));
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const actl = Buffer.alloc(8);
+  actl.writeUInt32BE(frameCount, 0);
+  actl.writeUInt32BE(0, 4);
+  const parts: Buffer[] = [
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', ihdr) as Buffer,
+    pngChunk('acTL', actl) as Buffer,
+    control(0),
+    pngChunk('IDAT', black) as Buffer,
+  ];
+  let seq = 1;
+  for (let frame = 1; frame < frameCount; frame++) {
+    parts.push(control(seq++));
+    parts.push(frameData(seq++, frame === 1 || frame === 3 ? white : black));
+  }
+  parts.push(pngChunk('IEND', Buffer.alloc(0)) as Buffer);
+  const file = join(OUT, 'web-memory-limited-loop.png');
+  await writeFile(file, Buffer.concat(parts));
+  const r = await dropFile(file, undefined, undefined, 120000);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Warning', r.reasons);
+  assert.match(r.reasons, /decoded picture memory/i);
+});
+
+test('a transparent APNG that flashes only on a dark background fails in the page', async () => {
+  const file = join(OUT, 'web-transparent-dark-fail.png');
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 200,
+    height: 200,
+    data: solid(200, 200, i % 2 ? [0, 0, 0, 0] : [255, 255, 255, 255]),
+    delayNum: 100,
+  }));
+  await writeFile(file, makeApngRgba(200, 200, frames));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Fail', r.reasons);
+  assert.match(r.reasons, /dark background \(#000000\)/i);
+  assert.doesNotMatch(r.reasons, /--background/);
 });
 
 test('the page passes its own screen while showing a failing result', async () => {
@@ -253,19 +414,63 @@ test('a video whose length reads Infinity until its end is read is screened to i
   assert.ok(Date.now() - t0 < 45000, `took ${Date.now() - t0} ms`);
 });
 
-/** A page that counts the workers it starts and the object URLs it still holds. */
-async function openPage(): Promise<Page> {
+/** A page that counts the workers it still holds and the object URLs it still holds. */
+async function openPage(init = ''): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(`(() => {
     window.__workers = 0;
     window.__urls = 0;
-    window.Worker = class extends Worker { constructor(...a) { super(...a); window.__workers++; } };
+    window.Worker = class extends Worker {
+      constructor(...a) { super(...a); window.__workers++; }
+      terminate() { window.__workers--; super.terminate(); }
+    };
     const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
     URL.createObjectURL = (b) => { window.__urls++; return create.call(URL, b); };
     URL.revokeObjectURL = (u) => { window.__urls--; revoke.call(URL, u); };
   })();`);
+  if (init) await page.addInitScript(init);
   await page.goto(`${base}/index.html`);
   return page;
+}
+
+/** Makes PNG decompression slow enough that a stop can be made while decoding is still underway. */
+const slowDecompression = `(() => {
+  const Native = window.DecompressionStream;
+  window.__inflates = 0;
+  window.__inflated = 0;
+  window.DecompressionStream = class {
+    constructor(format) {
+      window.__inflates++;
+      const inner = new Native(format);
+      this.writable = inner.writable;
+      const reader = inner.readable.getReader();
+      this.readable = new ReadableStream({
+        async pull(controller) {
+          const next = await reader.read();
+          if (!next.done) await new Promise((resolve) => setTimeout(resolve, 50));
+          if (next.done) {
+            window.__inflated++;
+            controller.close();
+          } else {
+            controller.enqueue(next.value);
+          }
+        },
+        async cancel(reason) { await reader.cancel(reason); },
+      });
+    }
+  };
+})();`;
+
+function webApng(file: string, transparent = false): Promise<void> {
+  const frames = Array.from({ length: 8 }, (_, i) => ({
+    width: 64,
+    height: 64,
+    data: solid(64, 64, transparent
+      ? (i % 2 ? [0, 0, 0, 0] : [255, 255, 255, 255])
+      : (i % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255])),
+    delayNum: 100,
+  }));
+  return writeFile(file, makeApngRgba(64, 64, frames)).then(() => undefined);
 }
 const count = (page: Page, name: '__workers' | '__urls') => page.evaluate((n) => (window as unknown as Record<string, number>)[n], name);
 
@@ -304,6 +509,61 @@ test('Stop during a download ends the job', async () => {
   await page.waitForSelector('#busy:not([hidden])');
   await page.click('#cancel');
   await page.waitForTimeout(4000);
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await count(page, '__workers'), 0);
+  await page.close();
+});
+
+
+test('the page paints Reading GIF before decoding a GIF', async () => {
+  const page = await openPage();
+  await page.evaluate(() => {
+    const w = window as unknown as { __painted: string[] };
+    w.__painted = [];
+    const record = () => {
+      const text = document.getElementById('busy-detail')?.textContent ?? '';
+      if (text && w.__painted[w.__painted.length - 1] !== text) w.__painted.push(text);
+      requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await page.setInputFiles('#file', await writeClip('pass-full-2hz', '.gif'));
+  await page.waitForFunction(() => (window as unknown as { __painted: string[] }).__painted.some((t) => t.includes('Reading GIF')), null, { timeout: 10000 });
+  await page.close();
+});
+
+test('the page says it is reading an animated PNG before decoding finishes', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-busy-decode.png');
+  await webApng(file);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction(`!document.getElementById('busy').hidden &&
+    document.getElementById('busy-detail').textContent.includes('Reading animated PNG') &&
+    window.__inflated < 8`, null, { timeout: 5000 });
+  await page.close();
+});
+
+test('stopping while an animated PNG decodes does not open its worker', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-cancel-decode.png');
+  await webApng(file);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction('window.__inflates > 0', null, { timeout: 5000 });
+  await page.evaluate(() => document.getElementById('cancel')!.click());
+  await page.waitForTimeout(1500);
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await count(page, '__workers'), 0);
+  await page.close();
+});
+
+test('stopping while a dark-background animated PNG decodes does not open its worker', async () => {
+  const page = await openPage(slowDecompression);
+  const file = join(OUT, 'web-cancel-dark-decode.png');
+  await webApng(file, true);
+  await page.setInputFiles('#file', file);
+  await page.waitForFunction('window.__inflates >= 9', null, { timeout: 15000 });
+  await page.evaluate(() => document.getElementById('cancel')!.click());
+  await page.waitForTimeout(1500);
   assert.equal(await page.isVisible('#empty'), true);
   assert.equal(await count(page, '__workers'), 0);
   await page.close();
@@ -435,6 +695,22 @@ test('a transparent GIF that flashes only on a dark background fails in the page
   assert.match(passRes.mediaLine, /Transparent pixels were screened over white and over #000000\./);
 });
 
+test('a transparent GIF warning over black beats a pass over white in the page', async () => {
+  const buf = new Uint8Array(1 << 20);
+  const g = new omggif.GifWriter(buf as unknown as number[], 100, 100, { loop: 0 });
+  const palette = [0x000000, 0xffffff];
+  const px = new Array(100 * 100).fill(1);
+  for (let i = 0; i < 7; i++) {
+    g.addFrame(0, 0, 100, 100, px, { palette, delay: 10, disposal: 2, transparent: i % 2 ? 1 : undefined });
+  }
+  const file = join(OUT, 'web-transparent-warning.gif');
+  await writeFile(file, buf.slice(0, g.end()));
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Warning', r.reasons);
+  assert.match(r.mediaLine, /#000000/);
+});
+
 test('a multi-track MP4 is checked for the track the browser shows and never passes uncertainly', async () => {
   const slow = join(OUT, 'multi-web-slow.mp4');
   let r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:s=96x64:r=30:d=1',
@@ -452,4 +728,24 @@ test('a multi-track MP4 is checked for the track the browser shows and never pas
   assert.deepEqual(d.errors, []);
   assert.equal(d.verdict, 'Fail', d.reasons);
   assert.match(d.reasons, /2 video tracks/);
+});
+
+
+test('a cut looping APNG dropped on the page keeps looping its readable frames', async () => {
+  const black: [number, number, number, number] = [0, 0, 0, 255];
+  const white: [number, number, number, number] = [255, 255, 255, 255];
+  const colours = [black, white, black, white, black, white, black, black];
+  const bytes = makeApngRgba(8, 8, colours.map((data, i) => ({
+    width: 8,
+    height: 8,
+    data: solid(8, 8, data),
+    delayNum: i === colours.length - 1 ? 500 : 50,
+  })));
+  const cut = join(OUT, 'page-cut-loop.png');
+  await writeFile(cut, bytes.subarray(0, bytes.length - 12));
+  const result = await dropFile(cut);
+  assert.equal(result.verdict, 'Warning');
+  assert.deepEqual(result.errors, []);
+  assert.match(result.reasons, /incomplete|cut short|missing/i);
+  assert.match(result.mediaLine, /Screened while looping/);
 });

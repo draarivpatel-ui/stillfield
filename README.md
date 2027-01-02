@@ -8,7 +8,7 @@
 
 ## What it does
 
-Stillfield screens videos, GIFs and web pages for flashing that can trigger seizures in people with photosensitive
+Stillfield screens videos, GIFs, animated PNGs and web pages for flashing that can trigger seizures in people with photosensitive
 epilepsy, against [WCAG 2.2 Success Criterion 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)
 (general flash and red flash thresholds). It tells you when, how fast and how large the flashing is, can write a
 reduced flash version of a failing clip and screen it again, and runs four ways:
@@ -16,7 +16,7 @@ reduced flash version of a failing clip and screen it again, and runs four ways:
 - a command line tool for files, folders of frames and web pages;
 - a GitHub Action that screens the media files a pull request changes;
 - an MCP server, so a coding agent can screen the animations and videos it makes;
-- [a web page](https://aariv.xyz/stillfield/) that screens a dropped video or GIF on your own computer. Nothing is
+- [a web page](https://aariv.xyz/stillfield/) that screens a dropped video, GIF or animated PNG on your own computer. Nothing is
   uploaded, and the dropped file is never played: results are numbers, charts and still frames.
 
 The name comes from that last rule. The page shows the field of view as stills and numbers and never replays the
@@ -25,7 +25,7 @@ flashing it found.
 ## Install
 
 Node 22.18 or newer. Video and `--fix` on GIFs need `ffmpeg` and `ffprobe` 4.4 or newer on your PATH (or
-`FFMPEG_PATH` and `FFPROBE_PATH`). Screening GIFs and PNG frames needs neither tool. Web pages need
+`FFMPEG_PATH` and `FFPROBE_PATH`). Screening GIFs, animated PNGs and PNG frames needs neither tool. Web pages need
 `playwright-core` (an optional dependency) and its Chromium build.
 
 Stillfield is not on npm. Install it from a clone:
@@ -34,7 +34,7 @@ Stillfield is not on npm. Install it from a clone:
 git clone https://github.com/draarivpatel-ui/stillfield.git
 cd stillfield
 npm install
-node src/cli.ts clip.mp4               # your own video or GIF; Node runs the TypeScript sources directly
+node src/cli.ts clip.mp4               # your own video, GIF or APNG; Node runs the TypeScript sources directly
 npm run build                          # optional: build dist/
 npm link                               # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
@@ -50,11 +50,14 @@ The commands below use `stillfield`. If you did not run `npm link`, replace it w
 ```sh
 stillfield clip.mp4                         # text report, exit 1 on a failure
 stillfield intro.gif --json > report.json   # schema stillfield/report@1
+stillfield animation.png                  # animated PNG, detected by its chunks, not just its extension
 stillfield frames/ --fps 60                 # a folder of PNG frames
 stillfield https://example.com --duration 10
 stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screens the written file
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
+
+Stillfield does not check animated or doubtful WebP yet, and says so. The Action's automatic scan only looks at the extensions in its list; there an animated or doubtful WebP file with a `.webp` name gets a warning and the job stays green. A web address is screened as a page, so an animated WebP there gets a warning, not a refusal. Still WebP works as before. One whose sizes do not add up is refused.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
@@ -65,19 +68,19 @@ screened at 1024 x 768 CSS px; area rule "wcag": more than 21,824 CSS px flashin
 FAIL  WCAG 2.2 SC 2.3.1 screen: fails
   general flashes: up to 4 a second over an area above the limit; largest area flashing more than 3 times a second: 25,600 CSS px (117% of the limit)
   red flashes:     none over an area above the limit
-  fail  0:00.00 to 0:02.96  4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).
+  fail  0:00.00 to 0:02.96  4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field). At some point at least one whole field of 341 x 256 CSS px flashed as a whole. This does not change the result.
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
+| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
 | `--crop <part>` | Local files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
-| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
+| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. Cannot be used with `--fix`. |
-| `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
+| `--no-loop`, `--background`, `--red-floor` | GIF and APNG looping (on by default), colour behind transparent pixels in GIF, APNG, PNG and video, near black floor for the red test. |
 | `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
@@ -89,7 +92,7 @@ the content was not screened.
 One input writes one JSON object. Several inputs write an array with one entry for each input, in input order. A
 screened input has schema `stillfield/report@1`, and with `--fix` such a report under `before` and `after`. An input that could not be screened at all has schema
 `stillfield/not-screened@1` with `source` and `error`. It has no `verdict`, `wcag231` or `complete` field, because no
-screen ran. SARIF writes the same input as an error result with rule `not-screened`.
+screen ran. SARIF writes the same input as a result with rule `not-screened`, as an error unless the input was only warned about.
 
 ### GitHub Action
 
@@ -103,13 +106,17 @@ jobs:
         with: { fetch-depth: 2 }
       - uses: actions/setup-node@v7
         with: { node-version: 22, package-manager-cache: false }
-      - uses: draarivpatel-ui/stillfield@v0.7.2   # screens media files changed by the pull request
+      - uses: draarivpatel-ui/stillfield@v0.8.0   # screens media files changed by the pull request
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers, and the job says so.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers. With the default changed-file list, a pointer-only `.png`, `.apng` or `.webp` is named in a warning because it is not known whether it is animated; pointer-only GIF and video files remain errors.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
+The Action also looks at changed `.png`, `.apng` and `.webp` files. Still pictures are skipped. A checked video or animation fails the job when it flashes fast enough over a large enough area at the size checked. A damaged PNG animation with no failure found gives exit 2. An animated PNG is checked under a `.png` or `.apng` name. Under another name of the default list, such as `.mp4`, it gives exit 2; one named `.webp` gets a warning and the job stays green. An animated or doubtful WebP named `.png` or `.apng` gives exit 2. An animated or doubtful WebP file named `.webp` gets a warning and the job stays green. To leave these files out, remove `png`, `apng` and `webp` from `extensions`.
+An animated PNG over 16,777,216 pixels is refused with exit 2.
+A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
+
+Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set. With a different order, Stillfield tries to check every matching file, including still pictures. With the exact default list in changed file mode, PNG and WebP files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
@@ -130,8 +137,9 @@ videos.
 ### Web page
 
 Use it at [aariv.xyz/stillfield](https://aariv.xyz/stillfield/), or run `npm run build:web` and serve `web/` from any
-static host. Drop a video or GIF, or paste a media URL. The browser decodes it locally and screens it in a Web
-Worker. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
+static host. Drop a video, GIF or animated PNG, or paste a media URL. The browser decodes it locally and screens it in a Web
+Worker. Animated PNG decoding needs the browser's DecompressionStream; a browser without it is told to use the command
+line. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
 the command line.
 
 ### Library
@@ -174,9 +182,15 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 5. `--fix` applies an adaptive temporal filter (BT.1702 Annex 4): where a cell has flashed in the last second, output
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
-6. GIFs whose decoded pictures fit in 256 MiB are kept in memory. Larger GIFs are decoded picture by picture and the
-   compressed input is decoded again for each loop, so they usually need less memory but can take longer. Up to four GIFs of one command are screened at the
-   same time and share that memory.
+6. APNG decoding has fixed memory limits in both the command line and the web page: the canvas is capped at 16,777,216 pixels
+   and zlib output is capped at the exact scanline bytes of the frame. On the command line, GIF and APNG pictures that fit in
+   256 MiB are kept in memory; larger animations are decoded picture by picture and the compressed input is decoded again for
+   each loop. On the web page, an APNG past the same 256 MiB decoded-picture limit is reported incomplete instead of being
+   materialised without bound. Up to four GIFs of one command are screened at the same time and share that memory; APNGs
+   screen one at a time. A cut looping GIF or APNG is still analysed while looping over the frames that could be read,
+   as browsers play them, and is marked incomplete. On the web page, a decode stopped by the memory limit is not joined
+   at its missing seam because the browser continues with frames the page has not read. Compressed input bytes, frame
+   metadata and analyzer timelines still grow with input length.
 
 ### Proof
 
@@ -199,14 +213,16 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 ## Limits
 
 - Fast motion of high contrast detail (fast scrolling text, a pan across stripes) changes each cell's luminance and
-  can be counted as flashing. Analysers that use region mean luminance count less of it.
+  can be counted as flashing. Analysers that use region mean luminance count less of it. On a general flash failure
+  the report also says whether a measured whole search field, or only a measured quarter of one, flashed as a whole.
+  This measurement does not name a cause and never changes the result.
 - Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
   as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. The web page does not make
   that check and says so in its report. Viewing distance, display
   brightness and zoom are unknown.
 - Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
   steady stripes in the frames and is not seen.
-- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video and the web page warns.
+- A file with several video tracks is screened on the track players are expected to show. When the browser cannot confirm which one in an MP4 or MOV, the report warns and the file cannot pass cleanly. In WebM and Matroska the web page screens the track the browser shows, without a warning. A cover stored as an ordinary video track, other than as JPEG or PNG, counts as a second video; the web page warns only when the browser does not identify which track it is showing.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files
@@ -225,7 +241,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   browser can say when a new one is up but does not, a warning counts those frames. It samples at an even rate, up to 60
   fps, when the file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a
   warning too. The command line reads every frame with its own timestamps.
-- Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
+- `--fix` does not write APNG yet. Screening one works, but `--fix` refuses it with nothing written.
+- PNG colour metadata is not colour managed. APNG samples are treated as sRGB numbers whether or not gAMA, iCCP or cICP says otherwise; browser measurements in the proof showed Chromium and WebKit applying gAMA, so nonstandard colour metadata can change what a browser shows.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
   over enough of the frame to fail if shown full screen, and asks for a screen at the size it is shown.
 - When Stillfield samples (pages, the web page), under 20 fps fast flashing can fall between samples; the report

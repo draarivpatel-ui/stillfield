@@ -87,7 +87,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
-| `--markers <file>` | Failure stretches as `.srt` subtitles or a Resolve `.edl` marker file. With several inputs, one numbered file is written for each input. Existing foreign files are not overwritten. |
+| `--markers <file>` | Failure stretches as `.srt` subtitles or a Resolve `.edl` marker file. With several inputs, one numbered file is written for each input. A file that Stillfield did not write is not overwritten. Its own marker file is, even if you changed times or numbers in it. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. Cannot be used with `--fix`. |
 | `--no-loop`, `--background`, `--red-floor` | GIF and APNG looping (on by default), colour behind transparent pixels in GIF, APNG, PNG and video, near black floor for the red test. |

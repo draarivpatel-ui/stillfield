@@ -33,6 +33,16 @@ test('a file result releases the pressed sample button', async () => {
   await page.setInputFiles('#file', await writeClip('pass-full-2hz', '.gif'));
   await page.waitForSelector('#samples [aria-pressed="true"]', { state: 'detached', timeout: 60000 });
   assert.equal(await page.locator('#samples [aria-pressed="true"]').count(), 0);
+  // A sample that is stopped gives the shown result back, and the pressed state with it.
+  const startAndStop = (name: string) => page.evaluate((n) => {
+    document.querySelector<HTMLElement>(`[data-name="${n}"]`)!.click();
+    document.querySelector<HTMLElement>('#cancel')!.click();
+    return [...document.querySelectorAll<HTMLElement>('#samples [aria-pressed="true"]')].map((b) => b.dataset.name);
+  }, name);
+  assert.deepEqual(await startAndStop('fail-full-4hz'), []);
+  await page.click('[data-name="fail-full-4hz"]');
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  assert.deepEqual(await startAndStop('pass-full-2hz'), ['fail-full-4hz']);
   await page.close();
 });
 

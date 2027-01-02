@@ -118,7 +118,7 @@ function assertReusableMarkerFile(path: string, format: MarkerFormat): void {
   if (!st.isFile()) throw new Error(`refusing to overwrite ${path}; it is not a Stillfield marker file`);
   const text = readFileSync(path, 'utf8');
   if (!text.length) return;
-  if (!hasStillfieldMarkerForm(text, format)) throw new Error(`refusing to overwrite ${path}; it is not empty or a Stillfield marker file`);
+  if (!hasStillfieldMarkerForm(text, format)) throw new Error(`refusing to overwrite ${path}; it is not empty or an unchanged Stillfield marker file. Delete or rename it, or give --markers another name`);
 }
 
 async function main(argv: string[]): Promise<number> {

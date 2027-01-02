@@ -140,8 +140,10 @@ function displayFor(spec: string, w: number, h: number, kind: 'video' | 'gif' | 
 
 // ------------------------------------------------------------------ running a job
 
-function clearPressedSamples(): void {
-  document.querySelectorAll('#samples [aria-pressed="true"]').forEach((button) => button.setAttribute('aria-pressed', 'false'));
+/** Only the sample whose result is shown is pressed, also after a file or a stopped job. */
+function pressShownSample(): void {
+  const shown = current?.synthetic ? current.name : '';
+  document.querySelectorAll<HTMLElement>('#samples button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.name === shown)));
 }
 
 function runJob(
@@ -946,7 +948,7 @@ async function screenUrl(raw: string, signal: AbortSignal): Promise<void> {
 const VERDICT_WORD = { pass: 'Pass', warn: 'Warning', fail: 'Fail' } as const;
 
 function render(r: Result): void {
-  if (!r.synthetic) clearPressedSamples();
+  pressShownSample();
   const rep = r.before;
   const v = $('verdict');
   v.textContent = VERDICT_WORD[rep.verdict];
@@ -1208,6 +1210,7 @@ function setup(): void {
   });
   $('cancel').addEventListener('click', () => {
     newJob();
+    pressShownSample();
     show(current ? 'report' : 'empty');
     revealResult();
   });

@@ -357,6 +357,13 @@ test('the strict marker reader accepts complete exports and rejects every other 
     assert.equal(hasStillfieldMarkerForm(text.replace('Stillfield', 'Stil1field'), item.format), false, `${item.name} edited`);
   }
 
+  // Just outside the tolerance of a listed rate, and inside it once printed with two decimals.
+  for (const fps of [23.966, 29.983, 59.952, 60.012]) {
+    const text = formatMarkers(report({ fps, reasons: [reason(1, 2)] }), 'edl');
+    assert.match(text, /used as a clock/);
+    assert.equal(hasStillfieldMarkerForm(text, 'edl'), true, `${fps} fps`);
+  }
+
   const srt = formatMarkers(report({ reasons: [reason(1, 2)] }), 'srt');
   const personal = '1\r\n00:00:00,000 --> 00:00:03,000\r\nStillfield is the name of our app.\r\nToday we will show you how it works.\r\n\r\n';
   assert.equal(hasStillfieldMarkerForm(personal, 'srt'), false);

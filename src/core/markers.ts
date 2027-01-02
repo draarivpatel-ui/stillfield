@@ -430,11 +430,8 @@ function edlIntro(lines: string[]): { rate: EdlRate; noFailures: boolean; next: 
     if (listed.drop === drop && lines[3] === line) rate = { ...listed, clock: false };
   }
   const clock = /^\* Frame rate: 30 fps timecode used as a clock; the media's rate is (\d+(?:\.\d{1,2})?) fps\. Import into a 30 fps timeline\.$/.exec(lines[3]);
-  if (!rate && !drop && clock) {
-    const fps = Number(clock[1]);
-    const actual = edlRate(fps);
-    if (actual.clock && shortNumber(fps) === clock[1]) rate = actual;
-  }
+  // The printed rate is rounded, so a rate just outside a listed one can read as if it were inside.
+  if (!rate && !drop && clock && shortNumber(Number(clock[1])) === clock[1]) rate = edlRate(0);
   if (!rate) return null;
   const start = timecode(0, rate, 1);
   const times = `* Times start at ${start}, Resolve's usual timeline start; change it in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode.`;

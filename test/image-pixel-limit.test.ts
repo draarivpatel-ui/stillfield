@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDeflate, deflateSync } from 'node:zlib';
 import { OUT, runCli } from './helpers.ts';
@@ -139,6 +139,37 @@ function boundaryCompressedPng(): Uint8Array {
   return deflateSync(Buffer.alloc(1024 * (1 + 1024 * 4)), { level: 9 });
 }
 
+function noisyRgbaScanlines(width: number, height: number): Uint8Array {
+  const out = new Uint8Array(height * (1 + width * 4));
+  let seed = 123456789;
+  let at = 0;
+  for (let y = 0; y < height; y++) {
+    out[at++] = 0;
+    for (let x = 0; x < width * 4; x++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      out[at++] = seed >>> 24;
+    }
+  }
+  return out;
+}
+
+function cutNoisePng(width = 256, height = 256): Uint8Array {
+  const raw = noisyRgbaScanlines(width, height);
+  const row = 1 + width * 4;
+  const parts = [Uint8Array.of(0x78, 0x01)];
+  for (let y = 0; y < height / 2; y++) {
+    const bytes = raw.subarray(y * row, (y + 1) * row);
+    const len = bytes.length;
+    parts.push(
+      Uint8Array.of(0, len & 255, len >>> 8, (~len) & 255, ((~len) >>> 8) & 255),
+      bytes,
+    );
+  }
+  const cut = cat(...parts);
+  assert.ok(BigInt(cut.length) * 1032n >= BigInt(raw.length), 'the cut stream is above the tiny-file proof');
+  return pngChunks(width, height, cut);
+}
+
 test('a PNG whose compressed data cannot hold its stated picture is not screened', () => {
   const file = join(OUT, 'short-for-picture.png');
   writeFileSync(file, pngChunks(16384, 8192, null));
@@ -274,6 +305,31 @@ test('a PNG whose compressed stream is split across many IDAT chunks is still sc
   const report = JSON.parse(r.stdout);
   assert.equal(report.schema, 'stillfield/report@1');
 });
+
+
+test('a still PNG whose compressed stream ends early is not screened', () => {
+  const file = join(OUT, 'short-zlib-still.png');
+  writeFileSync(file, cutNoisePng());
+  const r = runCli([file, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.match(report.error, /ends before the stated 256 x 256 picture is complete/);
+});
+
+test('a short PNG in a folder of frames names the frame and stops the run', () => {
+  const dir = join(OUT, 'short-zlib-frames');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, '01-good.png'), validPng(256, 256));
+  writeFileSync(join(dir, '02-short.png'), cutNoisePng());
+  const r = runCli([dir, '--json'], {}, 10000);
+  assert.equal(r.code, 2, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.schema, 'stillfield/not-screened@1');
+  assert.match(report.error, /02-short\.png/);
+  assert.match(report.error, /ends before the stated 256 x 256 picture is complete/);
+});
+
 
 test('a PNG cut inside the IHDR checksum is measured before decoding', () => {
   const file = join(OUT, 'cut-ihdr-crc.png');

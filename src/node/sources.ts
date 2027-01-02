@@ -1,6 +1,7 @@
 // Opens a video, GIF, PNG sequence or web page as a stream of frames with the display size to screen it at.
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback } from '../core/gif.ts';
 import { ApngDecoder, ApngPlayback, damagedApngCountMessage, MISNAMED_APNG_NOT_CHECKED } from '../core/apng.ts';
@@ -553,6 +554,71 @@ function pngPlainScanlineBytes(width: number, height: number, bitDepth: number, 
   return BigInt(height) * (1n + (rowBits + 7n) / 8n);
 }
 
+const PNG_ADAM7 = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+
+/** Exact bytes in one inflated PNG picture datastream, including each row's filter byte. */
+function pngScanlineBytes(width: number, height: number, bitDepth: number, colorType: number, interlace: number): bigint | null {
+  const plain = pngPlainScanlineBytes(width, height, bitDepth, colorType);
+  if (!plain || interlace !== 1) return interlace === 0 ? plain : null;
+  const samples = pngSamplesPerPixel(colorType)!;
+  const bits = BigInt(samples * bitDepth);
+  let total = 0n;
+  for (const [x0, y0, xs, ys] of PNG_ADAM7) {
+    const pw = width > x0 ? BigInt(Math.ceil((width - x0) / xs)) : 0n;
+    const ph = height > y0 ? BigInt(Math.ceil((height - y0) / ys)) : 0n;
+    if (pw && ph) total += ph * (1n + (pw * bits + 7n) / 8n);
+  }
+  return total;
+}
+
+/** The concatenated IDAT bytes of a structurally readable still PNG, or null when pngjs should keep its own error. */
+function pngCompressedData(buf: Uint8Array): { width: number; height: number; needed: bigint; compressed: Uint8Array } | null {
+  if (!hasPngSignature(buf) || buf.length < 29 || ascii4(buf, 12) !== 'IHDR') return null;
+  const ihdrLength = uint32(buf, 8);
+  if (ihdrLength < 13) return null;
+  const width = uint32(buf, 16);
+  const height = uint32(buf, 20);
+  const needed = pngScanlineBytes(width, height, buf[24], buf[25], buf[28]);
+  if (!needed) return null;
+  let p = 8 + 12 + ihdrLength;
+  const pieces: Uint8Array[] = [];
+  while (p + 8 <= buf.length) {
+    const len = uint32(buf, p);
+    const type = ascii4(buf, p + 4);
+    if (len > buf.length - p - 12) return null;
+    if (type === 'IDAT') pieces.push(buf.subarray(p + 8, p + 8 + len));
+    p += 12 + len;
+    if (type === 'IEND') break;
+  }
+  if (!pieces.length) return null;
+  return { width, height, needed, compressed: pieces.length === 1 ? pieces[0] : Buffer.concat(pieces) };
+}
+
+function refuseIncompletePngStream(file: string, buf: Uint8Array): void {
+  const png = pngCompressedData(buf);
+  if (!png || png.needed > BigInt(Number.MAX_SAFE_INTEGER - 1)) return;
+  const maxOutputLength = Number(png.needed) + 1;
+  let length: number;
+  try {
+    // Raw inflation skips the zlib header and checksum, so permitted trailing bytes do not count as picture data.
+    // PNG.sync.read still applies its own zlib checks; this first check only proves the picture end is present.
+    length = inflateRawSync(png.compressed.subarray(2), { maxOutputLength }).length;
+  } catch {
+    throw new Error(`the PNG picture data in ${basename(file)} ends before the stated ${png.width} x ${png.height} picture is complete`);
+  }
+  if (BigInt(length) < png.needed) {
+    throw new Error(`the PNG picture data in ${basename(file)} ends before the stated ${png.width} x ${png.height} picture is complete`);
+  }
+}
+
 function pngDataTooShort(buf: Uint8Array): { width: number; height: number } | null {
   if (!hasPngSignature(buf) || buf.length < 29 || ascii4(buf, 12) !== 'IHDR') return null;
   const ihdrLength = uint32(buf, 8);
@@ -603,6 +669,7 @@ function readPng(file: string, bytes?: Buffer): PNG {
     );
   }
   refuseShortPng(buf);
+  refuseIncompletePngStream(file, buf);
   return PNG.sync.read(buf);
 }
 

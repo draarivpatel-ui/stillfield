@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Late video starts**. In an MP4 or MOV in which every track starts late, `presentationOffset` and SRT marker times now count the empty wait from zero. The web page already counts from the file start. EDL files still count from the first picture; Resolve itself was not tried.
+
+**EDL markers**. Two failures whose different starts fall in one EDL frame now write one marker with both flash kinds. Two events at the same record in point overlap, which is not valid EDL.
+
 ## 0.9.1 (2027-01-07)
 
 **Large and damaged files.** A tiny damaged PNG can claim a picture of billions of pixels. The command line now says that the file is too short for that picture instead of running out of memory. A GIF larger than 33,554,432 pixels, just above one 8K frame, is now refused with its size, in the command line and on the web page, even if it is healthy and 0.9.0 could screen it. The web page no longer spends seconds on an MP4 with hundreds of thousands of empty padding boxes.

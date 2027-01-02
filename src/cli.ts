@@ -368,7 +368,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const data = formatMarkers(item.report, markerFormat);
       if (!writeReport(path, data)) continue;
-      const count = countFailureMarkers(item.report);
+      const count = countFailureMarkers(item.report, undefined, markerFormat);
       const what = count ? `${count} failure ${count === 1 ? 'entry' : 'entries'}` : 'no failure entries';
       const empty = data.length === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
       const incomplete = item.report.complete ? '' : '; screen incomplete';

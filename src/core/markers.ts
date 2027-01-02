@@ -495,7 +495,8 @@ function validEdlEvents(lines: string[], first: number, rate: EdlRate, noFailure
       if (notes || failures || start !== 0 || comment.duration !== 1) return false;
       notes++;
     } else {
-      if (start <= lastStart) return false;
+      // 0.9.0 and 0.9.1 wrote two events at one record in point; their files stay replaceable.
+      if (start < lastStart) return false;
       failures++;
     }
     lastStart = start;

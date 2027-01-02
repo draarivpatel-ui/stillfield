@@ -356,14 +356,23 @@ test('unknown video start times leave EDL text byte for byte unchanged', () => {
   );
 });
 
-test('the strict reader refuses two EDL failures at one record in point', () => {
-  const first = reason(1, 1.4);
-  const second = reason(2, 2.4);
-  const edl = formatMarkers(report({ fps: 30, duration: 3, reasons: [first, second] }), 'edl');
-  assert.equal(hasStillfieldMarkerForm(edl, 'edl'), true, edl);
-  const overlapping = edl.replaceAll('01:00:02:00', '01:00:01:00');
-  assert.notEqual(overlapping, edl);
-  assert.equal(hasStillfieldMarkerForm(overlapping, 'edl'), false);
+test('an EDL file from 0.9.1 with two failures in one frame can still be replaced', () => {
+  // Written by 0.9.1 for a general failure at 1.01 s and a red one at 1.02 s.
+  const old = `TITLE: Stillfield failure markers
+FCM: NON-DROP FRAME
+* Times start at 01:00:00:00, Resolve's usual timeline start; change it in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode.
+* Frame rate: 30 fps. Import into a 30 fps timeline.
+
+001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01
+Stillfield fail: general flashes, 4 a second over a large area (limit 3) |C:ResolveColorRed |M:General flash failure |D:30
+
+002  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01
+Stillfield fail: red flashes, 4 a second over a large area (limit 3) |C:ResolveColorRed |M:Red flash failure |D:45
+`;
+  assert.equal(hasStillfieldMarkerForm(old, 'edl'), true);
+  const backwards = old.replaceAll('01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01\nStillfield fail: red', '01:00:00:00 01:00:00:01 01:00:00:00 01:00:00:01\nStillfield fail: red');
+  assert.notEqual(backwards, old);
+  assert.equal(hasStillfieldMarkerForm(backwards, 'edl'), false);
 });
 
 test('the strict marker reader accepts complete exports and rejects every other line shape', () => {

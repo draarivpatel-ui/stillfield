@@ -4,6 +4,8 @@
 
 **Videos that start with a wait.** In an MP4 or MOV in which every track starts late, the time to add in a player (`presentationOffset` in JSON) and the times in SRT marker files now count that wait. Before, they were too small by it, or nothing was said. The web page's times were right already. EDL marker files still count from the first picture.
 
+**Fragmented videos that start late.** A healthy fragmented MP4 whose video starts late could be reported as incomplete, because the wait was counted as missing video. It is now screened as complete.
+
 **EDL markers.** When a general and a red flash failure start in the same frame, the EDL file now has one marker that names both. Before, it had two at the same place.
 
 ## 0.9.1 (2027-01-07)

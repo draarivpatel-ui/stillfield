@@ -195,9 +195,9 @@ export function probe(file: string): Probe {
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   let streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   let mp4StructureResult: ReturnType<typeof mp4Structure> | undefined;
-  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg before 7.1 can grow
-  // the stream duration to the end of the decode timeline, not the length of the media. ffmpeg 7.1
-  // already reports the media length, so the version is never used here. Instead the file's own
+  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg can report the end of
+  // the decode timeline as the stream duration, not the length of the media. Whether it does depends
+  // on the ffmpeg version and on the file, so the version is never used here. Instead the file's own
   // declared sample durations decide: the start is subtracted only when the reported length exceeds
   // that sum by the same start, within one frame. A missing or unproven part leaves ffprobe's length
   // unchanged, so an index that promises missing fragments cannot be hidden by the correction.

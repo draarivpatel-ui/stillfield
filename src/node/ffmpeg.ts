@@ -1,11 +1,16 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
+import { posix, win32 } from 'node:path';
 import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
+import { ANIMATED_WEBP_NOT_CHECKED } from '../core/webp.ts';
 
 export class ToolMissingError extends Error {}
+
+/** ffprobe read the container and found no showable video stream. */
+export class NoVideoStreamError extends Error {}
 
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
@@ -115,9 +120,19 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
-// Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
-function localPath(file: string): string {
-  return file.startsWith('-') ? `./${file}` : file;
+// ffmpeg reads a colon before the first slash as a protocol, and a leading dash as an option. Make every relative
+// local name explicit; the name in messages stays the one the caller gave.
+export function localPath(file: string, platform: NodeJS.Platform = process.platform): string {
+  if (file.startsWith('./') || file.startsWith('../') || file.startsWith('.\\') || file.startsWith('..\\')) return file;
+  if (platform === 'win32' && /^[a-z]:(?![\\/])/i.test(file)) return file;
+  if (posix.isAbsolute(file) || win32.isAbsolute(file)) return file;
+  return `./${file}`;
+}
+
+function probeErrorTail(file: string, stderr: string): string {
+  const tail = stderr.trim().split('\n').pop() ?? '';
+  const local = localPath(file);
+  return local.startsWith('./') && !file.startsWith('./') ? tail.split(local).join(file) : tail;
 }
 
 export function probe(file: string): Probe {
@@ -128,8 +143,11 @@ export function probe(file: string): Probe {
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
-  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
+  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${probeErrorTail(file, r.stderr || '')}`);
   const j = JSON.parse(r.stdout);
+  const formatNames = String(j.format?.format_name ?? '').split(',');
+  const animatedWebp = formatNames.includes('webp_anim') || (j.streams || []).some((s: { codec_name?: string }) => s.codec_name === 'webp_anim');
+  if (animatedWebp) throw new Error(ANIMATED_WEBP_NOT_CHECKED);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
   // its first picture as a stream of one frame.
   const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
@@ -137,7 +155,7 @@ export function probe(file: string): Probe {
   const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
   const pool = moving.length ? moving : videos;
   const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
-  if (!v) throw new Error(`${file} has no video stream`);
+  if (!v) throw new NoVideoStreamError(`${file} has no video stream`);
   if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;
@@ -238,7 +256,7 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
-const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture|invalid as first byte of an EBML number|exceeds max length|exceeds containing master element|Invalid length|unknown length, yet|for which no syntax for parsing|Unknown-sized element|considered as invalid data|Invalid element\\s*$|\\bRead error|Error parsing frame sizes|Error parsing a (?:wavpack|prores) block)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
@@ -481,7 +499,7 @@ export async function* decodeVideo(
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-i', file);
+  args.push('-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
   // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
@@ -703,7 +721,7 @@ function videoOutputArgs(
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    args.push('-i', localPath(opts.audioFrom), '-map', '0:v', '-map', '1:a?');
     const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
     for (const [i, codec] of codecs.entries()) {
       const stream = opts.audioCodecs ? `:a:${i}` : ':a';
@@ -754,7 +772,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;

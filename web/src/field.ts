@@ -58,11 +58,11 @@ export function drawStill(
   }
 }
 
-export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, region: Rect | null, settings: Settings): void {
+export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, region: Rect | null, settings: Settings, textScale = 1): void {
   const cw = 440;
   const reg = region ?? { x: 0, y: 0, width: Math.min(settings.display.width, 344), height: Math.min(settings.display.height, 256) };
   const ch = Math.round((cw * reg.height) / reg.width);
-  const H = ch + 22;
+  const H = ch + 22 * textScale;
   const ctx = setup(c, cw, H);
   ctx.fillStyle = SHEET;
   ctx.fillRect(0, 0, cw, H);
@@ -96,7 +96,7 @@ export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, regi
     // threshold style numbers: flashes a second, highest in each of 6 x 4 parts of the field
     const cols = 6;
     const rows = 4;
-    ctx.font = '500 13px "Atkinson Hyperlegible Mono", ui-monospace, monospace';
+    ctx.font = `500 ${13 * textScale}px "Atkinson Hyperlegible Mono", ui-monospace, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let r = 0; r < rows; r++) {
@@ -119,10 +119,10 @@ export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, regi
     }
   } else {
     ctx.fillStyle = INK3;
-    ctx.font = '15px "Atkinson Hyperlegible Next", system-ui, sans-serif';
+    ctx.font = `${15 * textScale}px "Atkinson Hyperlegible Next", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('No fast flashing to map', cx, cy - 26);
+    ctx.fillText('No fast flashing to map', cx, cy - 26 * textScale);
   }
   // axes through fixation, ticks every degree (341 CSS px = 10 degrees)
   ctx.strokeStyle = INK;
@@ -134,7 +134,7 @@ export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, regi
   ctx.lineTo(cx, ch);
   ctx.stroke();
   const deg = (FIELD_W / 10) * k;
-  ctx.font = '11px "Atkinson Hyperlegible Mono", ui-monospace, monospace';
+  ctx.font = `${11 * textScale}px "Atkinson Hyperlegible Mono", ui-monospace, monospace`;
   ctx.fillStyle = INK3;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -165,11 +165,11 @@ export function drawField(c: HTMLCanvasElement, snap: FieldSnapshot | null, regi
   // scale under the map
   ctx.fillStyle = INK3;
   ctx.textAlign = 'left';
-  ctx.fillText('-5°', Math.max(2, cx - 5 * deg - 8), ch + 8);
+  ctx.fillText('-5°', Math.max(2, cx - 5 * deg - 8 * textScale), ch + 8 * textScale);
   ctx.textAlign = 'center';
-  ctx.fillText('0°', cx, ch + 8);
+  ctx.fillText('0°', cx, ch + 8 * textScale);
   ctx.textAlign = 'right';
-  ctx.fillText('+5°', Math.min(cw - 2, cx + 5 * deg + 10), ch + 8);
+  ctx.fillText('+5°', Math.min(cw - 2, cx + 5 * deg + 10 * textScale), ch + 8 * textScale);
   // key
 
 }

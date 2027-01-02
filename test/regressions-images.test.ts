@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { OUT, writeClip } from './helpers.ts';
 import { imageKind, readLocalImage } from '../src/node/url.ts';
+import { ANIMATED_WEBP, STILL_WEBP, WEBP_ANIM_WITHOUT_FLAG } from './webp-media.ts';
 
 const svg = (inner: string) => Buffer.from(`﻿<?xml version="1.0" encoding="utf-8"?>\n<!-- made by hand -->\n<!DOCTYPE svg>\n<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`);
 
@@ -39,6 +40,10 @@ test('image bytes read as animated, a known still format, or unknown', async () 
   assert.equal(imageKind(PNG.sync.write(png)), 'still');
   assert.equal(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10])), 'still');
   assert.equal(imageKind(gif), 'animated');
+  assert.equal(imageKind(STILL_WEBP), 'still');
+  assert.equal(imageKind(ANIMATED_WEBP), 'animated');
+  // In page mode an inconsistent WebP animation header is unknown, never a known still or a known animation.
+  assert.equal(imageKind(WEBP_ANIM_WITHOUT_FLAG), 'unknown');
   assert.equal(imageKind(Buffer.from('<!doctype html><title>Sign in</title>')), 'unknown');
   assert.equal(imageKind(Buffer.alloc(0)), 'unknown');
 });

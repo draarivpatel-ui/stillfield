@@ -5,6 +5,7 @@ import type {
   AnalyzerOptions,
   AreaRule,
   ChannelSummary,
+  FieldMeanMeasurement,
   MediaInfo,
   Reason,
   Rect,
@@ -15,7 +16,7 @@ import type {
   WorstWindow,
 } from './types.ts';
 
-export const VERSION = '0.7.2';
+export const VERSION = '0.8.2';
 
 export const DISCLAIMER =
   'Stillfield screens content against the WCAG 2.2 SC 2.3.1 flash thresholds. It is not medical advice and not a ' +
@@ -41,6 +42,8 @@ export const FIELD_H = 256;
 /** Analysis cell size in CSS px, and block size in cells for the area search. */
 export const CELL_CSS = 2;
 const BLOCK_CELLS = 2;
+/** Mean measurement positions move by three blocks, 12 CSS px at the reference scale, and end at the far edge. */
+const MEAN_STEP_BLOCKS = 3;
 /** Transition history kept per cell. Rates above RING / 2 flashes per second are reported as minimums. */
 const RING = 16;
 const EPS = 1e-6;
@@ -229,6 +232,322 @@ class Windows {
   }
 }
 
+/** Makes a summed area table of a row-major grid. Position 0, 0 is zero. */
+function fillIntegral(src: ArrayLike<number>, width: number, height: number, out: Float64Array): void {
+  const iw = width + 1;
+  out.fill(0, 0, iw);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * width;
+    const outRow = (y + 1) * iw;
+    const aboveRow = y * iw;
+    let row = 0;
+    out[outRow] = 0;
+    for (let x = 0; x < width; x++) {
+      row += src[srcRow + x];
+      out[outRow + x + 1] = out[aboveRow + x + 1] + row;
+    }
+  }
+}
+
+/** First and last positions of a window of `size` blocks that cover one block, in a sorted position list. */
+function coverBounds(positions: Int32Array, size: number, block: number): [number, number] {
+  let lo = 0;
+  let hi = positions.length;
+  const before = block - size;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (positions[mid] > before) hi = mid;
+    else lo = mid + 1;
+  }
+  const first = lo;
+  lo = 0;
+  hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (positions[mid] <= block) lo = mid + 1;
+    else hi = mid;
+  }
+  return [first, lo - 1];
+}
+
+/**
+ * Measurement-only flash count of the mean luminance of windows of one size. It never decides the WCAG result:
+ * it answers whether a large part of the field itself got lighter and darker, or only details inside it did.
+ */
+class MeanScale {
+  readonly wb: number;
+  readonly hb: number;
+  readonly xW: number;
+  readonly yH: number;
+  readonly nWin: number;
+  /** Left and upper positions, ending flush with the right and lower edges. */
+  private readonly xs: Int32Array;
+  private readonly ys: Int32Array;
+  private readonly bW: number;
+  private readonly bH: number;
+  /** Current window sums, changed in place by the sparse block deltas after the first frame. */
+  private readonly sums: Float64Array;
+  private readonly diff: Float64Array;
+  private readonly coverXFirst: Int32Array;
+  private readonly coverXLast: Int32Array;
+  private readonly coverYFirst: Int32Array;
+  private readonly coverYLast: Int32Array;
+  /** Number of analysis cells in each window (edge blocks can be partial). */
+  private readonly den: Float64Array;
+  private readonly anchor: Float64Array;
+  private readonly ext: Float64Array;
+  private readonly prev: Float64Array;
+  private readonly dir: Int8Array;
+  private readonly counted: Uint8Array;
+  private readonly ring: Int32Array;
+  private readonly head: Uint8Array;
+  private readonly count: Uint8Array;
+  peakCount = 0;
+
+  constructor(bW: number, bH: number, wb: number, hb: number, blockCells: Int32Array) {
+    this.bW = bW;
+    this.bH = bH;
+    this.wb = Math.min(wb, bW);
+    this.hb = Math.min(hb, bH);
+    const maxX = bW - this.wb;
+    const maxY = bH - this.hb;
+    this.xW = Math.ceil(maxX / MEAN_STEP_BLOCKS) + 1;
+    this.yH = Math.ceil(maxY / MEAN_STEP_BLOCKS) + 1;
+    this.nWin = this.xW * this.yH;
+    this.xs = new Int32Array(this.xW);
+    this.ys = new Int32Array(this.yH);
+    for (let px = 0; px < this.xW; px++) this.xs[px] = Math.min(px * MEAN_STEP_BLOCKS, maxX);
+    for (let py = 0; py < this.yH; py++) this.ys[py] = Math.min(py * MEAN_STEP_BLOCKS, maxY);
+    this.sums = new Float64Array(this.nWin);
+    this.diff = new Float64Array((this.xW + 1) * (this.yH + 1));
+    this.coverXFirst = new Int32Array(bW);
+    this.coverXLast = new Int32Array(bW);
+    this.coverYFirst = new Int32Array(bH);
+    this.coverYLast = new Int32Array(bH);
+    for (let bx = 0; bx < bW; bx++) {
+      const [first, last] = coverBounds(this.xs, this.wb, bx);
+      this.coverXFirst[bx] = first;
+      this.coverXLast[bx] = last;
+    }
+    for (let by = 0; by < bH; by++) {
+      const [first, last] = coverBounds(this.ys, this.hb, by);
+      this.coverYFirst[by] = first;
+      this.coverYLast[by] = last;
+    }
+    this.den = new Float64Array(this.nWin);
+    this.anchor = new Float64Array(this.nWin);
+    this.ext = new Float64Array(this.nWin);
+    this.prev = new Float64Array(this.nWin);
+    this.dir = new Int8Array(this.nWin);
+    this.counted = new Uint8Array(this.nWin);
+    this.ring = new Int32Array(this.nWin * RING);
+    this.head = new Uint8Array(this.nWin);
+    this.count = new Uint8Array(this.nWin);
+
+    const iw = bW + 1;
+    const integral = new Float64Array(iw * (bH + 1));
+    fillIntegral(blockCells, bW, bH, integral);
+    let i = 0;
+    for (let py = 0; py < this.yH; py++) {
+      const y0 = this.ys[py];
+      const y1 = y0 + this.hb;
+      const row0 = y0 * iw;
+      const row1 = y1 * iw;
+      for (let px = 0; px < this.xW; px++, i++) {
+        const x0 = this.xs[px];
+        const x1 = x0 + this.wb;
+        this.den[i] = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
+      }
+    }
+  }
+
+  private push(cell: number, frame: number, times: Float64Array, cutoff: number): void {
+    // The one-second count matters only just after a new reversal: time passing without one can only lower it.
+    this.expire(cell, times, cutoff);
+    const c = this.count[cell];
+    const base = cell * RING;
+    if (c < RING) {
+      this.ring[base + ((this.head[cell] + c) % RING)] = frame;
+      this.count[cell] = c + 1;
+    } else {
+      this.ring[base + this.head[cell]] = frame;
+      this.head[cell] = (this.head[cell] + 1) % RING;
+    }
+    if (this.count[cell] > this.peakCount) this.peakCount = this.count[cell];
+  }
+
+  private expire(cell: number, times: Float64Array, cutoff: number): number {
+    let c = this.count[cell];
+    const base = cell * RING;
+    let h = this.head[cell];
+    while (c > 0 && times[this.ring[base + h]] <= cutoff) {
+      h = (h + 1) % RING;
+      c--;
+    }
+    this.head[cell] = h;
+    this.count[cell] = c;
+    return c;
+  }
+
+  /** Follows the mean luminance curve of every measured window position with the same zigzag rule as one cell. */
+  step(integral: Float64Array, integralW: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
+    const cutoff = time - 1 + EPS;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums } = this;
+    let i = 0;
+    for (let py = 0; py < this.yH; py++) {
+      const y0 = this.ys[py];
+      const y1 = y0 + this.hb;
+      const row0 = y0 * integralW;
+      const row1 = y1 * integralW;
+      for (let px = 0; px < this.xW; px++, i++) {
+        const x0 = this.xs[px];
+        const x1 = x0 + this.wb;
+        const sum = integral[row1 + x1] - integral[row0 + x1] - integral[row1 + x0] + integral[row0 + x0];
+        if (frame !== 0 && sum === sums[i]) continue;
+        sums[i] = sum;
+        // den is positive, so the curve can be followed in unnormalised sum units. Thresholds scale by den;
+        // this keeps every compared value in Float64 and avoids one division for every changed window.
+        const v = sum;
+        if (frame === 0) {
+          A[i] = v;
+          E[i] = v;
+          D[i] = 0;
+          C[i] = 0;
+        } else if (v !== P[i]) {
+          let d = D[i];
+          if (d === 0) {
+            if (v < A[i]) A[i] = v;
+            if (v > E[i]) E[i] = v;
+            if (E[i] - A[i] >= MIN_SPAN * den[i]) {
+              if (v >= E[i]) {
+                d = D[i] = 1;
+              } else {
+                d = D[i] = -1;
+                const hi = E[i];
+                E[i] = A[i];
+                A[i] = hi;
+              }
+              C[i] = 0;
+            }
+          } else if (d === 1) {
+            if (v > E[i]) E[i] = v;
+            else if (E[i] - v >= MIN_SPAN * den[i]) {
+              A[i] = E[i];
+              E[i] = v;
+              d = D[i] = -1;
+              C[i] = 0;
+            }
+          } else {
+            if (v < E[i]) E[i] = v;
+            else if (v - E[i] >= MIN_SPAN * den[i]) {
+              A[i] = E[i];
+              E[i] = v;
+              d = D[i] = 1;
+              C[i] = 0;
+            }
+          }
+          if (d !== 0 && C[i] === 0) {
+            const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
+            const darker = d === 1 ? A[i] : E[i];
+            if (span >= MIN_SPAN * den[i] && darker < darkLimit * den[i]) {
+              C[i] = 1;
+              this.push(i, frame, times, cutoff);
+            }
+          }
+        }
+        P[i] = v;
+      }
+    }
+  }
+
+  /** Applies sparse block deltas to the kept window sums, then follows the same mean curves. */
+  stepSparse(blocks: Int32Array, deltas: Float64Array, n: number, frame: number, time: number, times: Float64Array, darkLimit: number): void {
+    const cutoff = time - 1 + EPS;
+    const { anchor: A, ext: E, prev: P, dir: D, counted: C, den, sums, diff } = this;
+    const xW = this.xW;
+    const w1 = xW + 1;
+    diff.fill(0);
+    for (let u = 0; u < n; u++) {
+      const block = blocks[u];
+      const bx = block % this.bW;
+      const by = (block / this.bW) | 0;
+      const xa = this.coverXFirst[bx];
+      const xb = this.coverXLast[bx] + 1;
+      const ya = this.coverYFirst[by];
+      const yb = this.coverYLast[by] + 1;
+      const delta = deltas[u];
+      diff[ya * w1 + xa] += delta;
+      diff[ya * w1 + xb] -= delta;
+      diff[yb * w1 + xa] -= delta;
+      diff[yb * w1 + xb] += delta;
+    }
+    let i = 0;
+    for (let py = 0; py < this.yH; py++) {
+      for (let px = 0; px < xW; px++, i++) {
+        const at = py * w1 + px;
+        let dsum = diff[at];
+        if (py > 0) dsum += diff[at - w1];
+        if (px > 0) dsum += diff[at - 1];
+        if (py > 0 && px > 0) dsum -= diff[at - w1 - 1];
+        diff[at] = dsum;
+        if (dsum !== 0) {
+          const sum = sums[i] + dsum;
+          sums[i] = sum;
+          const v = sum;
+          if (frame === 0) {
+            A[i] = v;
+            E[i] = v;
+            D[i] = 0;
+            C[i] = 0;
+          } else if (v !== P[i]) {
+            let d = D[i];
+            if (d === 0) {
+              if (v < A[i]) A[i] = v;
+              if (v > E[i]) E[i] = v;
+              if (E[i] - A[i] >= MIN_SPAN * den[i]) {
+                if (v >= E[i]) {
+                  d = D[i] = 1;
+                } else {
+                  d = D[i] = -1;
+                  const hi = E[i];
+                  E[i] = A[i];
+                  A[i] = hi;
+                }
+                C[i] = 0;
+              }
+            } else if (d === 1) {
+              if (v > E[i]) E[i] = v;
+              else if (E[i] - v >= MIN_SPAN * den[i]) {
+                A[i] = E[i];
+                E[i] = v;
+                d = D[i] = -1;
+                C[i] = 0;
+              }
+            } else {
+              if (v < E[i]) E[i] = v;
+              else if (v - E[i] >= MIN_SPAN * den[i]) {
+                A[i] = E[i];
+                E[i] = v;
+                d = D[i] = 1;
+                C[i] = 0;
+              }
+            }
+            if (d !== 0 && C[i] === 0) {
+              const span = d === 1 ? E[i] - A[i] : A[i] - E[i];
+              const darker = d === 1 ? A[i] : E[i];
+              if (span >= MIN_SPAN * den[i] && darker < darkLimit * den[i]) {
+                C[i] = 1;
+                this.push(i, frame, times, cutoff);
+              }
+            }
+          }
+          P[i] = v;
+        }
+      }
+    }
+  }
+}
+
 export class FlashAnalyzer {
   readonly opts: Required<Omit<AnalyzerOptions, 'media' | 'areaLimit'>> & { media?: Partial<MediaInfo> };
   readonly gridW: number;
@@ -248,6 +567,19 @@ export class FlashAnalyzer {
   private winBH: number;
   private sat: Int32Array;
   private cum: Int32Array;
+  /** Linear luminance summed into each 2 x 2 cell block for the window mean measurement. */
+  private lumBlocks: Float64Array;
+  /** Summed area table of `lumBlocks`, shared by the whole-field and quarter-field measurements. */
+  private lumIntegral: Float64Array;
+  /** Blocks whose summed luminance changed in this frame, with the exact change for window sums. */
+  private meanUpdateBlocks: Int32Array;
+  private meanUpdateDeltas: Float64Array;
+  private meanUpdateCount = 0;
+  /** Number of analysis cells in each block (edge blocks can be partial). */
+  private blockCells: Int32Array;
+  private meanField?: MeanScale;
+  private meanQuarter?: MeanScale;
+  private meanSameScale = true;
   /** For each row of cells the frame of its oldest transition: until that is a second old, time changes nothing. */
   private oldestInRow: Float64Array;
   /** Sum of the luminance of all cells before each row, of the preceding frame. */
@@ -292,7 +624,7 @@ export class FlashAnalyzer {
     redSpatialArea: 0,
   };
 
-  constructor(options: AnalyzerOptions) {
+  constructor(options: AnalyzerOptions, measureFieldMean = true) {
     const width = Math.floor(options.width);
     const height = Math.floor(options.height);
     if (!(width > 0 && height > 0)) throw new Error('width and height must be positive');
@@ -351,6 +683,27 @@ export class FlashAnalyzer {
     const nBlocks = this.bW * this.bH;
     this.sat = new Int32Array((this.bW + 1) * (this.bH + 1));
     this.cum = new Int32Array(nBlocks);
+    this.lumBlocks = new Float64Array(nBlocks);
+    this.lumIntegral = new Float64Array((this.bW + 1) * (this.bH + 1));
+    this.meanUpdateBlocks = new Int32Array(nBlocks);
+    this.meanUpdateDeltas = new Float64Array(nBlocks);
+    this.blockCells = new Int32Array(nBlocks);
+    for (let by = 0; by < this.bH; by++) {
+      const ch = Math.min(BLOCK_CELLS, this.gridH - by * BLOCK_CELLS);
+      for (let bx = 0; bx < this.bW; bx++) {
+        const cw = Math.min(BLOCK_CELLS, this.gridW - bx * BLOCK_CELLS);
+        this.blockCells[by * this.bW + bx] = cw * ch;
+      }
+    }
+    if (measureFieldMean) {
+      this.meanField = new MeanScale(this.bW, this.bH, this.winBW, this.winBH, this.blockCells);
+      const qbw = Math.max(1, Math.ceil(this.winBW / 2));
+      const qbh = Math.max(1, Math.ceil(this.winBH / 2));
+      this.meanSameScale = qbw === this.winBW && qbh === this.winBH;
+      this.meanQuarter = this.meanSameScale
+        ? this.meanField
+        : new MeanScale(this.bW, this.bH, qbw, qbh, this.blockCells);
+    }
     this.oldestInRow = new Float64Array(this.gridH).fill(Infinity);
     this.lumBefore = new Float64Array(this.gridH + 1);
     const n = this.nCells;
@@ -373,6 +726,41 @@ export class FlashAnalyzer {
     this.redWindows = new Windows('red', this.doRed ? nWindows : 0);
     this.tl = { t: [], generalFlashes: [], redFlashes: [], generalArea: [], redArea: [], meanLuminance: [] };
     if (!this.doRed) this.notes.push('Luminance only input: red flashes were not checked.');
+  }
+
+  /** Rebuilds each changed 2 x 2 cell block in row order, in the same summation order as reading its cells. */
+  private updateMeanBlocks(frame: number): void {
+    const { L, unchangedRows } = this.resampler;
+    const { gridW: gW, gridH: gH, bW, bH } = this;
+    let count = 0;
+    for (let by = 0, y = 0; by < bH; by++, y += BLOCK_CELLS) {
+      const rows = Math.min(BLOCK_CELLS, gH - y);
+      if (unchangedRows && unchangedRows[y] && (rows === 1 || unchangedRows[y + 1])) continue;
+      const row0 = y * gW;
+      const row1 = (y + 1) * gW;
+      const blockRow = by * bW;
+      for (let bx = 0, x = 0; bx < bW; bx++, x += BLOCK_CELLS) {
+        let upper = L[row0 + x];
+        if (x + 1 < gW) upper += L[row0 + x + 1];
+        let sum = upper;
+        if (rows > 1) {
+          let lower = L[row1 + x];
+          if (x + 1 < gW) lower += L[row1 + x + 1];
+          sum += lower;
+        }
+        const block = blockRow + bx;
+        if (frame !== 0) {
+          const delta = sum - this.lumBlocks[block];
+          if (delta !== 0) {
+            this.meanUpdateBlocks[count] = block;
+            this.meanUpdateDeltas[count] = delta;
+            count++;
+          }
+        }
+        this.lumBlocks[block] = sum;
+      }
+    }
+    this.meanUpdateCount = count;
   }
 
   /**
@@ -456,6 +844,7 @@ export class FlashAnalyzer {
     this.extendThrough(prevT, time);
     let lumSum = 0;
     for (let y = 0, i = 0; y < gH; y++) {
+      const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
       // Nothing in this row can change: the same picture, and no transition that is a second old by now. Its luminance
       // is added cell by cell all the same, unless the sum starts from the same number as in the preceding frame.
       if (unchangedRows && unchangedRows[y] && !(oldestInRow[y] < f && times[oldestInRow[y]] <= cutoff)) {
@@ -470,16 +859,16 @@ export class FlashAnalyzer {
       }
       lumBefore[y] = lumSum;
       let oldest = Infinity;
-      const blockRow = ((y / BLOCK_CELLS) | 0) * bW;
       for (let x = 0; x < gW; x++, i++) {
         const v = L[i];
         lumSum += v;
+        const blockX = (x / BLOCK_CELLS) | 0;
+        const block = blockRow + blockX;
         // A repeated colour cannot start a leg or extend an extreme of brightness or colour, so only the age of what
         // was counted before matters.
         // A hold can empty the red history before its last side has been reset.
         const same = unchanged !== null && unchanged[i] === 1;
         if (same && !genCount[i] && !redCount[i] && !rSide[i]) continue;
-        const block = blockRow + ((x / BLOCK_CELLS) | 0);
         const genBefore = genCount[i];
         // ---- general flash: zigzag with onset counting
         if (f === 0) {
@@ -595,6 +984,19 @@ export class FlashAnalyzer {
       oldestInRow[y] = oldest;
     }
     lumBefore[gH] = lumSum;
+
+    const frameIndex = f;
+    if (this.meanField) {
+      this.updateMeanBlocks(frameIndex);
+      if ((frameIndex & 255) === 0 || this.meanUpdateCount * 4 > bW * this.bH) {
+        fillIntegral(this.lumBlocks, bW, this.bH, this.lumIntegral);
+        this.meanField.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+        if (!this.meanSameScale) this.meanQuarter?.step(this.lumIntegral, bW + 1, frameIndex, time, times, darkLimit);
+      } else {
+        this.meanField.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
+        if (!this.meanSameScale) this.meanQuarter?.stepSparse(this.meanUpdateBlocks, this.meanUpdateDeltas, this.meanUpdateCount, frameIndex, time, times, darkLimit);
+      }
+    }
 
     gen.peakCell = Math.max(gen.peakCell, gen.maxLevel());
     red.peakCell = Math.max(red.peakCell, red.maxLevel());
@@ -936,6 +1338,16 @@ export class FlashAnalyzer {
     }
   }
 
+  /** The measurement-only answer added to a general flash failure. */
+  private fieldMeanSummary(): FieldMeanMeasurement | undefined {
+    const field = this.meanField;
+    const quarter = this.meanQuarter;
+    if (!this.frame || !field || !quarter) return undefined;
+    if (field.peakCount >= FAIL_TRANSITIONS) return 'field';
+    if (quarter.peakCount >= FAIL_TRANSITIONS) return 'quarter';
+    return 'none';
+  }
+
   /** End time in seconds includes the last frame hold. Estimate it when the decoder has no duration. */
   finish(endTime?: number): Report {
     if (this.finished) return this.finished;
@@ -950,6 +1362,21 @@ export class FlashAnalyzer {
     this.extendThrough(last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
+    const hasGeneralFlashFailure = this.general.segments.some((s) => s.level === 'fail' && s.code === 'general-flash');
+    const fieldMean = hasGeneralFlashFailure ? this.fieldMeanSummary() : undefined;
+    const screenedOnly = this.opts.sampled || this.extra.some((r) => COVERAGE_CODES.includes(r.code));
+    const fieldMeanSentence = (m: FieldMeanMeasurement): string => {
+      const label = this.fieldMeanSize();
+      const point = screenedOnly ? 'At some point in the pictures screened,' : 'At some point';
+      const end = screenedOnly ? ' in the pictures screened' : '';
+      if (m === 'field') {
+        return ` ${point} at least one whole field of ${label} flashed as a whole. This does not change the result.`;
+      }
+      if (m === 'quarter') {
+        return ` ${point} a quarter of a field of ${label} flashed as a whole, but no whole field that was measured did. This does not change the result.`;
+      }
+      return ` No measured field of ${label}, and no measured quarter of one, flashed as a whole${end}. The flashes are counted in smaller parts of the picture. This does not change the result.`;
+    };
     const describe = (s: Segment): string => {
       const fl = fmtRate(s.peakRate, s.rateIsMinimum);
       const area = Math.round(s.peakArea).toLocaleString('en-US');
@@ -957,6 +1384,7 @@ export class FlashAnalyzer {
       const what = s.kind === 'general' ? 'general (luminance) flashes' : 'red flashes';
       switch (s.code) {
         case 'general-flash':
+          return `${fl} ${what} per second over ${area} CSS px (limit ${lim} CSS px in any ${this.windowLabel()}).${fieldMean ? fieldMeanSentence(fieldMean) : ''}`;
         case 'red-flash':
           return `${fl} ${what} per second over ${area} CSS px (limit ${lim} CSS px in any ${this.windowLabel()}).`;
         case 'general-at-limit':
@@ -1060,7 +1488,7 @@ export class FlashAnalyzer {
     }
     if (frames === 0) {
       reasons.push({ code: 'no-frames', level: 'warn', message: 'No frames were screened.' });
-    } else if (duration < 1) {
+    } else if (duration < 1 - EPS) {
       reasons.push({
         code: 'too-short',
         level: 'info',
@@ -1130,6 +1558,7 @@ export class FlashAnalyzer {
       failSeconds: round(this.failSeconds, 3),
       general: summary(this.general),
       red: summary(this.red),
+      fieldMean,
       worstWindows: windows,
       perSecond,
       timeline: this.opts.timeline ? this.tl : undefined,
@@ -1143,6 +1572,14 @@ export class FlashAnalyzer {
   private windowLabel(): string {
     if (this.opts.areaRule === 'frame') return 'frame';
     return `${FIELD_W} x ${FIELD_H} CSS px field`;
+  }
+
+  /** Size named in the measurement-only sentence: the reference field, or the smaller picture when it clamps the window. */
+  private fieldMeanSize(): string {
+    const w = this.opts.areaRule === 'frame' ? this.windowCss.width : Math.min(FIELD_W, this.windowCss.width);
+    const h = this.opts.areaRule === 'frame' ? this.windowCss.height : Math.min(FIELD_H, this.windowCss.height);
+    const dim = (v: number): string => (Number.isInteger(v) ? String(v) : String(round(v, 2)));
+    return `${dim(w)} x ${dim(h)} CSS px`;
   }
 }
 

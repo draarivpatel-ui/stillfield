@@ -1,9 +1,9 @@
 // The Stillfield page. Media is decoded here frame by frame (never playing) and screened in a worker.
-import { damagedGifMessage, decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS, isWebp, webpAnimationState, webpNotCheckedMessage } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
-import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
+import { areaChart, fixChart, rateChart, setChartSize } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
 import { cutShort, detectFrameRate, shownTrackId, type CutShort, type FrameRate } from './framerate.ts';
 import { ownRateText } from './messages.ts';
@@ -66,7 +66,7 @@ function show(state: 'empty' | 'busy' | 'error' | 'report'): void {
   for (const id of ['empty', 'busy', 'error', 'report']) $(id).hidden = id !== state;
   $('result').setAttribute('aria-busy', String(state === 'busy'));
   // on narrow screens the result sits under the intake column: bring it into view when the state changes
-  if (state !== lastState && state !== 'empty' && window.matchMedia('(max-width: 860px)').matches) {
+  if (state !== lastState && state !== 'empty' && window.matchMedia('(max-width: 53.75em)').matches) {
     $('result').scrollIntoView({ block: 'start' });
   }
   lastState = state;
@@ -88,6 +88,9 @@ function fail(message: string, cli?: string): void {
   pre.hidden = !cli;
   pre.textContent = cli ?? '';
 }
+
+/** The text size set in the browser, against the usual 16 px. */
+const textScale = () => parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
@@ -112,7 +115,7 @@ function settings() {
   };
 }
 
-function displayFor(spec: string, w: number, h: number, kind: 'video' | 'gif'): { width: number; height: number } {
+function displayFor(spec: string, w: number, h: number, kind: 'video' | 'gif' | 'apng'): { width: number; height: number } {
   const fit = () => {
     const k = Math.min(REFERENCE.width / w, REFERENCE.height / h);
     return { width: Math.max(2, Math.round(w * k)), height: Math.max(2, Math.round(h * k)) };
@@ -381,12 +384,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const media = { source: name, kind: 'video', width: W, height: H } as const;
     const cuts: Reason[] = isCut ? [{ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` }] : [];
     const reasons = [...cuts];
-    if (rate?.videoTracks && rate.videoTracks > 1 && rate.trackCertain === false) {
-      reasons.push({
-        code: 'incomplete',
-        level: 'warn',
-        message: `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`,
-      });
+    if (rate?.trackCertain === false) {
+      const message = rate.videoTracks && rate.videoTracks > 1
+        ? `The file has ${rate.videoTracks} video tracks, and this browser does not confirm which one it shows. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`
+        : `The video track named by this browser does not match a playable video track in the file. The timing and pixels of another track may have been read, so flashing can be missed. ${cli}`;
+      reasons.push({ code: 'incomplete', level: 'warn', message });
     }
     if (!lengthKnown) {
       reasons.push({
@@ -691,11 +693,67 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   }
 }
 
-async function sendGifFrames(
+interface WebAnimation {
+  width: number;
+  height: number;
+  frames: Uint8Array[];
+  delays: number[];
+  /** Whole plays: 0 for ever, otherwise the number of times it plays. */
+  plays: number;
+  looping: boolean;
+  delayClamped: boolean;
+  transparent: boolean;
+  truncated: boolean;
+  damagedFrames: number;
+  notes: string[];
+  memoryLimited: boolean;
+  kind: 'gif' | 'apng';
+  label: 'GIF' | 'APNG';
+  delayNote: string;
+  truncatedMessage: () => string;
+  damagedMessage: () => string;
+}
+
+function fromGif(gif: ReturnType<typeof decodeGif>): WebAnimation {
+  return {
+    ...gif,
+    plays: gif.loopCount === null ? 1 : gif.loopCount === 0 ? 0 : gif.loopCount + 1,
+    looping: gif.loopCount !== null,
+    notes: [],
+    memoryLimited: false,
+    kind: 'gif',
+    label: 'GIF',
+    delayNote: 'Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.',
+    truncatedMessage: () => `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.`,
+    damagedMessage: () => damagedGifMessage(gif),
+  };
+}
+
+function fromApng(apng: Awaited<ReturnType<typeof decodeApng>>): WebAnimation {
+  return {
+    ...apng,
+    plays: apng.numPlays,
+    looping: apng.numPlays !== 1,
+    kind: 'apng',
+    label: 'APNG',
+    delayNote: 'Some frame delays were 0.01 s or less; screened at 0.1 s as browsers play them.',
+    truncatedMessage: () => apng.memoryLimited
+      ? (apng.notes.find((n) => n.includes('decoded picture memory')) ?? 'The APNG needs more decoded picture memory than the page allows, so the file is incomplete.')
+      : `The APNG is cut short, damaged, or does not hold its declared frames; ${apng.frames.length} frames were read and later frames may be missing.`,
+    damagedMessage: () => damagedApngMessage(apng),
+  };
+}
+
+/** Timestamps for analysing an animated image while looping, with a final hold marker. */
+function loopAnimationFrames(animation: WebAnimation): { frame: number; t: number }[] {
+  return animationLoopTimestamps(animation.frames.length, animation.delays, animation.memoryLimited ? 1 : animation.plays);
+}
+
+async function sendAnimationFrames(
   w: Worker,
   signal: AbortSignal,
-  gif: ReturnType<typeof decodeGif>,
-  seq: ReturnType<typeof loopGifFrames>,
+  animation: WebAnimation,
+  seq: ReturnType<typeof loopAnimationFrames>,
   display: { width: number; height: number },
   total: number,
   fps: number,
@@ -704,100 +762,91 @@ async function sendGifFrames(
   notes: string[],
   reasons: Reason[],
 ): Promise<void> {
-  post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
+  post(w, { type: 'start', width: animation.width, height: animation.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule, media: { source: name, kind: animation.kind, width: animation.width, height: animation.height, notes }, sampled: false, reasons });
   for (let i = 0; i < seq.length; i++) {
     if (signal.aborted) return;
-    const copy = gif.frames[seq[i].frame].slice();
+    const copy = animation.frames[seq[i].frame].slice();
     post(w, { type: 'frame', data: copy.buffer, t: seq[i].t }, [copy.buffer]);
     if (i % 30 === 29) await new Promise((r) => setTimeout(r, 0));
   }
   post(w, { type: 'end', endTime: total });
 }
 
-async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
+async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSignal, kind: 'gif' | 'apng'): Promise<void> {
   const s = settings();
-  const bytes = new Uint8Array(await blob.arrayBuffer());
   if (signal.aborted) return;
-  const gif = decodeGif(bytes);
-  if (!gif.frames.length) throw new Error('The GIF has no pictures to screen.');
-  const seq = loopGifFrames(gif);
+  const decode = async (background?: [number, number, number]): Promise<WebAnimation> =>
+    kind === 'gif' ? fromGif(decodeGif(bytes, { background })) : fromApng(await decodeApng(bytes, { background }));
+  busy(name, 0, `Reading ${kind === 'gif' ? 'GIF' : 'animated PNG'}`);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const animation = await decode();
+  if (signal.aborted) return;
+  if (!animation.frames.length) throw new Error(`The ${animation.label} has no pictures to screen.`);
+  const seq = loopAnimationFrames(animation);
   // The worker knows the exact end time, so it does not need the helper's final hold marker.
-  if (gif.frames.length > 1) seq.pop();
-  const display = displayFor(s.display, gif.width, gif.height, 'gif');
-  const total = gif.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / gif.frames.length);
+  if (animation.frames.length > 1) seq.pop();
+  const display = displayFor(s.display, animation.width, animation.height, animation.kind);
+  const total = animation.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / animation.frames.length);
   const fps = seq.length / total;
-  const baseNotes: string[] = [];
-  if (gif.loopCount !== null && gif.frames.length > 1) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
-  if (gif.delayClamped) baseNotes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
+  const baseNotes: string[] = animation.notes.filter((n) => !n.includes('decoded picture memory'));
+  if (animation.looping && animation.frames.length > 1 && seq.length > animation.frames.length) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
+  if (animation.delayClamped) baseNotes.push(animation.delayNote);
   if (extraFilesNote) {
     baseNotes.push(extraFilesNote);
     extraFilesNote = '';
   }
-  const whiteNotes = gif.transparent ? [...baseNotes, 'Transparent pixels were screened over white.'] : baseNotes;
-  const reasons: Reason[] = gif.truncated
-    ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
+  const whiteNotes = animation.transparent ? [...baseNotes, 'Transparent pixels were screened over white.'] : baseNotes;
+  const reasons: Reason[] = animation.truncated
+    ? [{ code: 'incomplete', level: 'warn', message: animation.truncatedMessage() }]
     : [];
-  if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
+  if (animation.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: animation.damagedMessage() });
   runJob(
     signal,
-    (w) => sendGifFrames(w, signal, gif, seq, display, total, fps, s.area, name, whiteNotes, reasons),
+    (w) => sendAnimationFrames(w, signal, animation, seq, display, total, fps, s.area, name, whiteNotes, reasons),
     name,
     false,
     total,
-    gif.transparent
+    animation.transparent
       ? {
           progressScale: 0.5,
           next: (white) => {
             if (white.before.wcag231 !== 'pass' || signal.aborted) return false;
             worker?.terminate();
             worker = null;
-            gif.frames.length = 0; // all of them are sent; do not hold the pictures of both runs at once
-            const darkGif = decodeGif(bytes, { background: [0, 0, 0] });
-            const darkSeq = loopGifFrames(darkGif);
-            if (darkGif.frames.length > 1) darkSeq.pop();
-            const darkTotal = darkGif.delays.reduce((sum, delay) => sum + delay, 0) * (darkSeq.length / darkGif.frames.length);
-            const darkFps = darkSeq.length / darkTotal;
-            const darkNotes = [
-              ...baseNotes,
-              'Transparent pixels were screened over #000000.',
-              'Over white the GIF passed. This report is about the second screen, over #000000.',
-            ];
-            runJob(
-              signal,
-              (w) => sendGifFrames(w, signal, darkGif, darkSeq, display, darkTotal, darkFps, s.area, name, darkNotes, reasons),
-              name,
-              false,
-              darkTotal,
-              {
-                progressOffset: 0.5,
-                progressScale: 0.5,
-                detailSuffix: ' (dark background)',
-                next: (dark) => {
-                  if (dark.before.wcag231 === 'fail') {
-                    const index = dark.before.reasons.findIndex((x) => x.level === 'fail');
-                    const failReason = dark.before.reasons[index];
-                    dark.before.reasons.splice(index + 1, 0, {
-                      code: 'flash-on-dark-background',
-                      level: 'fail',
-                      message: 'This transparent GIF passes over white but fails over a dark background (#000000).',
-                      ...(failReason && {
-                        start: failReason.start,
-                        end: failReason.end,
-                        peakFlashesPerSecond: failReason.peakFlashesPerSecond,
-                        peakArea: failReason.peakArea,
-                      }),
-                    });
-                    return false;
-                  }
-                  white.before.media.notes = white.before.media.notes.map((n) =>
-                    n.replace('were screened over white.', 'were screened over white and over #000000.'),
-                  );
-                  current = white;
-                  render(current);
-                  return true;
+            animation.frames.length = 0; // all of them are sent; do not hold the pictures of both runs at once
+            void (async () => {
+              const darkAnimation = await decode([0, 0, 0]);
+              if (signal.aborted) return;
+              const darkSeq = loopAnimationFrames(darkAnimation);
+              if (darkAnimation.frames.length > 1) darkSeq.pop();
+              const darkTotal = darkAnimation.delays.reduce((sum, delay) => sum + delay, 0) * (darkSeq.length / darkAnimation.frames.length);
+              const darkFps = darkSeq.length / darkTotal;
+              const darkNotes = [
+                ...baseNotes,
+                'Transparent pixels were screened over #000000.',
+              ];
+              runJob(
+                signal,
+                (w) => sendAnimationFrames(w, signal, darkAnimation, darkSeq, display, darkTotal, darkFps, s.area, name, darkNotes, reasons),
+                name,
+                false,
+                darkTotal,
+                {
+                  progressOffset: 0.5,
+                  progressScale: 0.5,
+                  detailSuffix: ' (dark background)',
+                  next: (dark) => {
+                    const chosen = selectBackgroundReport(white.before, dark.before, animation.label);
+                    if (chosen === dark.before) return false;
+                    current = white;
+                    render(current);
+                    return true;
+                  },
                 },
-              },
-            );
+              );
+            })().catch((e) => {
+              if (!signal.aborted) fail(e instanceof Error ? e.message : String(e));
+            });
             return true;
           },
         }
@@ -805,11 +854,35 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   );
 }
 
+/** True when PNG bytes hold an APNG animation control chunk before the first image data. */
+function isApngBytes(bytes: Uint8Array): boolean {
+  let p = 8;
+  while (p + 8 <= bytes.length) {
+    const len = ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
+    const type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
+    if (type === 'acTL') return true;
+    if (type === 'IDAT' || type === 'IEND') return false;
+    p += 12 + len;
+  }
+  return false;
+}
+
 async function screenBlob(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
-  const head = new Uint8Array(await blob.slice(0, 6).arrayBuffer());
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   if (signal.aborted) return;
+  if (isWebp(head)) {
+    const state = webpAnimationState(new Uint8Array(await blob.arrayBuffer()));
+    if (signal.aborted) return;
+    if (state !== 'still') throw new Error(webpNotCheckedMessage(state));
+  }
   const isGif = head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46;
-  if (isGif) return screenGif(blob, name, signal);
+  if (isGif) return screenAnimation(new Uint8Array(await blob.arrayBuffer()), name, signal, 'gif');
+  const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+  if (isPng) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (signal.aborted) return;
+    if (isApngBytes(bytes)) return screenAnimation(bytes, name, signal, 'apng');
+  }
   return screenVideo(blob, name, signal);
 }
 
@@ -936,6 +1009,10 @@ function render(r: Result): void {
     rep.verdict === 'pass' && rep.reasons.length === 0
       ? `The screen found nothing over the thresholds, so there is nothing the filter needs to fix. After the filter: <strong>${VERDICT_WORD[a.verdict].toLowerCase()}</strong>.`
       : `After the filter: <strong>${VERDICT_WORD[a.verdict].toLowerCase()}</strong>, WCAG 2.3.1 ${a.wcag231 === 'fail' ? 'still fails' : 'passes this screen'}. Peak ${rate(af)} general and ${rate(ar)} red flashes a second over an area above the limit.`;
+  // The command line refuses --fix for an animated PNG, so the page does not send anybody there.
+  const fixable = rep.media.kind !== 'apng';
+  $('fix-how').textContent = `The browser filters the frames it screened. ${fixable ? 'To write a file and screen the written file, run' : 'Stillfield cannot write a reduced flash animated PNG yet.'}`;
+  $('fix-cli').hidden = !fixable;
   $('fix-cli').textContent = r.synthetic ? 'stillfield clip.mp4 --fix' : `stillfield "${r.name.replace(/"/g, '\\"')}" --fix`;
   select(0);
 }
@@ -1002,10 +1079,15 @@ function nearestStill(stills: Still[], t: number, region: WorstWindow['region'] 
   return best;
 }
 
+/** The width and the text size of the drawings on screen. */
+let drawn = '';
+const drawingSize = () => `${$('rate-chart').clientWidth} ${textScale()}`;
+
 function select(i: number): void {
   if (!current?.before.media.frames) return;
   const rep = current.before;
   selected = i;
+  drawn = drawingSize();
   const w: WorstWindow | undefined = rep.worstWindows[i];
   ($('windows') as HTMLTableElement).tBodies[0].querySelectorAll('tr').forEach((tr) => tr.setAttribute('aria-selected', String(Number(tr.dataset.i) === i)));
   const peak = w ? w.peakTime : (rep.general.worstTime ?? rep.red.worstTime ?? rep.media.duration / 2);
@@ -1016,7 +1098,7 @@ function select(i: number): void {
   const region = w && snap ? centred(w.region, snap, rep.settings.display) : (w?.region ?? null);
   const still = nearestStill(current.stills, peak, region, rep.settings.display, kind);
   drawStill($('still') as HTMLCanvasElement, still?.before ?? null, still, region, rep.settings.display);
-  drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings);
+  drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings, Math.min(2, textScale()));
   const areaWords = w
     ? changingPlace(w)
       ? `${n0(w.peakArea)} CSS px net changing area, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit; WCAG does not say whether these count`
@@ -1025,10 +1107,10 @@ function select(i: number): void {
   $('field-caption').textContent = w
     ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${areaWords}  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
     : 'No stretch came near the thresholds, so there is no field to map. The still is from the moment with the most flashing.';
-  setChartWidth($('rate-chart').clientWidth);
+  setChartSize($('rate-chart').clientWidth, textScale());
   $('rate-chart').innerHTML = rateChart(rep, selected);
   $('area-chart').innerHTML = areaChart(rep, selected);
-  setChartWidth($('fix-chart').clientWidth);
+  setChartSize($('fix-chart').clientWidth, textScale());
   $('fix-chart').innerHTML = fixChart(rep, current.after);
   // before and after are compared in the middle of the window, once the filter has had time to act
   const mid = w ? (w.start + w.end) / 2 : peak;
@@ -1063,6 +1145,14 @@ function setup(): void {
     if (f) start(f, f.name);
     file.value = '';
   });
+  // the chosen setting as text, for the style sheet to show in full when the text is large
+  for (const pick of document.body.querySelectorAll<HTMLElement>('.pick')) {
+    const select = pick.querySelector('select')!;
+    const write = () => { pick.dataset.value = select.selectedOptions[0].text; };
+    select.addEventListener('change', write);
+    window.addEventListener('pageshow', write); // a browser may bring back an earlier choice
+    write();
+  }
   const drop = $('drop');
   const over = (on: boolean) => (e: DragEvent) => {
     e.preventDefault();
@@ -1126,7 +1216,9 @@ function setup(): void {
 
 setup();
 let resizeTimer = 0;
-window.addEventListener('resize', () => {
+// A new window width changes the size of the charts, and so does a new text size in the browser. Nothing is drawn
+// again without one of them: the result is a live region, and a screen reader may read it twice.
+new ResizeObserver(() => {
   clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => current && !$('report').hidden && select(selected), 150);
-});
+  resizeTimer = window.setTimeout(() => current && !$('report').hidden && drawn !== drawingSize() && select(selected), 150);
+}).observe($('rate-chart'));

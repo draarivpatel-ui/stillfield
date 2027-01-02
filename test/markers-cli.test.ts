@@ -65,6 +65,46 @@ function writeDroppedFrameVfrClip(root: string): string {
   return file;
 }
 
+/** Three separated 1.5 s flashing stretches in a 13 s clip, all aligned to whole frames. */
+function writeThreeStretchClip(root: string): string {
+  const file = join(root, 'marker-three-stretches.mp4');
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const fps = 24;
+  const spans: [number, number][] = [[0.5, 2], [4.5, 6], [8.5, 10]];
+  const frames: Buffer[] = [];
+  for (let i = 0; i < 13 * fps; i++) {
+    const t = i / fps;
+    const data = Buffer.alloc(width * height * 3);
+    if (spans.some(([start, end]) => t >= start && t < end) && Math.floor(i / 3) % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, 'marker-three-stretches.rgb');
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', raw,
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '24', '-use_editlist', '0', file], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
+}
+
+function cueTimes(srt: string): [number, number][] {
+  return srt.split(/\r?\n/).filter((x) => x.includes('-->')).map((line) => {
+    const times = [...line.matchAll(/(\d+):(\d+):(\d+),(\d+)/g)].map((m) => Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000);
+    assert.equal(times.length, 2, line);
+    return [times[0], times[1]];
+  });
+}
+
+function rgbFrame(file: string, at: number, srt?: string): Buffer {
+  const args = ['-v', 'error', '-ss', at.toFixed(3), '-i', file];
+  if (srt) args.push('-vf', `subtitles=${srt}`);
+  args.push('-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-');
+  const r = spawnSync('ffmpeg', args, { maxBuffer: 1024 * 1024 });
+  assert.equal(r.status, 0, String(r.stderr));
+  return r.stdout;
+}
+
 function firstCueTimes(srt: string): [number, number] {
   const line = srt.split(/\r?\n/).find((x) => x.includes('-->'));
   assert.ok(line, srt);
@@ -99,6 +139,23 @@ test('SRT markers follow real failure times and ffmpeg reads the file back', asy
   const readBack = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 'srt', '-'], { encoding: 'utf8' });
   assert.equal(readBack.status, 0, readBack.stderr);
   assert.match(readBack.stdout, /-->/);
+});
+
+test('ffmpeg burns the three marked stretches only inside their cue times', () => {
+  const file = writeThreeStretchClip(OUT);
+  const out = join(OUT, 'three-stretch-markers.srt');
+  const r = runCli([file, '--markers', out]);
+  assert.equal(r.code, 1, r.stderr);
+  const text = readFileSync(out, 'utf8');
+  const times = cueTimes(text);
+  assert.equal(times.length, 3, text);
+  times.forEach(([start, end], index) => {
+    const inside = start + Math.min(0.2, (end - start) / 2);
+    const next = times[index + 1]?.[0];
+    const after = next && next > end + 0.05 ? end + Math.min(0.3, (next - end) / 2) : end + 0.3;
+    assert.notDeepEqual(rgbFrame(file, inside, out), rgbFrame(file, inside), `cue ${index + 1} should burn inside`);
+    assert.deepEqual(rgbFrame(file, after, out), rgbFrame(file, after), `cue ${index + 1} should be absent after its end`);
+  });
 });
 
 test('passing and warning-only inputs write empty marker files', async () => {

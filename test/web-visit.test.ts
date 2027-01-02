@@ -25,8 +25,16 @@ test('a clip brings the result into focus once, only in one column and only on r
   await page.waitForSelector('#verdict');
   assert.equal(await page.evaluate(() => scrollY), 0, 'opening a demo');
   assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY');
+  const focused = await page.evaluateHandle(() => {
+    const ids: string[] = [];
+    document.querySelector('#result')!.addEventListener('focusin', (event) => {
+      ids.push((event.target as HTMLElement).id);
+    });
+    return ids;
+  });
   await page.click(clip);
   await inView(page, '#verdict');
+  assert.deepEqual(await focused.jsonValue(), ['result']);
   assert.equal(await page.textContent('#verdict'), 'Fail');
   assert.equal(await page.getAttribute('#result', 'aria-live'), 'polite');
   assert.equal(await page.getAttribute('#result', 'aria-busy'), 'false');
@@ -42,7 +50,7 @@ test('choosing a file and stopping a download leave the result in view', async (
   await page.goto(`${base}/index.html`);
   const picker = page.waitForEvent('filechooser');
   await page.click('.drop-target .button');
-  await (await picker).setFiles(await writeClip('pass-full-2hz', '.gif'));
+  await (await picker).setFiles(await writeClip('fail-red-4hz', '.gif'));
   await inView(page, '#verdict');
   await page.route('**/pending.gif', () => {});
   await page.fill('#url', `${base}/pending.gif`);
@@ -50,7 +58,7 @@ test('choosing a file and stopping a download leave the result in view', async (
   await inView(page, '#busy-title');
   await page.click('#cancel');
   await inView(page, '#verdict');
-  assert.equal(await page.textContent('#verdict'), 'Pass');
+  assert.equal(await page.textContent('#verdict'), 'Fail');
   await page.close();
 });
 
@@ -105,7 +113,7 @@ test('the privacy note applies to phones too', async () => {
 });
 
 test('a dropped GIF and a readable Media URL show the verdict on a phone', async () => {
-  const gif = await readFile(await writeClip('pass-full-2hz', '.gif'));
+  const gif = await readFile(await writeClip('fail-red-4hz', '.gif'));
   const page = await browser.newPage({ viewport: phone });
   await page.goto(`${base}/index.html`);
   await page.evaluate((bytes) => {
@@ -114,13 +122,13 @@ test('a dropped GIF and a readable Media URL show the verdict on a phone', async
     document.querySelector('#drop')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
   }, new Uint8Array(gif));
   await inView(page, '#verdict');
-  assert.equal(await page.textContent('#verdict'), 'Pass');
+  assert.equal(await page.textContent('#verdict'), 'Fail');
   await page.route('**/remote.gif', (route) => route.fulfill({ contentType: 'image/gif', body: gif }));
   await page.fill('#url', `${base}/remote.gif`);
   await page.press('#url', 'Enter');
   await inView(page, '#verdict');
   assert.match(await page.innerText('#media-line'), /remote\.gif/);
-  assert.equal(await page.textContent('#verdict'), 'Pass');
+  assert.equal(await page.textContent('#verdict'), 'Fail');
   await page.close();
 });
 

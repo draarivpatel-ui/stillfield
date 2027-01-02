@@ -276,8 +276,8 @@ td .lvl.warn { background: var(--warn); }
   .screen { grid-template-columns: minmax(0, 1fr); padding: var(--space-4) var(--space-4) var(--space-6); }
   .result { padding: var(--space-5) var(--space-4); min-height: 0; }
   /* Keep one row even with large text. Only the rail scrolls if the links no longer fit. */
-  .rail { flex-wrap: nowrap; gap: var(--space-3); padding: 0 var(--space-4); overflow-x: auto; scrollbar-width: thin; }
-  .rail nav { flex: none; gap: var(--space-3); font-size: 0.875rem; white-space: nowrap; }
+  .rail { flex-wrap: nowrap; gap: var(--space-2); padding: 0 var(--space-3); overflow-x: auto; scrollbar-width: thin; }
+  .rail nav { flex: none; gap: var(--space-2); font-size: 0.875rem; white-space: nowrap; }
   .rail a:focus-visible { outline-offset: -3px; }
   .verdict-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .reasons li { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); }
@@ -288,9 +288,9 @@ td .lvl.warn { background: var(--warn); }
   .foot { padding: var(--space-5) var(--space-4) var(--space-6); }
 }
 @media (max-width: 24em) {
-  .rail { gap: var(--space-2); padding: 0 var(--space-2); }
-  .wordmark { font-size: 1.25rem; }
-  .rail nav { gap: var(--space-2); font-size: 0.8125rem; }
+  .rail { gap: 6px; padding: 0 6px; }
+  .wordmark { font-size: 1.125rem; }
+  .rail nav { gap: 6px; font-size: 0.8125rem; }
 }
 @media (max-width: 53.75em), (pointer: coarse) {
   .rail a, .samples button, .intake .button, #cancel { min-height: 44px; }

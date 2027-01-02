@@ -1156,6 +1156,13 @@ function start(blob: Blob, name: string): void {
 }
 
 function setup(): void {
+  // Browsers can leave a partly visible link clipped when it gets keyboard focus.
+  const rail = $('rail');
+  rail.addEventListener('focusin', (event) => {
+    const { left, right } = (event.target as HTMLElement).getBoundingClientRect();
+    if (left < 0) rail.scrollLeft += Math.floor(left);
+    else if (right > rail.clientWidth) rail.scrollLeft += Math.ceil(right - rail.clientWidth);
+  });
   const file = $('file') as HTMLInputElement;
   file.addEventListener('change', () => {
     const f = file.files?.[0];

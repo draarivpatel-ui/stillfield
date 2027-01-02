@@ -20,10 +20,12 @@ export function notScreenedResult(source: string, error: string, level: 'error' 
   return result;
 }
 
+const videoProbes = new WeakMap<Report, Probe>();
+
 /** Measure the shift from the first picture's screening time to the player clock used in SRT. Failure means unknown, not an error. */
-export function measurePresentationOffset(input: string): { presentationOffset: number; presentationOffsetKnown: boolean } {
+export function measurePresentationOffset(input: string, report?: Report): { presentationOffset: number; presentationOffsetKnown: boolean } {
   try {
-    const info = probe(input);
+    const info = (report ? videoProbes.get(report) : undefined) ?? probe(input);
     const first = firstPictureContainerTime(input, info);
     if (first === undefined || info.startTime === undefined) return { presentationOffset: 0, presentationOffsetKnown: false };
     return { presentationOffset: Math.max(0, first - info.startTime), presentationOffsetKnown: true };
@@ -116,6 +118,7 @@ async function screenSingleWithTiming(
     loopDuration: src.playDuration,
     looping: src.looped,
   });
+  if (src.videoProbe) videoProbes.set(r, src.videoProbe);
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
     (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);

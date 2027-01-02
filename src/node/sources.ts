@@ -8,7 +8,7 @@ import { animationPlaybackLoops } from '../core/animation.ts';
 import { isWebp, webpAnimationState, webpNotCheckedMessage } from '../core/webp.ts';
 import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
-import type { DecodeStatus } from './ffmpeg.ts';
+import type { DecodeStatus, Probe } from './ffmpeg.ts';
 import { cropNote, cropPixels, resolveCrop } from './crop.ts';
 import type { CropSpec } from './crop.ts';
 import { flatten, HDR_WHITE_NITS } from './pixels.ts';
@@ -71,6 +71,8 @@ export interface Source {
   playDuration?: number;
   /** True when screening repeated that play. */
   looped?: boolean;
+  /** ffprobe facts for a video, kept for exact marker timing after screening. */
+  videoProbe?: Probe;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
@@ -342,6 +344,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     reasons,
     hdr,
     crop,
+    videoProbe: info,
     frames: (async function* () {
       yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop });
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));

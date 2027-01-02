@@ -125,6 +125,49 @@ test('folded entries that overlap are joined', () => {
   assert.match(text, /00:00:01,500 --> 00:00:02,000/);
 });
 
+test('overlapping general and red stretches stay separate entries with their own rates', () => {
+  const general = reason(1, 5, '8 general (luminance) flashes per second over 25,600 CSS px.', 'general-flash');
+  general.peakFlashesPerSecond = 8;
+  const red = reason(4.9, 9, '4 red flashes per second over 25,600 CSS px.', 'red-flash');
+  const r = report({ duration: 10, reasons: [general, red] });
+  assert.equal(countFailureMarkers(r), 2);
+  const text = formatMarkers(r, 'srt');
+  assert.match(text, /00:00:01,000 --> 00:00:05,000\nStillfield fail: general flashes, 8 a second/);
+  assert.match(text, /00:00:04,900 --> 00:00:09,000\nStillfield fail: red flashes, 4 a second/);
+  assert.doesNotMatch(text, /general and red flashes/);
+});
+
+test('folded pieces of different kinds stay separate even when they overlap', () => {
+  const context = { loopDuration: 2, looping: true };
+  const red = reason(2.6, 3, '4 red flashes per second over 25,600 CSS px.', 'red-flash');
+  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.5, 2.75), red] });
+  assert.equal(countFailureMarkers(r, context), 3);
+  const text = formatMarkers(r, 'srt', context);
+  assert.match(text, /00:00:00,000 --> 00:00:00,750\nStillfield fail while looping: general flashes/);
+  assert.match(text, /00:00:00,600 --> 00:00:01,000\nStillfield fail while looping: red flashes/);
+  assert.match(text, /00:00:01,500 --> 00:00:02,000\nStillfield fail while looping: general flashes/);
+});
+
+test('a floating point play length does not split a seam start by a millisecond', () => {
+  const context = { loopDuration: 1.2000000000000006, looping: true };
+  const r = report({ duration: 6, kind: 'gif', reasons: [reason(1.2, 1.3)] });
+  assert.equal(countFailureMarkers(r, context), 1);
+  const text = formatMarkers(r, 'srt', context);
+  assert.match(text, /00:00:00,000 --> 00:00:00,100/);
+  assert.doesNotMatch(text, /00:00:01,200 -->/);
+});
+
+test('an incomplete note joins a failure that begins on the first frame', () => {
+  const r = report({ complete: false, reasons: [reason(0, 2)] });
+  const srt = formatMarkers(r, 'srt');
+  assert.equal((srt.match(/-->/g) ?? []).length, 1, srt);
+  assert.match(srt, /Stillfield fail: general flashes/);
+  assert.match(srt, /screen incomplete/);
+  const edl = formatMarkers(r, 'edl');
+  assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
+  assert.match(edl, /screen incomplete/);
+});
+
 test('EDL events use whole frame timecodes and Resolve marker comments at 24 fps', () => {
   const text = formatMarkers(report({ reasons: [reason(1, 2.5)] }), 'edl');
   assert.match(text, /FCM: NON-DROP FRAME/);
@@ -164,6 +207,7 @@ test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
 test('EDL rates outside Resolve rates use 30 fps as a clock', () => {
   const text = formatMarkers(report({ fps: 10, reasons: [reason(2, 3)] }), 'edl');
   assert.match(text, /30 fps timecode used as a clock; the media's rate is 10 fps/);
+  assert.match(text, /Import into a 30 fps timeline/);
   assert.match(text, /^001  001      V     C        01:00:02:00 01:00:02:01 01:00:02:00 01:00:02:01$/m);
   assert.doesNotMatch(text, /10 fps timeline/);
   assert.match(text, /\|D:30$/m);
@@ -177,9 +221,9 @@ test('millisecond report times still land on their NTSC frame', () => {
   assert.match(text, /\|D:1$/m);
 });
 
-test('a marker never runs past the end of its media', () => {
-  const text = formatMarkers(report({ duration: 2, reasons: [reason(1, 3)] }), 'srt');
-  assert.match(text, /00:00:01,000 --> 00:00:02,000/);
+test('non-looping report times are trusted beyond the stated duration', () => {
+  const text = formatMarkers(report({ duration: 10, reasons: [reason(12.6, 14.95)] }), 'srt');
+  assert.match(text, /00:00:12,600 --> 00:00:14,950/);
 });
 
 test('times are rounded outward so a very short failure still has one frame', () => {

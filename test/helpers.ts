@@ -27,6 +27,19 @@ export async function writeClip(name: string, ext: '.mp4' | '.gif'): Promise<str
   return file;
 }
 
+/** Flashing video whose sound starts half a second before its first picture, with the whole video kept. */
+export async function writeLatePictureClip(): Promise<string> {
+  const file = join(OUT, 'late-first-picture.mp4');
+  if (existsSync(file)) return file;
+  const video = await writeClip('fail-full-4hz', '.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3.2',
+    '-itsoffset', '0.5', '-i', video,
+    '-map', '0:a', '-map', '1:v', '-c:a', 'aac', '-c:v', 'copy', file], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`ffmpeg could not write the late-picture clip: ${r.stderr}`);
+  return file;
+}
+
 
 
 /** A 64 x 64 full-frame black and white alternation at five full flashes a second. */

@@ -122,6 +122,48 @@ function writeAudioBeforeVideoClip(root: string): string {
   return file;
 }
 
+function firstDecodedSourceTime(file: string): number {
+  const r = spawnSync('ffmpeg', ['-v', 'info', '-nostats', '-i', file, '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(r.status, 0, r.stderr);
+  const match = /pts_time:\s*([+eE\d.]+)/.exec(r.stderr);
+  assert.ok(match, `no showinfo timestamp for ${file}`);
+  return Number(match[1]);
+}
+
+function streamMinusFileStart(file: string): number {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time:format=start_time', '-of', 'json', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  const meta = JSON.parse(probe.stdout);
+  const video = meta.streams.find((x: { codec_type: string }) => x.codec_type === 'video');
+  assert.ok(video, probe.stdout);
+  return Math.max(0, Number(video.start_time) - Number(meta.format.start_time));
+}
+
+/** Flashing MPEG-TS cut after a keyframe, so the first decodable picture is later than the stream start. */
+function writeCutTransportStream(root: string): string {
+  const file = join(root, 'marker-cut-between-keyframes.ts');
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const fps = 24;
+  const frames: Buffer[] = [];
+  for (let i = 0; i < 5 * fps; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (Math.floor(i / 3) % 2) data.fill(255);
+    frames.push(data);
+  }
+  const raw = join(root, 'marker-transport.rgb');
+  const base = join(root, 'marker-transport-base.ts');
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', raw,
+    '-c:v', 'libx264', '-bf', '0', '-g', '24', '-keyint_min', '24', '-sc_threshold', '0', '-pix_fmt', 'yuv420p',
+    '-mpegts_copyts', '1', '-output_ts_offset', '2.65', '-f', 'mpegts', base], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const cut = spawnSync('ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', base, '-ss', '4.15', '-c', 'copy', '-mpegts_copyts', '1', '-f', 'mpegts', file], { encoding: 'utf8' });
+  assert.equal(cut.status, 0, cut.stderr);
+  return file;
+}
+
 function cueTimes(srt: string): [number, number][] {
   return srt.split(/\r?\n/).filter((x) => x.includes('-->')).map((line) => {
     const times = [...line.matchAll(/(\d+):(\d+):(\d+),(\d+)/g)].map((m) => Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000);
@@ -203,17 +245,19 @@ test('a GIF rate outside Resolve rates is written as a 30 fps clock in EDL', () 
   assert.equal(r.code, 1, r.stderr);
   const edl = readFileSync(out, 'utf8');
   assert.match(edl, /30 fps timecode used as a clock; the media's rate is 10 fps/);
+  assert.match(edl, /Import into a 30 fps timeline/);
   assert.match(edl, /^001  001      V     C        01:00:00:00 /m);
 });
 
-test('an incomplete EDL starts with a yellow marker and the CLI says the screen is incomplete', async () => {
+test('an incomplete first-frame failure carries the note and the CLI says the screen is incomplete', async () => {
   const file = await writeClip('fail-full-4hz', '.mp4');
   const out = join(OUT, 'partial-markers.edl');
   const r = runCli([file, '--markers', out, '--max-seconds', '1.2']);
   assert.equal(r.code, 1, r.stderr);
   const edl = readFileSync(out, 'utf8');
+  assert.equal((edl.match(/^\d{3}  001/gm) ?? []).length, 1, edl);
   assert.match(edl, /^001  001      V     C        01:00:00:00 01:00:00:01 01:00:00:00 01:00:00:01$/m);
-  assert.match(edl, /ResolveColorYellow/);
+  assert.match(edl, /screen incomplete/);
   assert.match(r.stderr, /screen incomplete/);
 });
 
@@ -246,6 +290,15 @@ test('a wrong marker extension is refused before screening starts', () => {
   assert.match(r.stderr, /--markers needs a filename ending in \.srt or \.edl/);
   assert.doesNotMatch(r.stderr, /missing-input\.mp4/);
   assert.equal(existsSync(output), false);
+});
+
+test('an input that is not screened leaves its old marker file as it was', () => {
+  const output = join(OUT, 'missing-input-markers.srt');
+  writeFileSync(output, '');
+  const r = runCli(['missing-input.mp4', '--markers', output]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /left as it was/);
+  assert.equal(readFileSync(output, 'utf8'), '');
 });
 
 test('SRT markers follow real failure times and ffmpeg reads the file back', async () => {
@@ -314,16 +367,36 @@ test('EDL output recognizes 23.976, 29.97 drop frame and 59.94 media', () => {
   }
 });
 
-test('a video whose first picture is delayed still starts its markers at playback zero', () => {
+test('a video without sound uses the first decoded picture time once, never twice', () => {
   const file = writeRateFlashClip(OUT, '24', 3, 3, true);
-  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
-  assert.equal(probe.status, 0, probe.stderr);
-  assert.ok(Number(probe.stdout.trim().split('\n')[0]) > 0.1, probe.stdout);
+  const streamOffset = streamMinusFileStart(file);
+  const firstPicture = firstDecodedSourceTime(file);
+  assert.ok(Math.max(streamOffset, firstPicture) > 0.1, `stream ${streamOffset}, first picture ${firstPicture}`);
   const out = join(OUT, 'delayed-markers.srt');
   const r = runCli([file, '--markers', out, '--json']);
   assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
   const [start] = firstCueTimes(readFileSync(out, 'utf8'));
-  assert.ok(start < 1, `marker starts at ${start}`);
+  const expected = failure.start + Math.max(streamOffset, firstPicture);
+  assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}`);
+  assert.ok(Math.abs(start - (failure.start + streamOffset + firstPicture)) > 0.05 || streamOffset === 0 || firstPicture === 0, 'the two shifts must not both be added');
+});
+
+test('a transport stream cut between keyframes starts at its first decodable picture', () => {
+  const file = writeCutTransportStream(OUT);
+  const streamOffset = streamMinusFileStart(file);
+  const firstPicture = firstDecodedSourceTime(file);
+  assert.ok(firstPicture > streamOffset + 0.2, `stream ${streamOffset}, first picture ${firstPicture}`);
+  const out = join(OUT, 'cut-transport-markers.srt');
+  const r = runCli([file, '--markers', out, '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const failure = report.reasons.find((x: { level: string }) => x.level === 'fail');
+  assert.ok(failure, r.stdout);
+  const [start] = firstCueTimes(readFileSync(out, 'utf8'));
+  const expected = failure.start + Math.max(streamOffset, firstPicture);
+  assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}; stream ${streamOffset}, first picture ${firstPicture}`);
 });
 
 test('variable frame rate times come from the pictures, not the average rate', () => {

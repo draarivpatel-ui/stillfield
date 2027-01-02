@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { OUT, writeClip } from './helpers.ts';
+import { OUT, writeClip, writeLatePictureClip } from './helpers.ts';
 import { base, browser } from './web-page.ts';
 
 test('the report can download failure markers as SRT', async () => {
@@ -31,5 +31,28 @@ test('the marker button is absent after a complete pass, also at 320 px with lar
   assert.equal(await page.locator('#download-markers').count(), 1, 'the button stays in the document');
   assert.equal(await page.locator('#download-markers:not([hidden])').count(), 0);
   assert.equal(await page.locator('#download-json:not([hidden])').count(), 1, 'the report download remains');
+  await page.close();
+});
+
+function firstCueTimes(srt: string): [number, number] {
+  const line = srt.split(/\r?\n/).find((x) => x.includes('-->'));
+  assert.ok(line, srt);
+  const times = [...line.matchAll(/(\d+):(\d+):(\d+),(\d+)/g)].map((m) => Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000);
+  assert.equal(times.length, 2, line);
+  return [times[0], times[1]];
+}
+
+test('a video whose picture starts late writes the times its player shows', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${base}/index.html`);
+  await page.setInputFiles('#file', await writeLatePictureClip());
+  await page.waitForSelector('#report:not([hidden])', { timeout: 90000 });
+  assert.equal(await page.locator('#download-markers:not([hidden])').count(), 1);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download-markers')]);
+  const path = join(OUT, 'downloaded-late-markers.srt');
+  await download.saveAs(path);
+  const [start, end] = firstCueTimes(await readFile(path, 'utf8'));
+  assert.ok(Math.abs(start - 0.5) < 0.15, `first cue starts at ${start}`);
+  assert.ok(end > 3.2, `first cue ends at ${end}`);
   await page.close();
 });

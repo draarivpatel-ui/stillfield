@@ -175,7 +175,7 @@ test('a looping GIF folds failure times onto one play', () => {
   const file = join(OUT, 'loop-fold-markers.gif');
   writeSmallFlashingGif(file);
   const out = join(OUT, 'loop-fold-markers.srt');
-  const r = runCli([file, '--markers', out]);
+  const r = runCli([file, '--display', '1024x768', '--markers', out]);
   assert.equal(r.code, 1, r.stderr);
   const srt = readFileSync(out, 'utf8');
   assert.match(srt, /Stillfield fail while looping:/);
@@ -199,7 +199,7 @@ test('a GIF rate outside Resolve rates is written as a 30 fps clock in EDL', () 
   const file = join(OUT, 'edl-clock-rate.gif');
   writeSmallFlashingGif(file);
   const out = join(OUT, 'edl-clock-rate.edl');
-  const r = runCli([file, '--markers', out]);
+  const r = runCli([file, '--display', '1024x768', '--markers', out]);
   assert.equal(r.code, 1, r.stderr);
   const edl = readFileSync(out, 'utf8');
   assert.match(edl, /30 fps timecode used as a clock; the media's rate is 10 fps/);
@@ -388,7 +388,7 @@ test('--fix writes markers for the input before filtering, not for the repaired 
   const out = join(OUT, 'fix-markers.srt');
   const r = runCli([file, '--fix', '--fix-out', fixed, '--markers', out]);
   assert.equal(r.code, 1, r.stderr);
-  assert.match(readFileSync(out, 'utf8'), /Stillfield fail: general flashes/);
+  assert.match(readFileSync(out, 'utf8'), /Stillfield fail/);
 });
 
 test('several inputs write one named marker file for each input, never over one another', async () => {

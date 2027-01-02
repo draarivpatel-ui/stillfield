@@ -1,7 +1,7 @@
 // Marker file formatting: exact text, loop folding and SMPTE timecode labels, without decoding media.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countFailureMarkers, formatMarkers, markerFormatForPath } from '../src/core/markers.ts';
+import { countFailureMarkers, formatMarkers, markerFormatForPath, setMarkerContext } from '../src/core/markers.ts';
 import type { Reason, Report } from '../src/core/types.ts';
 
 function reason(start: number, end: number, message = '4 general (luminance) flashes per second over 25,600 CSS px (limit 21,824 CSS px in any 341 x 256 CSS px field).', code: Reason['code'] = 'general-flash'): Reason {
@@ -29,6 +29,14 @@ function report(parts: { fps?: number; duration?: number; complete?: boolean; re
     disclaimer: 'test',
   } as Report;
 }
+
+
+test('marker timing context stays out of the JSON report', () => {
+  const r = report({ reasons: [reason(1, 2)] });
+  const before = JSON.stringify(r);
+  setMarkerContext(r, { loopDuration: 2, looping: true, presentationOffset: 0.5, presentationOffsetKnown: true });
+  assert.equal(JSON.stringify(r), before);
+});
 
 test('the marker format comes only from .srt or .edl', () => {
   assert.equal(markerFormatForPath('clip.flashes.srt'), 'srt');

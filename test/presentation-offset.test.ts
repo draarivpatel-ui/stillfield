@@ -180,7 +180,7 @@ function writeFragmentedVideoOnlyLateClip(): string {
   if (!existsSync(base)) {
     const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
       '-f', 'lavfi', '-i', 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\\,2)',
-      '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+      '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '10', '-pix_fmt', 'yuv420p',
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof', base], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
   }
@@ -363,7 +363,7 @@ test('a fragmented MP4 whose only track starts late counts the wait from zero', 
   const jsonRun = runCli([file, '--json']);
   assert.equal(jsonRun.code, 1, jsonRun.stderr);
   const report = JSON.parse(jsonRun.stdout);
-  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}: ${JSON.stringify(report)}`);
+  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}`);
 });
 
 test('a variable rate picture delay uses the same 0.1 s threshold', () => {

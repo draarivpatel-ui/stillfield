@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**Late video starts**. In an MP4 or MOV in which every track starts late, `presentationOffset` and SRT marker times now count the empty wait from zero. The web page already counts from the file start. EDL files still count from the first picture; Resolve itself was not tried.
+**Late video starts**. In an MP4 or MOV in which every track starts late, `presentationOffset` and SRT marker times now count the empty wait from zero. In a fragmented one, the shared wait is not mistaken for missing pictures at the end. The web page needed no change. EDL files still count from the first picture; Resolve itself was not tried.
 
 **EDL markers**. Two failures whose different starts fall in one EDL frame now write one marker with both flash kinds. Two events at the same record in point overlap, which is not valid EDL.
 

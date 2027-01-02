@@ -12,6 +12,9 @@ export class ToolMissingError extends Error {}
 /** ffprobe read the container and found no showable video stream. */
 export class NoVideoStreamError extends Error {}
 
+/** MP4 box structure read for one probe result, so decoding does not scan the same file twice. */
+const probeMp4Structures = new WeakMap<Probe, ReturnType<typeof mp4Structure>>();
+
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
 }
@@ -176,13 +179,23 @@ export function probe(file: string): Probe {
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
   const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
   const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
-  const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
-    ? Number(v.duration) : undefined;
+  const movFormat = formatNames.includes('mov');
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
   const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
-  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  let streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
+  let mp4StructureResult: ReturnType<typeof mp4Structure> | undefined;
+  // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg grows the stream
+  // duration to the end of the decode timeline, not the length of the media. With a positive start
+  // the difference is the empty wait before it. A first fragment written inside moov already gives
+  // ffprobe the media length, so only the empty-moov form is corrected here.
+  const openingMoovHasSamples = frames !== null && frames > 0;
+  if (movFormat && videoStartTime > 0 && !openingMoovHasSamples && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
+    mp4StructureResult = mp4Structure(file);
+    if (mp4StructureResult.fragmented) streamDuration -= videoStartTime;
+  }
+  const movDuration = movFormat && Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : undefined;
   const videoDuration =
     Number.isFinite(streamDuration) && streamDuration > 0
       ? streamDuration
@@ -194,7 +207,7 @@ export function probe(file: string): Probe {
             ? Number(j.format.duration)
             : null;
   const containerStartTime = Number(j.format?.start_time);
-  return {
+  const out: Probe = {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,
     pixelAspect,
@@ -222,6 +235,8 @@ export function probe(file: string): Probe {
     audioCodec: audioCodecs[0] ?? '',
     audioCodecs,
   };
+  if (mp4StructureResult) probeMp4Structures.set(out, mp4StructureResult);
+  return out;
 }
 
 export interface DecodedFrame {
@@ -640,7 +655,7 @@ export async function* decodeVideo(
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   if (info.movDuration !== undefined) {
-    const structure = mp4Structure(file);
+    const structure = probeMp4Structures.get(info) ?? mp4Structure(file);
     if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
     // An incomplete structure result is only returned on positive proof: fragment boxes in a file
     // that declares fragments, or a segment index whose own references reach past EOF.

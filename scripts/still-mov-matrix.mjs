@@ -143,12 +143,13 @@ add('mp4-v05-outoffset-nosound.mp4', () => {
   }
   return out;
 }, 'output_ts_offset 0.5, no sound');
-add('mp4-frag-elst-v3-a1.mp4', () => movish('mp4-frag-elst-v3-a1.mp4', 3, 1, ['-movflags', 'frag_keyframe', '-use_editlist', '1']), 'fragmented edit list try, sound 1, picture 3');
+add('mp4-frag-elst-v2-nosound.mp4', () => movish('mp4-frag-elst-v2-nosound.mp4', 2, undefined, ['-g', '10', '-movflags', 'frag_keyframe', '-use_editlist', '1']), 'fragmented edit list try, video 2, no sound');
+add('mp4-frag-elst-v3-a1.mp4', () => movish('mp4-frag-elst-v3-a1.mp4', 3, 1, ['-g', '10', '-movflags', 'frag_keyframe', '-use_editlist', '1']), 'fragmented edit list try, sound 1, picture 3');
 add('mp4-frag-v2-nosound.mp4', () => {
   const plain = join(dir, 'fragmented-plain.mp4');
   const out = join(dir, 'mp4-frag-v2-nosound.mp4');
   if (!existsSync(out)) {
-    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', videoInput(), '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', plain]);
+    run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', videoInput(), '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '10', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', plain]);
     writeFileSync(out, shiftTfdt(readFileSync(plain), 2));
   }
   return out;
@@ -158,7 +159,7 @@ add('webm-v3-a1.webm', () => webm('webm-v3-a1.webm', 3, 1), 'WebM sound 1, pictu
 add('ts-v3-a1.ts', () => ts('ts-v3-a1.ts', 3, 1), 'TS sound 1, picture 3');
 
 function probe(file) {
-  const p = run('ffprobe', ['-v', 'error', '-show_entries', 'stream=index,codec_type,start_time,duration:format=start_time,duration,format_name', '-of', 'json', join(dir, file)], true);
+  const p = run('ffprobe', ['-v', 'error', '-show_entries', 'stream=index,codec_type,start_time,duration,nb_frames,nb_read_frames:format=start_time,duration,format_name', '-of', 'json', join(dir, file)], true);
   const meta = JSON.parse(p.stdout);
   const f = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info', '-copyts', '-i', join(dir, file), '-map', '0:v:0', '-vf', 'showinfo', '-frames:v', '1', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 4 << 20 });
   const m = /^\[Parsed_showinfo.*?\bpts_time:\s*([-+eE\d.]+)/m.exec(f.stderr ?? '');
@@ -331,14 +332,14 @@ const lines = [
   '',
   `${ffprobeVersion}; ${result.ffplayVersion}`,
   '',
-  '| clip | note | format start | sound start | picture start | video duration | format duration | copyts first picture | elst | Chromium | WebKit |',
-  '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |',
+  '| clip | note | format start | sound start | picture start | video duration | format duration | frames | copyts first picture | elst | Chromium | WebKit |',
+  '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |',
 ];
 for (const clip of clips) {
   const streams = clip.probe.meta.streams ?? [];
   const video = streams.find((x) => x.codec_type === 'video');
   const audio = streams.find((x) => x.codec_type === 'audio');
-  lines.push(`| ${clip.file} | ${clip.note} | ${clip.probe.meta.format?.start_time ?? ''} | ${audio?.start_time ?? ''} | ${video?.start_time ?? ''} | ${video?.duration ?? ''} | ${clip.probe.meta.format?.duration ?? ''} | ${r3(clip.probe.copytsFirstPicture)} | ${clip.probe.elst ? 'yes' : 'no'} | ${playerCell(players.chromium?.[clip.file])} | ${playerCell(players.webkit?.[clip.file])} |`);
+  lines.push(`| ${clip.file} | ${clip.note} | ${clip.probe.meta.format?.start_time ?? ''} | ${audio?.start_time ?? ''} | ${video?.start_time ?? ''} | ${video?.duration ?? ''} | ${clip.probe.meta.format?.duration ?? ''} | ${video?.nb_frames ?? ''}/${video?.nb_read_frames ?? ''} | ${r3(clip.probe.copytsFirstPicture)} | ${clip.probe.elst ? 'yes' : 'no'} | ${playerCell(players.chromium?.[clip.file])} | ${playerCell(players.webkit?.[clip.file])} |`);
 }
 const markdown = `${lines.join('\n')}\n`;
 writeFileSync('/tmp/still-mov-matrix.md', markdown);

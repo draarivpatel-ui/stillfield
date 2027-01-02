@@ -343,6 +343,7 @@ test('the strict marker reader accepts complete exports and rejects every other 
     { name: 'uncertain video srt', source: report({ reasons: [reason(1, 2)] }), format: 'srt', context: { presentationOffsetKnown: false } },
     { name: 'pass edl', source: report(), format: 'edl' },
     { name: 'plain edl', source: report({ fps: 30, reasons: [reason(1, 2)] }), format: 'edl' },
+    { name: 'combined edl', source: report({ fps: 30, reasons: [reason(1, 2), reason(1, 2, '4 red flashes per second over 25,600 CSS px.', 'red-flash')] }), format: 'edl' },
     { name: 'drop edl', source: report({ fps: 30000 / 1001, reasons: [reason(1, 2)] }), format: 'edl' },
     { name: 'clock edl', source: report({ fps: 10, reasons: [reason(1, 2)] }), format: 'edl' },
     { name: 'incomplete edl', source: report({ complete: false, fps: 30, reasons: [reason(2, 3)] }), format: 'edl' },

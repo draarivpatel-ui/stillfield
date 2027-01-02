@@ -310,9 +310,10 @@ function edlText(text: string): string {
 }
 
 function markerName(reasonText: string): string {
+  const combined = /general and red flashes/i.test(reasonText);
   const general = /general flashes/i.test(reasonText);
   const red = /red flashes/i.test(reasonText);
-  if (general && red) return 'General and red flash failure';
+  if (combined || (general && red)) return 'General and red flash failure';
   if (red) return 'Red flash failure';
   if (general) return 'General flash failure';
   return 'Flash failure';

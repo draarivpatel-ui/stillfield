@@ -230,19 +230,21 @@ function writeSidxPromisedCutClip(kind: FragmentedDurationKind): string {
   return file;
 }
 
-/** Keep the fragment index trailer after cutting the final fragment it names. */
+/** Keep the fragment index trailer after cutting the final fragment it names, with no sidx in the file. */
 function writeMfraPromisedCutClip(kind: 'delay-moov' | 'bframes'): string {
-  const source = writeFragmentedDurationClip(kind, true);
+  const source = writeFragmentedDurationClip(kind);
   const file = join(OUT, `fragmented-duration-${kind}-mfra-cut.mp4`);
   if (existsSync(file)) return file;
   const data = readFileSync(source);
   const boxes = topBoxes(data);
   const indexes = boxes.filter((x) => x.type === 'sidx');
+  const moofs = boxes.filter((x) => x.type === 'moof');
   const mfras = boxes.filter((x) => x.type === 'mfra');
-  assert.ok(indexes.length >= 2, `${kind}: only ${indexes.length} sidx boxes`);
+  assert.equal(indexes.length, 0, `${kind}: mfra proof is not isolated from sidx`);
+  assert.ok(moofs.length >= 2, `${kind}: only ${moofs.length} moof boxes`);
   assert.ok(mfras.length, `${kind}: no mfra box`);
   const mfra = mfras[mfras.length - 1];
-  writeFileSync(file, Buffer.concat([data.subarray(0, indexes[indexes.length - 1].end), data.subarray(mfra.start, mfra.end)]));
+  writeFileSync(file, Buffer.concat([data.subarray(0, moofs[moofs.length - 1].start), data.subarray(mfra.start, mfra.end)]));
   return file;
 }
 
@@ -461,7 +463,7 @@ test('a fragmented MP4 cut after a sidx promise keeps the ffprobe length and sta
   }
 });
 
-test('a fragmented MP4 cut before an mfra promise is structurally incomplete', () => {
+test('a fragmented MP4 cut before a fragment its mfra still promises is structurally incomplete', () => {
   for (const kind of ['delay-moov', 'bframes'] as const) {
     const file = writeMfraPromisedCutClip(kind);
     assert.equal(mp4Structure(file).complete, false, `${kind}: mfra promise was not seen`);

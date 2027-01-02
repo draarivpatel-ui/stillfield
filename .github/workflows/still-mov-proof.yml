@@ -1,0 +1,69 @@
+name: still-mov proof
+
+on:
+  push:
+    branches: [proof/still-mov-1]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: still-mov-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  player-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install tools
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -o Acquire::http::Timeout=15
+          sudo apt-get install -y -o Acquire::http::Timeout=15 ffmpeg
+          ffmpeg -version | head -n 1
+          npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: |
+          npm run typecheck
+          npm run typecheck:web
+      - name: Run focused proof tests
+        run: |
+          node --test test/markers.test.ts
+          node --test test/markers-cli.test.ts
+          node --test test/presentation-offset.test.ts
+      - name: Compare ordinary output with the base
+        run: bash scripts/still-mov-compare.sh
+
+  macos-proof:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install tools
+        run: |
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          ffmpeg -version | head -n 1
+          npm ci --no-audit --no-fund
+      - name: Run fragmented duration proofs
+        run: node --test test/presentation-offset.test.ts
+

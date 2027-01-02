@@ -34,6 +34,7 @@ Object.assign(globalThis, {
   document: Object.assign(new EventTarget(), {
     hidden: false,
     body: element,
+    querySelectorAll: () => [],
     getElementById: (id: string) => {
       if (id === 'file') return file;
       if (id === 'figures') return figures;

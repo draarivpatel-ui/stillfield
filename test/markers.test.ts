@@ -240,8 +240,8 @@ test('EDL events use whole frame timecodes and Resolve marker comments at 24 fps
 
 test('EDL treats 23.976 and 47.952 as their NTSC rates', () => {
   for (const [fps, frames] of [[24000 / 1001, 24], [48000 / 1001, 48]] as const) {
-    const start = frames * 1001 / (fps * 1000);
-    const end = (frames * 2) * 1001 / (fps * 1000);
+    const start = frames / fps;
+    const end = (frames * 2) / fps;
     const text = formatMarkers(report({ fps, duration: 3, reasons: [reason(start, end)] }), 'edl');
     assert.match(text, /^001  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01$/m);
     assert.match(text, new RegExp(`\\|D:${frames}$`, 'm'));

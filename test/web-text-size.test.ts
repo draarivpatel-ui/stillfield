@@ -78,6 +78,35 @@ for (const [state, reach] of Object.entries(STATES)) {
   });
 }
 
+test('all three section links are reachable and land below the rail, also at 200%', async () => {
+  for (const from of [browser, large]) {
+    const page = await from.newPage();
+    for (const [width, height] of [[320, 800], [390, 844], [768, 1024], [844, 390]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${base}/index.html`);
+      await page.evaluate(() => document.fonts.ready);
+      const rail = await page.locator('.rail').evaluate((el) => el.getBoundingClientRect().height);
+      assert.ok(rail < height / 3, `rail takes ${rail} of ${height} px`);
+      if (width === 390 && from === browser) assert.ok(rail <= 61, 'one row');
+      for (const id of ['how', 'cli', 'top']) {
+        const link = page.locator(`nav a[href="#${id}"]`);
+        assert.ok(await link.isVisible(), `${id} at ${width} px`);
+        await link.focus();
+        assert.ok(await link.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth;
+        }), `${id} can be read`);
+        await page.keyboard.press('Enter');
+        await page.waitForURL(`**/index.html#${id}`);
+        const top = await page.locator(`#${id}`).evaluate((el) => el.getBoundingClientRect().top);
+        assert.ok(top >= rail - 1 && top < height, `${id} at ${top}, rail ${rail}`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+    }
+    await page.close();
+  }
+});
+
 test('a phone with text at 200% shows the whole value of a setting, also after a new choice', async () => {
   const page = await large.newPage({ viewport: { width: 320, height: 800 } });
   await page.goto(`${base}/index.html`);

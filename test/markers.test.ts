@@ -86,12 +86,12 @@ test('EDL treats 23.976 as 24000/1001 fps, not as exactly 24 fps', () => {
 
 test('EDL writes 29.97 drop frame labels, including minute and ten minute boundaries', () => {
   const fps = 30000 / 1001;
-  const first = formatMarkers([report({ fps, reasons: [reason(1800 * 1001 / 30000, 1830 * 1001 / 30000)] })], 'edl');
+  const first = formatMarkers([report({ fps, duration: 700, reasons: [reason(1800 * 1001 / 30000, 1830 * 1001 / 30000)] })], 'edl');
   assert.match(first, /FCM: DROP FRAME/);
   assert.match(first, /^001  001      V     C        00:01:00;02 00:01:00;03 00:01:00;02 00:01:00;03$/m);
   assert.match(first, /\|D:30$/m);
 
-  const tenth = formatMarkers([report({ fps, reasons: [reason(17982 * 1001 / 30000, 18012 * 1001 / 30000)] })], 'edl');
+  const tenth = formatMarkers([report({ fps, duration: 700, reasons: [reason(17982 * 1001 / 30000, 18012 * 1001 / 30000)] })], 'edl');
   assert.match(tenth, /^001  001      V     C        00:10:00;00 00:10:00;01 00:10:00;00 00:10:00;01$/m);
 });
 
@@ -105,7 +105,7 @@ test('millisecond report times still land on their NTSC frame', () => {
 
 test('EDL writes 59.94 drop frame labels with four dropped numbers', () => {
   const fps = 60000 / 1001;
-  const text = formatMarkers([report({ fps, reasons: [reason(3600 * 1001 / 60000, 3660 * 1001 / 60000)] })], 'edl');
+  const text = formatMarkers([report({ fps, duration: 700, reasons: [reason(3600 * 1001 / 60000, 3660 * 1001 / 60000)] })], 'edl');
   assert.match(text, /FCM: DROP FRAME/);
   assert.match(text, /^001  001      V     C        00:01:00;04 00:01:00;05 00:01:00;04 00:01:00;05$/m);
   assert.match(text, /\|D:60$/m);

@@ -237,10 +237,12 @@ function copytsPictureTimes(file: string, count: number): number[] {
 /** Prove the fixture really has the clock shape being tested before it can prove anything about screening. */
 function assertJoinedClock(file: string, shape: 'same' | 'later' | 'earlier'): void {
   const times = copytsPictureTimes(file, 20);
-  const step = times[10] - times[9];
-  if (shape === 'same') assert.ok(step < -0.3, `same-clock joint step ${step}`);
-  if (shape === 'later') assert.ok(step > 100, `later-clock joint step ${step}`);
-  if (shape === 'earlier') assert.ok(step < -100 || step > 90000, `earlier-clock joint step ${step}`);
+  const steps = times.slice(1).map((time, index) => time - times[index]);
+  const backward = Math.min(...steps);
+  const forward = Math.max(...steps);
+  if (shape === 'same') assert.ok(backward < -0.3, `same-clock joint step ${backward}`);
+  if (shape === 'later') assert.ok(forward > 100 && forward < 1000, `later-clock joint step ${forward}`);
+  if (shape === 'earlier') assert.ok(backward < -100 || forward > 90000, `earlier-clock joint step ${backward}, ${forward}`);
 }
 
 function oneGeneralFailure(report: { reasons: { code: string; level: string; start?: number; end?: number }[] }): { start?: number; end?: number } {

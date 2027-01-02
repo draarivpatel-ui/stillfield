@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { formatMarkers } from '../src/core/markers.ts';
 import { probe as probeVideo } from '../src/node/ffmpeg.ts';
+import { mp4Structure } from '../src/node/mp4-timing.ts';
 import { OUT, runCli, writeClip, writeVideoOnlyLatePictureClip } from './helpers.ts';
 import { writeVariableRateClip } from './vfr-media.ts';
 
@@ -229,6 +230,22 @@ function writeSidxPromisedCutClip(kind: FragmentedDurationKind): string {
   return file;
 }
 
+/** Keep the fragment index trailer after cutting the final fragment it names. */
+function writeMfraPromisedCutClip(kind: 'delay-moov' | 'bframes'): string {
+  const source = writeFragmentedDurationClip(kind, true);
+  const file = join(OUT, `fragmented-duration-${kind}-mfra-cut.mp4`);
+  if (existsSync(file)) return file;
+  const data = readFileSync(source);
+  const boxes = topBoxes(data);
+  const indexes = boxes.filter((x) => x.type === 'sidx');
+  const mfras = boxes.filter((x) => x.type === 'mfra');
+  assert.ok(indexes.length >= 2, `${kind}: only ${indexes.length} sidx boxes`);
+  assert.ok(mfras.length, `${kind}: no mfra box`);
+  const mfra = mfras[mfras.length - 1];
+  writeFileSync(file, Buffer.concat([data.subarray(0, indexes[indexes.length - 1].end), data.subarray(mfra.start, mfra.end)]));
+  return file;
+}
+
 function ffprobeStreamDuration(file: string): number {
   const video = probeMeta(file).streams.find((x) => x.codec_type === 'video');
   assert.ok(video?.duration, JSON.stringify(probeMeta(file)));
@@ -432,6 +449,22 @@ test('a healthy fragmented MP4 keeps its declared media length in every ffmpeg m
 test('a fragmented MP4 cut after a sidx promise keeps the ffprobe length and stays incomplete', () => {
   for (const kind of ['delay-moov', 'dash-single', 'bframes'] as const) {
     const file = writeSidxPromisedCutClip(kind);
+    const raw = ffprobeStreamDuration(file);
+    const info = probeVideo(file);
+    assert.ok(info.movDuration !== undefined, `${kind}: no MOV duration`);
+    assert.ok(Math.abs(info.movDuration - raw) < 0.02,
+      `${kind}: movDuration ${info.movDuration} changed from ffprobe stream duration ${raw}`);
+    const jsonRun = runCli([file, '--json']);
+    assert.equal(jsonRun.code, 2, `${kind}: ${jsonRun.stderr}`);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.equal(report.complete, false, `${kind}: ${JSON.stringify(report.reasons)}`);
+  }
+});
+
+test('a fragmented MP4 cut before an mfra promise is structurally incomplete', () => {
+  for (const kind of ['delay-moov', 'bframes'] as const) {
+    const file = writeMfraPromisedCutClip(kind);
+    assert.equal(mp4Structure(file).complete, false, `${kind}: mfra promise was not seen`);
     const raw = ffprobeStreamDuration(file);
     const info = probeVideo(file);
     assert.ok(info.movDuration !== undefined, `${kind}: no MOV duration`);

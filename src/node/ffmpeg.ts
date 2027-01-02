@@ -196,21 +196,29 @@ export function probe(file: string): Probe {
   let streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   let mp4StructureResult: ReturnType<typeof mp4Structure> | undefined;
   // In a fragmented MOV or MP4 whose opening moov describes no samples, ffmpeg can report the end of
-  // the decode timeline as the stream duration, not the length of the media. Whether it does depends
-  // on the ffmpeg version and on the file, so the version is never used here. Instead the file's own
-  // declared sample durations decide: the start is subtracted only when the reported length exceeds
-  // that sum by the same start, within one frame. A missing or unproven part leaves ffprobe's length
-  // unchanged, so an index that promises missing fragments cannot be hidden by the correction.
+  // the decode or presentation timeline as the stream duration, not the length of the media. Whether it
+  // does depends on the ffmpeg version and on the file, so the version is never used here. Instead the
+  // file's own sample table decides: a clock start is subtracted only when the excess over the declared
+  // sample durations equals that start within one frame, with the first decode time tried first. A missing
+  // or unproven part leaves ffprobe's length unchanged, so an index or a movie header that promises
+  // missing media cannot be hidden by the correction.
   let mp4CoverageResult: ReturnType<typeof mp4VideoSampleCoverage> | undefined;
   if (movFormat && videoStartTime > 0 && Number.isFinite(streamDuration) && streamDuration > videoStartTime) {
     mp4StructureResult = mp4Structure(file);
     if (mp4StructureResult.fragmented && mp4StructureResult.complete) {
       mp4CoverageResult = mp4VideoSampleCoverage(file, videoTrackId);
       const sampleDuration = mp4CoverageResult?.sampleDuration ?? 0;
+      const firstDecodeTime = mp4CoverageResult?.firstDecodeTime ?? null;
       const frame = fps > 0 ? 1 / fps : 0.001;
-      if (sampleDuration > 0 && streamDuration > sampleDuration &&
-          Math.abs(streamDuration - sampleDuration - videoStartTime) <= frame) {
-        streamDuration = Math.max(streamDuration - videoStartTime, sampleDuration);
+      const promisedEnd = mp4CoverageResult?.promisedEnd ?? null;
+      const decodeEnd = firstDecodeTime !== null ? firstDecodeTime + sampleDuration : 0;
+      const promisesMore = promisedEnd !== null && decodeEnd > 0 && promisedEnd > decodeEnd + frame;
+      const excess = streamDuration - sampleDuration;
+      let clockStart: number | null = null;
+      if (firstDecodeTime !== null && Math.abs(excess - firstDecodeTime) <= frame) clockStart = firstDecodeTime;
+      else if (Math.abs(excess - videoStartTime) <= frame) clockStart = videoStartTime;
+      if (sampleDuration > 0 && firstDecodeTime !== null && !promisesMore && clockStart !== null && streamDuration > sampleDuration) {
+        streamDuration = Math.max(streamDuration - clockStart, sampleDuration);
       }
     }
   }

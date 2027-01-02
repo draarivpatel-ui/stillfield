@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+A healthy fragmented MP4 that starts late is now screened as complete with or without B-frames, while a file whose boxes promise missing media stays incomplete.
+
 ## 0.9.2 (2027-01-08)
 
 **Videos that start with a wait.** In an MP4 or MOV in which every track starts late, the time to add in a player (`presentationOffset` in JSON) and the times in SRT marker files now count that wait. Before, they were too small by it, or nothing was said. The web page's times were right already. EDL marker files still count from the first picture.

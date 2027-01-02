@@ -140,6 +140,10 @@ function displayFor(spec: string, w: number, h: number, kind: 'video' | 'gif' | 
 
 // ------------------------------------------------------------------ running a job
 
+function clearPressedSamples(): void {
+  document.querySelectorAll('#samples [aria-pressed="true"]').forEach((button) => button.setAttribute('aria-pressed', 'false'));
+}
+
 function runJob(
   signal: AbortSignal,
   start: (w: Worker) => Promise<void>,
@@ -170,6 +174,7 @@ function runJob(
       if (opts?.markerContext) setMarkerContext(m.before, opts.markerContext);
       const result: Result = { before: m.before, after: m.after, stills: m.stills, snaps: m.snaps, name, synthetic };
       if (opts?.next?.(result)) return;
+      if (!result.synthetic) clearPressedSamples();
       current = result;
       render(current);
     } else if (m.type === 'error') {

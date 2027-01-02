@@ -23,6 +23,19 @@ test('the report can download failure markers as SRT', async () => {
   await page.close();
 });
 
+
+test('a file result releases the pressed sample button', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${base}/index.html`);
+  await page.click('[data-name="fail-full-4hz"]');
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  assert.equal(await page.locator('#samples [aria-pressed="true"]').count(), 1);
+  await page.setInputFiles('#file', await writeClip('pass-full-2hz', '.gif'));
+  await page.waitForSelector('#samples [aria-pressed="true"]', { state: 'detached', timeout: 60000 });
+  assert.equal(await page.locator('#samples [aria-pressed="true"]').count(), 0);
+  await page.close();
+});
+
 test('the marker button is absent after a complete pass, also at 320 px with large text', async () => {
   const page = await browser.newPage({ viewport: { width: 320, height: 700 } });
   await page.addInitScript(() => { document.documentElement.style.fontSize = '200%'; });

@@ -64,7 +64,7 @@ Stillfield does not check animated or doubtful WebP yet, and says so. The Action
 
 `--markers` writes failing stretches as markers for a player or editor. A `.srt` name writes SubRip cues, which players and editors read as timed text. A `.edl` name writes DaVinci Resolve timeline markers: in Resolve, right-click the timeline in the Media Pool and choose Timelines, Import, Timeline Markers from EDL. Entries use one short line such as `Stillfield fail: general flashes, 5 a second over a large area (limit 3)`. EDL timelines start at `01:00:00:00`, or `01:00:00;00` for drop frame; change that in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode. The Resolve rates 23.976, 24, 25, 29.97 drop, 30, 47.952, 48, 50, 59.94 drop and 60 keep their own rate. Any other rate uses 30 fps timecode as a clock, so the labels still follow real time, and the file says so. A failure in a looping GIF or APNG is folded onto one play and says `while looping`. When a video's sound starts before its picture, SRT times use the file's own start when the file gives both starts; otherwise the entries say they are counted from the first picture.
 
-With several inputs the given name is a template and each input gets its own file, numbered in input order, such as `review.flashes.1.intro.srt`. An existing file is overwritten only when it is empty or recognizably one of Stillfield's own marker files; anything else is refused before screening. A pass or a warning-only screen writes no failure entries. In `.srt` that is an empty file, and some programs will not open one. An incomplete screen says so in the file, and an incomplete EDL also gets a yellow marker on its first frame. With `--fix`, the markers describe the input before filtering, not the repaired copy.
+With several inputs the given name is a template and each screened input gets its own file, numbered in input order, such as `review.flashes.1.intro.srt`. An existing file is overwritten only when it is empty or recognizably one of Stillfield's own marker files; anything else is refused before screening. A pass or a warning-only screen writes no failure entries. In `.srt` that is an empty file, and some programs will not open one. An incomplete screen says so in the file, and an incomplete EDL also gets a yellow marker on its first frame. With `--fix`, the markers describe the input before filtering, not the repaired copy.
 
 The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
 Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
@@ -115,7 +115,7 @@ jobs:
         with: { fetch-depth: 2 }
       - uses: actions/setup-node@v7
         with: { node-version: 22, package-manager-cache: false }
-      - uses: draarivpatel-ui/stillfield@v0.8.2   # screens media files changed by the pull request
+      - uses: draarivpatel-ui/stillfield@v0.9.0   # screens media files changed by the pull request
         with: { fail-on: fail }
 ```
 

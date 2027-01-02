@@ -24,6 +24,45 @@ function writeSoundFirstClip(offset = '2', fps = 10, duration = 3): string {
   return file;
 }
 
+/** The same late-picture flash in Matroska, written by ffmpeg without changing its muxer name. */
+function writeSoundFirstMkvClip(offset = '2', fps = 10, duration = 3): string {
+  const tag = `${offset.replace(/\W/g, '_')}-${fps}-${duration}`;
+  const file = join(OUT, `presentation-offset-sound-first-${tag}.mkv`);
+  if (existsSync(file)) return file;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-itsoffset', offset, '-f', 'lavfi', '-i', `color=black:s=192x128:r=${fps}:d=${duration},drawbox=c=white:t=fill:enable=mod(n\\,2)`,
+    '-f', 'lavfi', '-i', `anullsrc=d=${Number(offset) + duration}`,
+    '-map', '0:v', '-map', '1:a', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
+/**
+ * The round 4 reader's shape: a 7 s Matroska file with sound at 0 and picture at 2 s. Changing the muxer name
+ * makes the reader treat the video track's end as file clock time, so the incomplete warning's end is already a player time.
+ */
+function writeIncompleteLateMkvClip(): string {
+  const file = join(OUT, 'presentation-offset-incomplete-late.mkv');
+  if (existsSync(file)) return file;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-itsoffset', '2', '-f', 'lavfi', '-i', 'color=black:s=192x128:r=10:d=5,drawbox=c=white:t=fill:enable=mod(n\\,2)',
+    '-f', 'lavfi', '-i', 'anullsrc=d=7',
+    '-map', '0:v', '-map', '1:a', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const bytes = readFileSync(file);
+  const muxerName = Buffer.from('Lavf', 'ascii');
+  let muxer = bytes.indexOf(muxerName);
+  assert.ok(muxer >= 0, 'the muxer name was not found in the test file');
+  while (muxer >= 0) {
+    bytes[muxer] = 'X'.charCodeAt(0);
+    muxer = bytes.indexOf(muxerName, muxer + 1);
+  }
+  writeFileSync(file, bytes);
+  return file;
+}
+
 /** A calm video whose sound starts before its first picture, so a pass has no timed reason. */
 function writeCalmSoundFirstClip(offset = '2'): string {
   const file = join(OUT, `presentation-offset-calm-${offset.replace(/\W/g, '_')}.mkv`);
@@ -102,7 +141,7 @@ function note(shift: number): string {
 }
 
 test('a file whose picture starts after its sound keeps screening times and names the shift once', () => {
-  const file = writeSoundFirstClip();
+  const file = writeSoundFirstMkvClip();
   const shift = presentationShift(file);
   assert.ok(shift >= 0.1, `test file shift ${shift}`);
   const jsonRun = runCli([file, '--json', '--timeline']);
@@ -118,8 +157,38 @@ test('a file whose picture starts after its sound keeps screening times and name
   assert.equal(text.stdout.split('\n').filter((line) => line === wanted).length, 1, text.stdout);
 });
 
+test('ordinary late MKV and MP4 files keep the shift field and sentence', () => {
+  for (const file of [writeVariableRateSoundFirstClip(), writeSoundFirstMkvClip()]) {
+    const shift = presentationShift(file);
+    assert.ok(shift >= 0.1, `ordinary test file shift ${shift}`);
+    const jsonRun = runCli([file, '--json']);
+    assert.equal(jsonRun.code, 1, jsonRun.stderr);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.ok(Math.abs(report.presentationOffset - shift) < 0.02, `${file}: ${report.presentationOffset} != ${shift}`);
+    const text = runCli([file, '--no-color']);
+    assert.equal(text.code, 1, text.stderr);
+    assert.ok(text.stdout.includes(note(shift)), `${file}\n${text.stdout}`);
+  }
+});
+
+test('an incomplete report with a file clock end leaves out the shift field and sentence', () => {
+  const file = writeIncompleteLateMkvClip();
+  const shift = presentationShift(file);
+  assert.ok(shift >= 0.1, `incomplete test file shift ${shift}`);
+  const jsonRun = runCli([file, '--json']);
+  assert.equal(jsonRun.code, 1, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  const stopped = report.reasons.find((x: { code: string; end?: number; message: string }) => x.code === 'incomplete' && x.end !== undefined);
+  assert.ok(stopped, JSON.stringify(report.reasons));
+  assert.match(stopped.message, /Decoding stopped early/);
+  assert.equal(report.presentationOffset, undefined);
+  const text = runCli([file, '--no-color']);
+  assert.equal(text.code, 1, text.stderr);
+  assert.doesNotMatch(text.stdout, /picture starts .* into the file/);
+});
+
 test('JSON and the sentence start together at 0.1 s', () => {
-  const belowFile = writeSoundFirstClip('0.0834', 24, 1);
+  const belowFile = writeSoundFirstMkvClip('0.0834', 24, 1);
   const belowShift = presentationShift(belowFile);
   assert.ok(belowShift > 0, `below test file shift ${belowShift}`);
   assert.ok(belowShift < 0.1, `below test file shift ${belowShift}`);
@@ -130,7 +199,7 @@ test('JSON and the sentence start together at 0.1 s', () => {
   assert.equal(belowText.code, 1, belowText.stderr);
   assert.doesNotMatch(belowText.stdout, /picture starts .* into the file/);
 
-  const atFile = writeSoundFirstClip('0.125', 24, 1);
+  const atFile = writeSoundFirstMkvClip('0.125', 24, 1);
   const atShift = presentationShift(atFile);
   assert.ok(atShift >= 0.1, `at test file shift ${atShift}`);
   const atJson = runCli([atFile, '--json']);
@@ -249,7 +318,7 @@ function runAction(cwd: string, env: Record<string, string>) {
 }
 
 test('the action names the shift in its timed annotation, summary and SARIF, and not without one', async () => {
-  const file = writeSoundFirstClip();
+  const file = writeSoundFirstMkvClip();
   const shift = presentationShift(file);
   const dir = join(OUT, 'action-presentation-offset');
   rmSync(dir, { recursive: true, force: true });
@@ -276,7 +345,7 @@ test('the action names the shift in its timed annotation, summary and SARIF, and
   const plainSarif = JSON.parse(readFileSync(join(plainDir, 'out.sarif'), 'utf8'));
   assert.ok(!plainSarif.runs[0].results.some((x: { message: { text: string } }) => /picture starts .* into the file/.test(x.message.text)));
 
-  const small = writeSoundFirstClip('0.0834', 24, 1);
+  const small = writeSoundFirstMkvClip('0.0834', 24, 1);
   const smallDir = join(OUT, 'action-presentation-offset-small');
   rmSync(smallDir, { recursive: true, force: true });
   mkdirSync(smallDir, { recursive: true });

@@ -124,7 +124,11 @@ async function screenSingleWithTiming(
   if (src.videoProbe && r.reasons.some((x) => x.start !== undefined)) {
     const measured = measurePresentationOffset(input, r);
     Object.assign(markerContext, measured);
-    if (measured.presentationOffsetKnown && measured.presentationOffset + 1e-9 >= PRESENTATION_OFFSET_MIN_SECONDS) {
+    if (
+      !r.reasons.some((x) => x.code === 'incomplete' && x.end !== undefined) &&
+      measured.presentationOffsetKnown &&
+      measured.presentationOffset + 1e-9 >= PRESENTATION_OFFSET_MIN_SECONDS
+    ) {
       r.presentationOffset = round3(measured.presentationOffset);
     }
   }

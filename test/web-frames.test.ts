@@ -500,7 +500,29 @@ test('without the name of each frame the page goes by the frame rate, as before'
 
 import { spawnSync } from 'node:child_process';
 import { openAsBlob } from 'node:fs';
-import { detectFrameRate } from '../web/src/framerate.ts';
+import { cutShort, detectFrameRate } from '../web/src/framerate.ts';
+
+test('bytes after the last picture of a fragmented MP4 are not called cut short', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-frag-tail-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'tail-base.mp4'), 30, 'N*40', 1000,
+    [...plain(1000), '-movflags', 'frag_every_frame+empty_moov+default_base_moof']);
+  const data = readFileSync(file);
+  const wrongFree = Buffer.alloc(8);
+  wrongFree.writeUInt32BE(100, 0);
+  wrongFree.write('free', 4, 4, 'latin1');
+  const tails: [string, Buffer][] = [
+    ['id3', Buffer.concat([Buffer.from('TAG', 'latin1'), Buffer.alloc(125)])],
+    ['free', wrongFree],
+  ];
+  for (const [name, tail] of tails) {
+    const tailed = join(root, `tail-${name}.mp4`);
+    writeFileSync(tailed, Buffer.concat([data, tail]));
+    assert.equal(await cutShort(await openAsBlob(tailed)), null, `${name}: the container should make no cut claim`);
+    const r = await read(tailed);
+    assert.doesNotMatch(r.reasons, /cut short/, `${name}: the page should say nothing about a cut`);
+  }
+});
 
 test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list does not cut frames after the first fragment', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frag-test-'));
@@ -907,6 +929,28 @@ test('a black start does not hide that the decoder reads the colours in another 
   const r = await dropFile(file);
   assert.deepEqual(r.errors, []);
   assert.equal(r.verdict, 'Fail', r.reasons);
+});
+
+test('an MP4 with over a million samples warns that it was sampled', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-many-samples-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'many.mp4'), 30, 'N*40', 1000, h264(1000));
+  const bytes = readFileSync(file);
+  const stts = bytes.indexOf(Buffer.from('stts'));
+  assert.ok(stts > 0, 'no stts box');
+  assert.ok(bytes.includes(Buffer.from('ctts')), 'no ctts box');
+  const entries = bytes.readUInt32BE(stts + 8);
+  let samples = 0;
+  for (let i = 0; i < entries; i++) samples += bytes.readUInt32BE(stts + 12 + i * 8);
+  assert.equal(samples, 30);
+  bytes.writeUInt32BE(1_000_001, stts + 12);
+  writeFileSync(file, bytes);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.equal(rate?.frames, null);
+  assert.equal(rate?.tooManySamples, true);
+  const r = await read(file);
+  assert.match(r.reasons, /1,000,000 video samples/);
+  assert.match(r.reasons, /sampled at .* fps by seeking/);
 });
 
 test('a video whose colours change in the middle, or are HDR, is left to the video element', async (t) => {

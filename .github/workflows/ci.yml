@@ -41,7 +41,7 @@ jobs:
           sudo rm -f /var/lib/man-db/auto-update
           (
             for try in 1 2 3; do
-              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg' && exit 0
+              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg poppler-utils' && exit 0
               echo "try $try did not finish, $(date -u +%T)"
               # The first server in the list is sometimes too slow for all three tries. The next one leaves it out.
               sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt

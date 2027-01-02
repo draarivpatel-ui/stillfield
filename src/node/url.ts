@@ -10,6 +10,7 @@ import { GifReader } from 'omggif';
 import type { Reason } from '../core/types.ts';
 import type { OpenOptions, Source } from './sources.ts';
 import { isApng } from './sources.ts';
+import { webpAnimationState } from '../core/webp.ts';
 import { takePicture } from './screenshot.ts';
 
 /**
@@ -28,8 +29,9 @@ export function imageKind(b: Uint8Array, depth = 0): 'animated' | 'still' | 'unk
     }
   }
   if (b.length >= 8 && b[0] === 0x89 && ascii(1, 3) === 'PNG') return isApng(b) ? 'animated' : 'still';
-  if (b.length >= 21 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {
-    return ascii(12, 4) === 'VP8X' && (b[20] & 0x02) !== 0 ? 'animated' : 'still';
+  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {
+    const state = webpAnimationState(b);
+    return state === 'uncertain' ? 'unknown' : state === 'animated' ? 'animated' : 'still';
   }
   if (b.length >= 12 && ascii(4, 4) === 'ftyp') {
     const box = Math.min(b.length, ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0);

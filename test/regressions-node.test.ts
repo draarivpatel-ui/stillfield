@@ -6,12 +6,13 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OUT, runCli, writeClip } from './helpers.ts';
+import { OUT, lastMdat, runCli, writeClip } from './helpers.ts';
 import { screenMany } from '../src/node/screen-many.ts';
 import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming, mp4Structure } from '../src/node/mp4-timing.ts';
+import { srgbConverter } from '../src/node/pixels.ts';
 import { patchMp4FinalHold } from './vfr-media.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
@@ -24,19 +25,6 @@ const ff = (...a: string[]) => {
 const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
-
-const lastMdat = (buf: Buffer): { start: number; end: number } | null => {
-  let pos = 0;
-  let last: { start: number; end: number } | null = null;
-  while (pos + 8 <= buf.length) {
-    const size = buf.readUInt32BE(pos);
-    const type = buf.toString('latin1', pos + 4, pos + 8);
-    if (size < 8 || pos + size > buf.length) break;
-    if (type === 'mdat') last = { start: pos, end: pos + size };
-    pos += size;
-  }
-  return last;
-};
 
 test('--red-floor changes detection of dark red flashes in a video', () => {
   const raw = join(OUT, 'dark-red.rgb');
@@ -312,6 +300,122 @@ for (const tc of unusualStartCases) {
   });
 }
 
+test('an MP4 whose final picture has zero length is incomplete when ffmpeg passes times through', () => {
+  const raw = join(OUT, 'last-zero-flash.gray');
+  const input = join(OUT, 'last-zero-flash.mp4');
+  const width = 64;
+  const height = 64;
+  const frames = 75;
+  const changesAt = [10, 20, 30, 40, 50, 60, 74];
+  const pixels = Buffer.alloc(width * height * frames);
+  for (let i = 0; i < frames; i++) {
+    const changes = changesAt.filter((x) => x <= i).length;
+    pixels.fill(changes % 2 ? 230 : 15, i * width * height, (i + 1) * width * height);
+  }
+  writeFileSync(raw, pixels);
+  // Uneven presentation times make ffmpeg's passthrough decode drop a final packet whose length is zero.
+  // The bitstream filter first gives that packet a distinct nonzero length; patching it to zero with the
+  // durations made to agree gives the exact sample-table shape ffmpeg 7.1 writes when it does not know it.
+  ff('-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${width}x${height}`, '-r', '30', '-i', raw,
+    '-vf', 'setpts=PTS+if(gte(N\\,37)\\,0.05/TB\\,0)', ...passthroughArgs(),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '90000',
+    '-bsf:v', "setts=duration='if(eq(N\\,74)\\,DURATION*2\\,DURATION)'", input);
+  patchMp4FinalHold(input, 0);
+
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', input], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.equal(probe.stdout.trim(), '75');
+  const r = runCli([input, '--display', '64x64', '--area', 'frame', '--json']);
+  assert.equal(r.code, 2, r.stdout.slice(0, 400) + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.media.frames, 74, 'ffmpeg passthrough reads every picture but the zero length final one');
+  assert.equal(rep.complete, false, codes(rep));
+  assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /zero/.test(x.message) && /75/.test(x.message) && /74/.test(x.message)), JSON.stringify(rep.reasons));
+});
+
+const scanTopBoxes = (buf: Buffer): { type: string; start: number; end: number }[] => {
+  const out: { type: string; start: number; end: number }[] = [];
+  let pos = 0;
+  while (pos + 8 <= buf.length) {
+    let size = buf.readUInt32BE(pos);
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    let head = 8;
+    if (size === 1) {
+      if (pos + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(pos + 8));
+      head = 16;
+    } else if (size === 0) size = buf.length - pos;
+    if (size < head || pos + size > buf.length) break;
+    out.push({ type, start: pos, end: pos + size });
+    pos += size;
+  }
+  return out;
+};
+
+test('a fragmented MP4 cut after a moof and before its mdat header is incomplete', () => {
+  const input = join(OUT, 'frag-moof-cut-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '1', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_every_frame+empty_moov+default_base_moof', input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the whole file should be complete');
+  const buf = readFileSync(input);
+  const boxes = scanTopBoxes(buf);
+  const moof = boxes.filter((x) => x.type === 'moof').at(-1);
+  assert.ok(moof, 'the fragmented file should have a moof box');
+  const next = boxes.find((x) => x.start === moof.end);
+  assert.equal(next?.type, 'mdat', 'the last moof should be followed by its mdat');
+
+  for (const tail of [0, 7]) {
+    const cut = join(OUT, `frag-moof-cut-${tail}.mp4`);
+    writeFileSync(cut, buf.subarray(0, moof.end + tail));
+    assert.equal(mp4Structure(cut).complete, false, `tail ${tail}: the moof names media data that is not there`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `tail ${tail}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    const rep = JSON.parse(r.stdout);
+    assert.equal(rep.complete, false, `tail ${tail}: ${codes(rep)}`);
+    assert.ok(rep.reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /end of this video file is missing/.test(x.message)), `tail ${tail}: ${JSON.stringify(rep.reasons)}`);
+  }
+});
+
+test('a fragmented MP4 with external data references is not named as missing its end', () => {
+  const input = join(OUT, 'frag-dref-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '1', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '30000', '-movflags', 'frag_every_frame+empty_moov+default_base_moof', input);
+  const buf = readFileSync(input);
+  const boxes = scanTopBoxes(buf);
+  const moof = boxes.filter((x) => x.type === 'moof').at(-1);
+  assert.ok(moof, 'the fragmented file should have a moof box');
+
+  const cut = join(OUT, 'frag-dref-cut.mp4');
+  writeFileSync(cut, buf.subarray(0, moof.end));
+  assert.equal(mp4Structure(cut).complete, false, 'the local cut control should prove media bytes missing');
+
+  const external = Buffer.from(buf.subarray(0, moof.end));
+  const dref = external.indexOf(Buffer.from('dref', 'latin1'));
+  assert.notEqual(dref, -1, 'the fragmented file should have a data reference table');
+  const url = external.indexOf(Buffer.from('url ', 'latin1'), dref);
+  assert.notEqual(url, -1, 'the data reference table should have a url entry');
+  assert.ok(url >= 4 && external.readUInt32BE(url - 4) >= 12, 'the url entry should have room for its flags');
+  assert.equal(external[url + 7], 1, 'the writer should mark its data reference self-contained');
+  external[url + 7] = 0;
+  const externalFile = join(OUT, 'frag-dref-external.mp4');
+  writeFileSync(externalFile, external);
+  assert.equal(mp4Structure(externalFile).complete, true, 'bytes in another file cannot prove this file is cut');
+
+  // QuickTime gives an alis entry the same version and flags shape, but this proof accepts only url
+  // and urn entries. Another entry type proves nothing in either direction, so the local cut proof runs.
+  for (const flag of [1, 0]) {
+    const alias = Buffer.from(buf.subarray(0, moof.end));
+    alias.write('alis', url, 4, 'latin1');
+    alias[url + 7] = flag;
+    const aliasFile = join(OUT, `frag-dref-alis-${flag}.mp4`);
+    writeFileSync(aliasFile, alias);
+    assert.equal(mp4Structure(aliasFile).complete, false, `alis flag ${flag}: another reference type must not suppress the local proof`);
+  }
+});
+
 test('truncated delayed and fragmented MP4s at 50, 90 and 99 percent still end as incomplete', () => {
   const longBase = join(OUT, 'trunc-unusual-base.mp4');
   ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-t', '6', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', longBase);
@@ -438,6 +542,77 @@ test('bytes after the last box of a healthy fragmented MP4 do not prove a cut', 
 });
 
 
+test('healthy ordinary MP4 box layouts are complete', () => {
+  const input = join(OUT, 'healthy-layout-moov-end.mp4');
+  ff('-f', 'lavfi', '-i', 'color=black:s=64x64:r=30:d=1',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', input);
+  const ordinary = readFileSync(input);
+  assert.equal(scanTopBoxes(ordinary).at(-1)?.type, 'moov', 'this ordinary MP4 should have its moov at the end');
+  assert.equal(mp4Structure(input).complete, true, 'a moov at the end is a healthy ordinary layout');
+  let r = runCli([input, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+
+  const fast = join(OUT, 'healthy-layout-faststart.mp4');
+  ff('-i', input, '-c', 'copy', '-movflags', '+faststart', fast);
+  const fastbuf = readFileSync(fast);
+  const fastboxes = scanTopBoxes(fastbuf);
+  const media = fastboxes.at(-1);
+  assert.equal(media?.type, 'mdat', 'the faststart copy should end in its media box');
+
+  const spacer = (type: string) => {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(8, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  const withSpace = join(OUT, 'healthy-layout-free-skip.mp4');
+  writeFileSync(withSpace, Buffer.concat([fastbuf, spacer('free'), spacer('skip')]));
+  assert.equal(mp4Structure(withSpace).complete, true, 'free and skip boxes are healthy filler');
+  r = runCli([withSpace, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+
+  const zeroEnd = Buffer.from(fastbuf);
+  assert.ok(media && zeroEnd.readUInt32BE(media.start) === media.end - media.start, 'the media box should use a 32 bit size');
+  zeroEnd.writeUInt32BE(0, media!.start);
+  const zeroFile = join(OUT, 'healthy-layout-mdat-size0.mp4');
+  writeFileSync(zeroFile, zeroEnd);
+  assert.equal(mp4Structure(zeroFile).complete, true, 'an mdat of size 0 reaches exactly the end of the file');
+  r = runCli([zeroFile, '--display', '64x64', '--json']);
+  assert.equal(r.code, 0, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, true, codes(JSON.parse(r.stdout)));
+});
+
+test('fragment-shaped trailing bytes of a healthy plain MP4 do not prove a cut', () => {
+  const input = join(OUT, 'plain-tail-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', input);
+  const buf = readFileSync(input);
+  assert.equal(JSON.parse(runCli([input, '--display', '64x64', '--json']).stdout).complete, true, 'the plain source should be complete');
+  const tail = (type: string, bytes: number) => {
+    const b = Buffer.alloc(bytes);
+    b.writeUInt32BE(0x7fffffff, 0);
+    b.write(type, 4, 4, 'latin1');
+    return b;
+  };
+  for (const [type, bytes] of [['moof', 8], ['mdat', 24], ['sidx', 40]] as const) {
+    const file = join(OUT, `plain-tail-${type}.mp4`);
+    writeFileSync(file, Buffer.concat([buf, tail(type, bytes)]));
+    assert.deepEqual(mp4Structure(file), { fragmented: false, complete: true }, `${type}: header-shaped filler is not fragmentation evidence`);
+    const r = runCli([file, '--display', '64x64', '--json']);
+    assert.equal(r.code, 0, `${type}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, true, `${type}: ${codes(JSON.parse(r.stdout))}`);
+    if (type === 'moof') {
+      const fixed = join(OUT, 'plain-tail-moof.reduced.mp4');
+      rmSync(fixed, { force: true });
+      const repair = runCli([file, '--display', '64x64', '--fix', '--fix-out', fixed, '--json']);
+      assert.equal(repair.code, 0, repair.stdout.slice(0, 500) + repair.stderr);
+      assert.equal(existsSync(fixed), true, 'a harmless trailing header must not stop --fix writing its copy');
+    }
+  }
+});
+
 test('a sound cut after the last picture is incomplete only in a fragmented MP4', () => {
   const videoEnd = (file: string): number => {
     const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file], { encoding: 'utf8' });
@@ -553,6 +728,30 @@ test('--fix reports that the written file was not fully screened when its screen
   assert.equal(r.code, 2, r.stdout.slice(-600) + r.stderr);
   assert.match(r.stdout, /not fully screened/i);
   assert.doesNotMatch(r.stdout, /screened without a WCAG 2\.3\.1 failure/);
+});
+
+test('--fix survives a failed read-back probe of the written file', { skip: noShell }, async () => {
+  const src = await writeClip('pass-full-2hz', '.mp4');
+  const out = join(OUT, 'fix-probe-readback.mp4');
+  rmSync(out, { force: true });
+  const realProbe = spawnSync('sh', ['-c', 'command -v ffprobe'], { encoding: 'utf8' }).stdout.trim();
+  const state = join(OUT, 'ffprobe-readback-failed-once');
+  rmSync(state, { force: true });
+  const wrapper = join(OUT, 'ffprobe-fails-readback-once.sh');
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+last=""; for a in "$@"; do last="$a"; done
+case "$last" in *stillfield-tmp*) if [ ! -e "${state}" ]; then touch "${state}"; echo "simulated read-back probe failure" >&2; exit 1; fi ;; esac
+exec "${realProbe}" "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
+  const r = runCli([src, '--fix', '--fix-out', out, '--json'], { FFPROBE_PATH: wrapper });
+  assert.equal(r.code, 0, r.stdout.slice(0, 700) + r.stderr);
+  assert.equal(existsSync(out), true, 'the good encode should still become the --fix output');
+  assert.match(r.stdout, /written colour labels could not be read back/);
+  assert.match(r.stdout, /Colour requested as/);
 });
 
 test('--display needs a width and height of at least 1', () => {
@@ -683,4 +882,126 @@ test('an error that ffmpeg prints right after its progress line is not lost', { 
     assert.match(JSON.stringify(report.reasons), /File ended prematurely/);
     assert.equal(strip(report.reasons), strip(expected.reasons));
   }
+});
+
+test('a fragmented MP4 cut into its first moof is incomplete and --fix writes nothing', () => {
+  const input = join(OUT, 'first-moof-cut-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '60',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-movflags', 'frag_keyframe', input);
+  assert.equal(mp4Structure(input).complete, true, 'the whole fragmented file should be complete');
+  const buf = readFileSync(input);
+  const moof = scanTopBoxes(buf).find((x) => x.type === 'moof');
+  assert.ok(moof, 'the fragmented file should have a moof box');
+  for (const bytes of [8, 16]) {
+    const cut = join(OUT, `first-moof-cut-${bytes}.mp4`);
+    writeFileSync(cut, buf.subarray(0, moof.start + bytes));
+    assert.equal(mp4Structure(cut).complete, false, `${bytes} bytes of the first moof must not pass as complete`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `${bytes} bytes: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, false);
+    if (bytes === 8) {
+      const fixed = join(OUT, 'first-moof-cut.reduced.mp4');
+      rmSync(fixed, { force: true });
+      const repair = runCli([cut, '--display', '64x64', '--fix', '--fix-out', fixed, '--json']);
+      assert.equal(repair.code, 2, repair.stdout.slice(0, 300) + repair.stderr);
+      assert.equal(existsSync(fixed), false, 'an incomplete input must not produce a fixed copy');
+    }
+  }
+});
+
+test('a sidx that indexes media past the end makes the CLI incomplete', () => {
+  for (const [label, flags] of [
+    ['dash', 'dash+frag_keyframe'],
+    ['global', 'frag_keyframe+dash+global_sidx'],
+  ] as const) {
+    const input = join(OUT, `sidx-${label}-source.mp4`);
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '90',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p',
+      '-movflags', flags, input);
+    assert.equal(mp4Structure(input).complete, true, `${label}: the whole indexed file should be complete`);
+    const buf = readFileSync(input);
+    const boxes = scanTopBoxes(buf);
+    assert.ok(boxes.some((x) => x.type === 'sidx'), `${label}: no sidx box`);
+    const lastMoof = boxes.map((x) => x.type).lastIndexOf('moof');
+    assert.ok(lastMoof >= 0, `${label}: no moof box`);
+    const cut = join(OUT, `sidx-${label}-cut.mp4`);
+    writeFileSync(cut, buf.subarray(0, boxes[lastMoof].start));
+    assert.equal(mp4Structure(cut).complete, false, `${label}: the sidx still lists media bytes beyond EOF`);
+    const r = runCli([cut, '--display', '64x64', '--json']);
+    assert.equal(r.code, 2, `${label}: ${r.stdout.slice(0, 300)}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).complete, false, `${label}: ${r.stdout.slice(0, 200)}`);
+  }
+});
+
+test('a plain MP4 segment index still proves missing media without making the file fragmented', () => {
+  const input = join(OUT, 'plain-sidx-source.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '12',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', input);
+  const plain = readFileSync(input);
+  const plainBoxes = scanTopBoxes(plain);
+  const plainMoov = plainBoxes.find((x) => x.type === 'moov');
+  assert.ok(plainMoov, 'the source should have a movie box');
+  assert.equal(plainBoxes.some((x) => x.type === 'moof'), false, 'the source should have no fragment box');
+  assert.equal(scanTopBoxes(plain.subarray(plainMoov.start + 8, plainMoov.end)).some((x) => x.type === 'mvex'), false, 'the movie box should not declare fragments');
+  const u16 = (x: number) => Buffer.from([x >>> 8, x & 255]);
+  const u32 = (x: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(x >>> 0, 0);
+    return b;
+  };
+  const reference = Buffer.concat([u32(0x1000), u32(40), u32(0)]);
+  const sidx = Buffer.concat([
+    u32(8 + 24 + reference.length), Buffer.from('sidx'),
+    u32(0), u32(1), u32(1000), u32(0), u32(0), u16(0), u16(1), reference,
+  ]);
+  const cut = join(OUT, 'plain-sidx-cut.mp4');
+  writeFileSync(cut, Buffer.concat([plain, sidx]));
+  assert.deepEqual(mp4Structure(cut), { fragmented: false, complete: false }, 'the index proves a cut without fragment evidence');
+  const r = runCli([cut, '--display', '64x64', '--json']);
+  assert.equal(r.code, 2, r.stdout.slice(0, 300) + r.stderr);
+  assert.equal(JSON.parse(r.stdout).complete, false, r.stdout.slice(0, 200));
+});
+
+test('HDR alpha is composited before bright light is counted', () => {
+  const convert = srgbConverter('smpte2084', 'bt2020', [255, 255, 255]);
+  assert.ok(convert, 'PQ BT.2020 should have an HDR converter');
+  const step = (v: number, alpha: number) => {
+    const shown = convert(new Uint16Array([v, v, v, alpha]), 4);
+    return shown.steps![0];
+  };
+  assert.equal(step(65535, 0), step(0, 0), 'fully hidden pixels are exactly the background');
+  const opaque = step(65535, 65535) - step(0, 65535);
+  const half = step(65535, 32768) - step(0, 32768);
+  assert.ok(half > 0, `half visible light should still count: ${half}`);
+  assert.ok(half < opaque, `half visible light ${half} should count less than opaque light ${opaque}`);
+  const opaqueRgb = convert(new Uint16Array([65535, 65535, 65535]), 3).steps![0];
+  assert.equal(step(65535, 65535), opaqueRgb, 'opaque HDR pixels must keep exactly their old value');
+});
+
+test('invisible HDR pixels do not produce an HDR flash warning', () => {
+  const width = 64;
+  const height = 64;
+  const frames = 24;
+  const raw = join(OUT, 'hdr-alpha.raw');
+  const input = join(OUT, 'hdr-alpha.mkv');
+  const data = Buffer.alloc(width * height * 4 * frames);
+  for (let f = 0; f < frames; f++) {
+    const v = f % 2 ? 240 : 0;
+    for (let p = 0; p < width * height; p++) {
+      const q = (f * width * height + p) * 4;
+      data[q] = v;
+      data[q + 1] = v;
+      data[q + 2] = v;
+      data[q + 3] = 0;
+    }
+  }
+  writeFileSync(raw, data);
+  ff('-f', 'rawvideo', '-pix_fmt', 'rgba', '-video_size', `${width}x${height}`, '-framerate', '30', '-i', raw,
+    '-c:v', 'ffv1', '-pix_fmt', 'gbrap16le', '-color_trc', 'smpte2084', '-color_primaries', 'smpte432', input);
+  const r = runCli([input, '--json']);
+  assert.equal(r.code, 0, r.stderr + r.stdout.slice(0, 400));
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.wcag231, 'pass');
+  assert.ok(!report.reasons.some((x: { code: string }) => x.code === 'hdr-flash'), codes(report));
 });

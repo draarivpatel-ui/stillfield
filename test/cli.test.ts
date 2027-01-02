@@ -1,11 +1,11 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSmallFlashingGif, writeLoopingFlashingGif, writeSoundOnlyContainer, writeWhiteFlashGif, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -31,6 +31,7 @@ for (const name of MP4_CASES) {
     assert.equal(r.code, e.verdict === 'fail' ? 1 : 0);
     assert.equal(rep.settings.display.width, 1024);
     assert.equal(rep.media.kind, 'video');
+    if (name === 'fail-full-4hz') assert.equal(rep.fieldMean, 'field');
   });
 }
 
@@ -47,6 +48,103 @@ test('GIF round trip, screened while looping', async () => {
   assert.equal(JSON.parse(runCli([fail, '--json']).stdout).wcag231, 'fail');
 });
 
+test('GIF and video bytes named .png are opened by content', async () => {
+  const gifName = join(OUT, 'moving-gif-as.png');
+  const mp4Name = join(OUT, 'moving-video-as.png');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), gifName);
+  copyFileSync(await writeClip('pass-small-4hz', '.mp4'), mp4Name);
+
+  const gifRun = runCli([gifName, '--json']);
+  const gif = JSON.parse(gifRun.stdout);
+  assert.equal(gifRun.code, 1, gifRun.stderr);
+  assert.equal(gif.media.kind, 'gif');
+  assert.equal(gif.wcag231, 'fail');
+
+  const mp4Run = runCli([mp4Name, '--json']);
+  const mp4 = JSON.parse(mp4Run.stdout);
+  assert.equal(mp4Run.code, 0, mp4Run.stderr);
+  assert.equal(mp4.media.kind, 'video');
+  assert.equal(mp4.wcag231, 'pass');
+});
+
+test('the same looping flashing GIF bytes are a GIF as .gif, .png, .apng and .webp', () => {
+  const source = join(OUT, 'looping-flash-source.bin');
+  writeLoopingFlashingGif(source);
+  for (const ext of ['gif', 'png', 'apng', 'webp']) {
+    const file = join(OUT, `looping-flash-as.${ext}`);
+    copyFileSync(source, file);
+    const r = runCli([file, '--json']);
+    const report = JSON.parse(r.stdout);
+    assert.equal(r.code, 1, `${ext}: ${r.stderr}`);
+    assert.equal(report.media.kind, 'gif', ext);
+    assert.equal(report.media.frames, 60, ext);
+    assert.equal(report.media.duration, 6, ext);
+    assert.equal(report.wcag231, 'fail', ext);
+  }
+});
+
+test('a small flashing GIF named .webp keeps the full screen size on the command line', () => {
+  const source = join(OUT, 'small-flash-source.bin');
+  writeSmallFlashingGif(source);
+  const webp = join(OUT, 'small-flash-as.webp');
+  const gif = join(OUT, 'small-flash-as.gif');
+  copyFileSync(source, webp);
+  copyFileSync(source, gif);
+
+  const webpRun = runCli([webp, '--json']);
+  const webpReport = JSON.parse(webpRun.stdout);
+  assert.equal(webpRun.code, 1, webpRun.stderr);
+  assert.equal(webpReport.media.kind, 'gif');
+  assert.deepEqual(webpReport.settings.display, { width: 768, height: 768 });
+  assert.equal(webpReport.wcag231, 'fail');
+
+  const gifRun = runCli([gif, '--json']);
+  const gifReport = JSON.parse(gifRun.stdout);
+  assert.equal(gifRun.code, 0, gifRun.stderr);
+  assert.deepEqual(gifReport.settings.display, { width: 64, height: 64 });
+  assert.equal(gifReport.wcag231, 'pass');
+});
+
+test('a transparent GIF named .webp is checked on both backgrounds', () => {
+  const file = join(OUT, 'transparent-as.webp');
+  writeWhiteFlashGif(file);
+  const r = runCli([file, '--display', '200x200', '--json']);
+  const report = JSON.parse(r.stdout);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(report.media.kind, 'gif');
+  assert.equal(report.wcag231, 'fail');
+  assert.ok(report.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));
+  assert.ok(report.media.notes.some((x: string) => x.includes('#000000')));
+});
+
+test('a healthy GIF named .webp is a pass as a GIF', async () => {
+  const file = join(OUT, 'healthy-as.webp');
+  copyFileSync(await writeClip('pass-slow-fade', '.gif'), file);
+  const r = runCli([file, '--json']);
+  const report = JSON.parse(r.stdout);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(report.media.kind, 'gif');
+  assert.equal(report.wcag231, 'pass');
+});
+
+test('--fix refuses a GIF named .webp before writing', () => {
+  const file = join(OUT, 'fix-refusal.webp');
+  writeLoopingFlashingGif(file);
+  const r = runCli([file, '--fix']);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--fix works on video files and GIFs only/);
+  assert.equal(existsSync(join(OUT, 'fix-refusal.reduced.mp4')), false);
+  assert.equal(existsSync(join(OUT, 'fix-refusal.reduced.gif')), false);
+});
+
+test('sound-only bytes named .png keep the no-video message on the command line', () => {
+  const file = join(OUT, 'sound-only-as.png');
+  writeSoundOnlyContainer('mp4', file);
+  const r = runCli([file]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /sound-only-as\.png has no video stream/);
+});
+
 test('PNG folder input', () => {
   const dir = writePngFolder('fail-full-5hz-30fps');
   const r = JSON.parse(runCli([dir, '--json', '--fps', '30', '--display', '1024x768']).stdout);
@@ -59,6 +157,7 @@ test('text output, quiet output and exit codes', async () => {
   const t = runCli([file, '--no-color']);
   assert.equal(t.code, 1);
   assert.match(t.stdout, /FAIL/);
+  assert.match(t.stdout, /This does not change the result\./);
   assert.match(t.stdout, /not medical advice/);
   assert.doesNotMatch(t.stdout, /—|–/);
   const q = runCli([file, '-q']);
@@ -150,6 +249,25 @@ test('--fix on a GIF', async () => {
   const j = JSON.parse(runCli([file, '--fix', '--fix-out', out, '--json', '--display', '1024x768']).stdout);
   assert.equal(j.before.wcag231, 'fail');
   assert.equal(j.after.wcag231, 'pass', j.after.reasons.map((x: { message: string }) => x.message).join(' | '));
+});
+
+test('--fix handles a GIF named .mp4 or without an extension as 0.8.1 did', () => {
+  const source = join(OUT, 'fix-misnamed-source.bin');
+  writeSmallFlashingGif(source);
+  for (const name of ['fix-gif-as-video.mp4', 'fix-gif-no-extension']) {
+    const file = join(OUT, name);
+    copyFileSync(source, file);
+    const out = join(OUT, name.replace(/\.mp4$/, '') + '.reduced.mp4');
+    const r = runCli([file, '--fix', '--json']);
+    const j = JSON.parse(r.stdout);
+    assert.equal(r.code, 1, `${name}: ${r.stderr}`);
+    assert.equal(j.before.media.kind, 'video', name);
+    assert.equal(j.before.wcag231, 'fail', name);
+    assert.equal(j.output, out, name);
+    assert.equal(j.after.media.kind, 'video', name);
+    assert.equal(j.after.wcag231, 'pass', `${name}: ${j.after.reasons.map((x: { message: string }) => x.message).join(' | ')}`);
+    assert.ok(existsSync(out), name);
+  }
 });
 
 test('a video with a 90 degree display rotation is screened upright, not squashed', async () => {

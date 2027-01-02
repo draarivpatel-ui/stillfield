@@ -24,6 +24,7 @@ const SECONDS: Readonly<Record<string, number>> = {
   'web-tfdt.test.ts': 7,
   'mcp.test.ts': 6,
   'framerate.test.ts': 8,
+  'image-pixel-limit.test.ts': 35,
   'crop.test.ts': 18,
 };
 

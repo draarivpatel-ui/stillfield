@@ -1,11 +1,16 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
-import { mp4LastSampleTiming, mp4Structure } from './mp4-timing.ts';
+import { posix, win32 } from 'node:path';
+import { mp4LastSampleTiming, mp4Structure, mp4VideoSampleCoverage } from './mp4-timing.ts';
 import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
+import { ANIMATED_WEBP_NOT_CHECKED } from '../core/webp.ts';
 
 export class ToolMissingError extends Error {}
+
+/** ffprobe read the container and found no showable video stream. */
+export class NoVideoStreamError extends Error {}
 
 function bin(name: 'ffmpeg' | 'ffprobe'): string {
   return (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.FFPROBE_PATH) || name;
@@ -83,6 +88,8 @@ export interface Probe {
   primaries: string;
   /** The colour matrix the file names ('' when it names none). */
   matrix: string;
+  /** Sample range the file names: tv (limited), pc (full), or '' when it names none. */
+  range: string;
   /** The video has transparency. */
   alpha: boolean;
   hasAudio: boolean;
@@ -113,21 +120,34 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
-// Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
-function localPath(file: string): string {
-  return file.startsWith('-') ? `./${file}` : file;
+// ffmpeg reads a colon before the first slash as a protocol, and a leading dash as an option. Make every relative
+// local name explicit; the name in messages stays the one the caller gave.
+export function localPath(file: string, platform: NodeJS.Platform = process.platform): string {
+  if (file.startsWith('./') || file.startsWith('../') || file.startsWith('.\\') || file.startsWith('..\\')) return file;
+  if (platform === 'win32' && /^[a-z]:(?![\\/])/i.test(file)) return file;
+  if (posix.isAbsolute(file) || win32.isAbsolute(file)) return file;
+  return `./${file}`;
+}
+
+function probeErrorTail(file: string, stderr: string): string {
+  const tail = stderr.trim().split('\n').pop() ?? '';
+  const local = localPath(file);
+  return local.startsWith('./') && !file.startsWith('./') ? tail.split(local).join(file) : tail;
 }
 
 export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,color_range,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.error) throw notStarted(r.error);
-  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
+  if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${probeErrorTail(file, r.stderr || '')}`);
   const j = JSON.parse(r.stdout);
+  const formatNames = String(j.format?.format_name ?? '').split(',');
+  const animatedWebp = formatNames.includes('webp_anim') || (j.streams || []).some((s: { codec_name?: string }) => s.codec_name === 'webp_anim');
+  if (animatedWebp) throw new Error(ANIMATED_WEBP_NOT_CHECKED);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
   // its first picture as a stream of one frame.
   const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
@@ -135,7 +155,7 @@ export function probe(file: string): Probe {
   const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
   const pool = moving.length ? moving : videos;
   const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
-  if (!v) throw new Error(`${file} has no video stream`);
+  if (!v) throw new NoVideoStreamError(`${file} has no video stream`);
   if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;
@@ -171,6 +191,7 @@ export function probe(file: string): Probe {
           : !hasAudio && Number(j.format?.duration) > 0
             ? Number(j.format.duration)
             : null;
+  const containerStartTime = Number(j.format?.start_time);
   return {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,
@@ -186,9 +207,10 @@ export function probe(file: string): Probe {
     transfer: v.color_transfer || '',
     primaries: v.color_primaries || '',
     matrix: /^(?:unknown|unspecified|reserved)?$/.test(v.color_space ?? '') ? '' : v.color_space,
+    range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
-    startTime: Number(j.format?.start_time) || 0,
+    startTime: Number.isFinite(containerStartTime) ? containerStartTime : undefined,
     videoStartTime,
     movDuration,
     streamIndex: v.index ?? 0,
@@ -225,6 +247,8 @@ export interface DecodeStatus {
   fragmentedMp4?: boolean;
   /** The fragmented MP4 file ends inside a top level box. */
   truncatedMp4?: boolean;
+  /** ffmpeg passed through the times of an MP4 but left out its final zero length picture. */
+  zeroLengthFinalMp4?: { declared: number; read: number };
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -233,7 +257,7 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
-const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture|invalid as first byte of an EBML number|exceeds max length|exceeds containing master element|Invalid length|unknown length, yet|for which no syntax for parsing|Unknown-sized element|considered as invalid data|Invalid element\\s*$|\\bRead error|Error parsing frame sizes|Error parsing a (?:wavpack|prores) block)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
@@ -258,6 +282,197 @@ function inputMatrix(info: Probe, hdr: boolean): string {
   if (info.matrix) return '';
   if (hdr || info.primaries === 'bt2020') return ':in_color_matrix=bt2020';
   return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
+}
+
+export interface OutputColor {
+  /** ffmpeg names for the output stream and for swscale's RGB to YUV conversion. */
+  matrix: string;
+  /** Name swscale understands for the same matrix (BT.470BG and BT.2020NC are aliases there). */
+  scaleMatrix: string;
+  primaries: string;
+  transfer: string;
+  range: 'tv' | 'pc';
+  /** Labels not passed to the encoder because its option parser has no name for them. */
+  omitted: string[];
+  /** True when the chosen pixels are limited range but the container cannot carry a range label. */
+  rangeUnlabeled?: boolean;
+  /** Plain report text: what was written, and what had to be chosen. */
+  note: string;
+  /** The part of `note` after its first sentence, for a report checked against the written file. */
+  explanation: string;
+}
+
+const BT601_MATRIX = new Set(['smpte170m', 'bt470bg']);
+const YUV_MATRICES = new Set(['bt709', 'smpte170m', 'bt470bg', 'bt2020nc']);
+
+function namedColor(value: string): string {
+  return /^(?:unknown|unspecified|reserved)?$/.test(value) ? '' : value;
+}
+
+function defaultPrimaries(matrix: string): string {
+  if (matrix === 'bt470bg') return 'bt470bg';
+  if (matrix === 'smpte170m') return 'smpte170m';
+  return 'bt709';
+}
+
+function defaultTransfer(matrix: string): string {
+  return BT601_MATRIX.has(matrix) ? 'smpte170m' : 'bt709';
+}
+
+export function colorName(value: string, transfer = false): string {
+  if (transfer && value === 'bt470m') return 'gamma 2.2';
+  if (transfer && value === 'bt470bg') return 'gamma 2.8';
+  return ({
+    bt709: 'BT.709',
+    bt470m: 'BT.470 M',
+    smpte170m: 'BT.601 (SMPTE 170M)',
+    bt470bg: 'BT.601 (BT.470BG)',
+    bt2020nc: 'BT.2020 non-constant luminance',
+    bt2020: 'BT.2020',
+    smpte432: 'Display P3',
+    'iec61966-2-1': 'sRGB',
+    gamma22: 'gamma 2.2',
+    gamma28: 'gamma 2.8',
+  } as Record<string, string>)[value] ?? value;
+}
+
+/**
+ * ffprobe's colour words checked against ffmpeg's encoder in 4.4, 6.1 and 8. The encoder takes every
+ * primaries word ffprobe prints. Transfer is the one family whose spellings differ: ffprobe names the
+ * standards (bt470m, bt470bg), while ffmpeg 4.4 through 8 name the same curves gamma22 and gamma28.
+ * Matrix support is narrower in ffmpeg 8's MPEG-4 encoder, so only the YUV matrices this program can
+ * choose are passed; every other source matrix is normalized before encoding. A future word outside
+ * these tables is left out rather than passed to a parser that would reject the whole encode.
+ */
+const ENCODER_PRIMARIES: Record<string, string> = {
+  bt709: 'bt709', bt470m: 'bt470m', bt470bg: 'bt470bg', smpte170m: 'smpte170m', smpte240m: 'smpte240m',
+  film: 'film', bt2020: 'bt2020', smpte428: 'smpte428', smpte431: 'smpte431', smpte432: 'smpte432',
+  ebu3213: 'ebu3213', 'jedec-p22': 'jedec-p22',
+};
+const ENCODER_TRANSFER: Record<string, string> = {
+  bt709: 'bt709', bt470m: 'gamma22', bt470bg: 'gamma28', smpte170m: 'smpte170m', smpte240m: 'smpte240m',
+  linear: 'linear', log100: 'log100', log: 'log', log316: 'log316', log_sqrt: 'log_sqrt',
+  'iec61966-2-4': 'iec61966-2-4', bt1361e: 'bt1361e', 'iec61966-2-1': 'iec61966-2-1',
+  'bt2020-10': 'bt2020-10', 'bt2020-12': 'bt2020-12', smpte2084: 'smpte2084', smpte428: 'smpte428',
+  'arib-std-b67': 'arib-std-b67',
+};
+const ENCODER_MATRIX = new Set(['bt709', 'bt470bg', 'smpte170m', 'bt2020nc']);
+
+const H264_PRIMARIES: Record<string, number> = {
+  bt709: 1, bt470m: 4, bt470bg: 5, smpte170m: 6, smpte240m: 7, film: 8, bt2020: 9,
+  smpte428: 10, smpte431: 11, smpte432: 12, ebu3213: 22, 'jedec-p22': 22,
+};
+const H264_TRANSFER: Record<string, number> = {
+  bt709: 1, bt470m: 4, gamma22: 4, bt470bg: 5, gamma28: 5, smpte170m: 6, smpte240m: 7, linear: 8,
+  log100: 9, log: 9, log316: 10, log_sqrt: 10, 'iec61966-2-4': 11, bt1361e: 12, 'iec61966-2-1': 13, 'bt2020-10': 14,
+  'bt2020-12': 15, smpte2084: 16, smpte428: 17, 'arib-std-b67': 18,
+};
+const H264_MATRIX: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020nc: 9 };
+
+function h264ColorArgs(color: OutputColor): string | null {
+  const primaries = H264_PRIMARIES[color.primaries];
+  const transfer = H264_TRANSFER[color.transfer];
+  const matrix = H264_MATRIX[color.matrix];
+  if (primaries === undefined || transfer === undefined || matrix === undefined) return null;
+  return `h264_metadata=colour_primaries=${primaries}:transfer_characteristics=${transfer}:matrix_coefficients=${matrix}:video_full_range_flag=${color.range === 'pc' ? 1 : 0}`;
+}
+
+let x264EncoderCache: boolean | undefined;
+
+/** Whether this ffmpeg has a libx264 encoder. Encoder detection is needed by both colour and codec choices. */
+function hasX264Encoder(): boolean {
+  x264EncoderCache ??= spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264') ?? false;
+  return x264EncoderCache;
+}
+
+/**
+ * Colour labels for a reduced flash video. The filter works on RGB pictures, so the encoder converts them back to
+ * YUV with the same matrix it writes into the file. HDR and wide gamut input has already been converted to sRGB for
+ * the screen; its output is honestly labelled as sRGB, not as the source's wider or brighter colour space.
+ */
+export function fixedOutputColor(info: Probe, opts: { out?: string; x264?: boolean } = {}): OutputColor {
+  const sourceFullRange = info.range === 'pc' || /^yuvj/.test(info.pixFmt);
+  let range: 'tv' | 'pc' = sourceFullRange ? 'pc' : 'tv';
+  const x264 = opts.x264 ?? hasX264Encoder();
+  // MOV and M4V hold no range in their nclc colour atom, and unlike H.264 the MPEG-4 Part 2 bitstream carries
+  // none. Writing full range there makes every reader guess limited range and stretches the contrast. Write
+  // limited range instead: the labels are truthful and the displayed levels stay the same.
+  const movFamily = /\.(?:mov|m4v)$/i.test(opts.out ?? '');
+  const movKind = opts.out?.toLowerCase().endsWith('.m4v') ? 'M4V' : 'MOV';
+  const fullRangeLimitedForMov = sourceFullRange && !x264 && movFamily;
+  if (fullRangeLimitedForMov) range = 'tv';
+  const hd = Math.min(info.width, info.height) >= 720;
+  const sourceMatrix = namedColor(info.matrix);
+  const sourcePrimaries = namedColor(info.primaries);
+  const sourceTransfer = namedColor(info.transfer);
+  const hdr = /^(?:smpte2084|arib-std-b67)$/.test(sourceTransfer);
+  const wide = /^(?:bt2020|smpte432)$/.test(sourcePrimaries);
+  const sizeChoice = sourcePrimaries === 'bt709' || hd ? 'bt709' : 'smpte170m';
+  const matrix = hdr || wide ? 'bt709' : YUV_MATRICES.has(sourceMatrix) ? sourceMatrix : sizeChoice;
+  const wantedPrimaries = hdr || wide ? 'bt709' : sourcePrimaries || defaultPrimaries(matrix);
+  const wantedTransfer = hdr || wide ? 'iec61966-2-1' : sourceTransfer || defaultTransfer(matrix);
+  const omitted: string[] = [];
+  const primaries = ENCODER_PRIMARIES[wantedPrimaries] ? wantedPrimaries : '';
+  const transfer = ENCODER_TRANSFER[wantedTransfer] ? wantedTransfer : '';
+  if (wantedPrimaries && !primaries) omitted.push(`primaries label ${wantedPrimaries}`);
+  if (wantedTransfer && !transfer) omitted.push(`transfer label ${wantedTransfer}`);
+  const written = `Colour written as ${colorName(matrix)} matrix, ${colorName(primaries || wantedPrimaries)} primaries, ${colorName(transfer || wantedTransfer, true)} transfer, ${range === 'pc' ? 'full' : 'limited'} range.`;
+  let explanation: string;
+  if (hdr) {
+    explanation = `The ${sourceTransfer === 'smpte2084' ? 'PQ' : 'HLG'} source was converted to sRGB before filtering, so the output is SDR and does not keep the HDR transfer.`;
+  } else if (wide) {
+    explanation = `The ${colorName(sourcePrimaries)} source was converted to sRGB before filtering, so the output does not keep the wider primaries.`;
+  } else if (!sourceMatrix || sourceMatrix === 'gbr') {
+    const kind = sourceMatrix === 'gbr' ? 'RGB video has no YUV matrix' : 'the source named no colour matrix';
+    explanation = `Since ${kind}, ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} as players do.`;
+  } else if (!YUV_MATRICES.has(sourceMatrix)) {
+    explanation = `The source matrix ${sourceMatrix} is not kept, so ${colorName(matrix)} was chosen for ${hd ? 'HD' : 'SD'} and the conversion matches the label.`;
+  } else if (!sourcePrimaries || !sourceTransfer || !info.range) {
+    explanation = `Missing colour labels were filled in for the source's matrix and size.`;
+  } else {
+    explanation = fullRangeLimitedForMov ? `The other labels match the source.` : `The labels match the source.`;
+  }
+  if (fullRangeLimitedForMov) {
+    explanation += ` The source is full range, but this encoder and ${movKind} container cannot label full range in a way players can read, so the copy's pixel values are limited range to keep the displayed levels even though the container carries no range label.`;
+  }
+  if (omitted.length) {
+    explanation += ` The ${omitted.join(' and ')} ${omitted.length === 1 ? 'was' : 'were'} left out because this ffmpeg has no encoder option word for ${omitted.length === 1 ? 'it' : 'them'}.`;
+  }
+  const scaleMatrix = matrix === 'bt470bg' ? 'smpte170m' : matrix === 'bt2020nc' ? 'bt2020' : matrix;
+  return { matrix, scaleMatrix, primaries, transfer, range, omitted, ...(fullRangeLimitedForMov && { rangeUnlabeled: true }), note: `${written} ${explanation}`, explanation };
+}
+
+/** Decode one frame of a finished video exactly as ffmpeg reads it, as RGB. Null means no frame could be read. */
+export function firstFrameRgb(file: string): Uint8Array | null {
+  const r = spawnSync(bin('ffmpeg'), [
+    '-hide_banner', '-nostdin', '-v', 'error', '-i', localPath(file),
+    '-map', '0:v:0', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+  ], { maxBuffer: 64 << 20 });
+  return r.status === 0 && r.stdout.length >= 3 ? new Uint8Array(r.stdout) : null;
+}
+
+/** The first decoded picture's own time on the input container clock, or undefined when ffmpeg does not say it. */
+export function firstPictureContainerTime(file: string, info: Probe): number | undefined {
+  const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
+  const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
+  if (vpx) args.push('-c:v', vpx);
+  args.push(
+    '-copyts', '-i', localPath(file),
+    '-map', `0:${info.streamIndex}`,
+    '-vf', 'showinfo',
+    '-frames:v', '1',
+    '-f', 'null', '-',
+  );
+  const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL', env: { ...process.env, AV_LOG_FORCE_NOCOLOR: '1' } });
+  if (r.status !== 0) return undefined;
+  // Only showinfo's own lines: a title or file name can hold the same words.
+  const m = /^\[Parsed_showinfo.*?\bpts:\s*(\S+)\s+pts_time:\s*([-+eE\d.]+)/m.exec(r.stderr ?? '');
+  if (!m) return undefined;
+  // Older ffmpeg rounds pts_time to six digits, which is up to 0.05 s off after hours on a transport stream's clock.
+  const base = /^\[Parsed_showinfo.*?\bconfig in time_base:\s*(\d+\/\d+)/m.exec(r.stderr ?? '');
+  const timeBase = base ? ratio(base[1]) : 0;
+  const time = timeBase ? Number(m[1]) * timeBase : Number(m[2]);
+  return Number.isFinite(time) ? time : undefined;
 }
 
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
@@ -302,21 +517,28 @@ export async function* decodeVideo(
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const { info } = opts;
   const fps = info.fps > 0 ? info.fps : 30;
-  const toSrgb = srgbConverter(info.transfer, info.primaries);
+  const toSrgb = srgbConverter(info.transfer, info.primaries, opts.background ?? [255, 255, 255]);
   const channels = info.alpha ? 4 : 3;
   const format = toSrgb ? (info.alpha ? 'rgba64le' : 'rgb48le') : info.alpha ? 'rgba' : 'rgb24';
   // The progress line ends without a line break, so an error printed after it would not be recognised.
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-i', file);
+  args.push('-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
+  // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
+  // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
+  // same size it only changes how colour is spread between pixels. Any other size is scaled after that.
+  const planes = (w: string | number, h: string | number, kept: boolean) =>
+    toSrgb && kept && /420|^p01[026]/.test(info.pixFmt)
+      ? `scale=iw:ih:flags=bicubic${matrix},format=${format},scale=${w}:${h}:flags=area`
+      : `scale=${w}:${h}:flags=area${matrix}`;
   // A crop is named in the picture as shown: rotation and non square pixels are normalised first, then the
   // rectangle is cut exactly (odd positions included) and only that part is scaled to the size being screened.
   // It is cut from RGB: from an odd x, ffmpeg's crop reads the colour planes of 10 bit YUV from half a sample.
   const filters = opts.crop
-    ? `scale=${info.width}:${info.height}:flags=area${matrix},format=${format},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area,showinfo=checksum=0`
-    : `scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`;
+    ? `${planes(info.width, info.height, true)},format=${format},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area,showinfo=checksum=0`
+    : `${planes(width, height, height === info.height)},showinfo=checksum=0`;
   args.push(
     '-map', `0:${info.streamIndex}`,
     '-vf', filters,
@@ -416,24 +638,29 @@ export async function* decodeVideo(
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   if (info.movDuration !== undefined) {
     const structure = mp4Structure(file);
-    if (structure.fragmented) {
-      if (status.lastEnd === null) status.fragmentedMp4 = true;
-      if (!structure.complete) status.truncatedMp4 = true;
-    }
+    if (structure.fragmented && status.lastEnd === null) status.fragmentedMp4 = true;
+    // An incomplete structure result is only returned on positive proof: fragment boxes in a file
+    // that declares fragments, or a segment index whose own references reach past EOF.
+    if (!structure.complete) status.truncatedMp4 = true;
   }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample
   // in the container was read, use the last sample's declared duration from stts/trun instead.
   // A reached length limit returns from the loop above; an unused limit must not disable this recovery.
-  if (code === 0 && status.errors.length === 0 && index > 0 &&
-      info.movDuration !== undefined &&
-      (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
-    const timing = mp4LastSampleTiming(file, info.videoTrackId);
-    if (timing && timing.samples === index && timing.lastDuration > 0) {
-      const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
+  // The same table also names the zero length final packet ffmpeg 7.1 can write. ffmpeg's passthrough
+  // output drops that packet when the earlier times are uneven, without an error and without a cut file.
+  if (code === 0 && status.errors.length === 0 && index > 0 && info.movDuration !== undefined) {
+    const coverage = mp4VideoSampleCoverage(file, info.videoTrackId);
+    if (coverage && coverage.samples === index && coverage.lastDuration > 0 &&
+        (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
+      const containerEnd = Math.min(status.lastT + coverage.lastDuration, info.movDuration);
       if (status.lastEnd === null || containerEnd > status.lastEnd) {
         status.lastEnd = containerEnd;
       }
+    }
+    if (coverage && !coverage.fragmented && coverage.visibleSamples !== null &&
+        coverage.decodeLastDuration === 0 && coverage.visibleSamples - index === 1) {
+      status.zeroLengthFinalMp4 = { declared: coverage.visibleSamples, read: index };
     }
   }
   if (code === 0 && status.errors.length === 0 && index > 0 &&
@@ -492,7 +719,7 @@ export function encodeVideo(
   width: number,
   height: number,
   fps: number,
-  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number } = {},
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number; color?: OutputColor } = {},
 ): Encoder {
   requireFfmpeg();
   const gif = out.toLowerCase().endsWith('.gif');
@@ -506,15 +733,20 @@ export function encodeVideo(
   return startEncoder(args, out);
 }
 
+function filterPrimaries(primaries: string): string {
+  // ffmpeg's setparams filter names EBU Tech. 3213-E primaries after the equivalent JEDEC P22 phosphors.
+  return primaries === 'ebu3213' ? 'jedec-p22' : primaries;
+}
+
 function videoOutputArgs(
   out: string,
-  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean },
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean; color?: OutputColor },
 ): string[] {
   const args: string[] = [];
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    args.push('-i', localPath(opts.audioFrom), '-map', '0:v', '-map', '1:a?');
     const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
     for (const [i, codec] of codecs.entries()) {
       const stream = opts.audioCodecs ? `:a:${i}` : ':a';
@@ -522,14 +754,35 @@ function videoOutputArgs(
       else args.push(`-c${stream}`, 'aac', `-b${stream}`, '192k');
     }
   }
-  const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
+  const x264 = hasX264Encoder();
   if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
   else args.push('-c:v', 'mpeg4', '-q:v', '2');
   if (opts.timed) {
     // MPEG-4 Part 2 needs a denominator below 65536. With no B-frames, the last sample can carry its own duration.
     args.push(...passthroughArgs(), '-enc_time_base', x264 ? `1/${TICKS_PER_SECOND}` : '1/60000', '-bf', '0');
   }
-  return [...args, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', localPath(out)];
+  if (opts.color) {
+    if (ENCODER_MATRIX.has(opts.color.matrix)) args.push('-colorspace', opts.color.matrix);
+    const primaries = ENCODER_PRIMARIES[opts.color.primaries];
+    const transfer = ENCODER_TRANSFER[opts.color.transfer];
+    if (primaries) args.push('-color_primaries', primaries);
+    if (transfer) args.push('-color_trc', transfer);
+    args.push('-color_range', opts.color.range);
+    if (x264) {
+      const bitstream = h264ColorArgs(opts.color);
+      if (bitstream) args.push('-bsf:v', bitstream);
+    }
+  }
+  let filters = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  if (opts.color) {
+    const params: string[] = [];
+    if (ENCODER_PRIMARIES[opts.color.primaries]) params.push(`color_primaries=${filterPrimaries(opts.color.primaries)}`);
+    if (ENCODER_TRANSFER[opts.color.transfer]) params.push(`color_trc=${opts.color.transfer}`);
+    if (ENCODER_MATRIX.has(opts.color.matrix)) params.push(`colorspace=${opts.color.matrix}`);
+    params.push(`range=${opts.color.range}`);
+    filters += `,scale=out_color_matrix=${opts.color.scaleMatrix}:out_range=${opts.color.range},setparams=${params.join(':')},format=yuv420p`;
+  }
+  return [...args, '-pix_fmt', 'yuv420p', '-vf', filters, '-movflags', '+faststart', localPath(out)];
 }
 
 // Older ffmpeg encoders don't propagate the final block duration. Give the input track a nominal
@@ -544,7 +797,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-v', 'error', '-select_streams', String(info.streamIndex), '-read_intervals', `${Math.max(0, end - 1)}%`,
     '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;
@@ -570,6 +823,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
     audioCodecs: info.audioCodecs,
     audioOffset: -(info.startTime ?? 0),
     timed: true,
+    color: fixedOutputColor(info, { out }),
   })], out);
   let last = -1;
   let pending: { frame: Uint8Array; time: number } | undefined;

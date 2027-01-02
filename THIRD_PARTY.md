@@ -8,7 +8,7 @@ Stillfield's own code is MIT (LICENSE). Everything below is used under its own l
 | --- | --- | --- | --- |
 | [omggif](https://github.com/deanm/omggif) (c) Dean McNamee, 2013 | 1.0.10 | MIT | GIF decoding in Node and the browser (bundled into `web/assets`) |
 | [pngjs](https://github.com/pngjs/pngjs) (c) 2015 Luke Page and contributors, derived from work (c) 2012 Kuba Niegowski | 7.0.0 | MIT | PNG sequences and page screenshots |
-| [playwright-core](https://github.com/microsoft/playwright) (c) Microsoft | 1.60.0 | Apache-2.0 | Optional: recording web pages in Chromium |
+| [playwright-core](https://github.com/microsoft/playwright) (c) Microsoft | 1.61.0 | Apache-2.0 | Optional: recording web pages in Chromium |
 
 Development only (not shipped): TypeScript (Apache-2.0), esbuild (MIT, (c) 2020 Evan Wallace), `@types/*` (MIT),
 `@modelcontextprotocol/sdk` (MIT, used only to test the MCP server against the official client).
@@ -29,6 +29,12 @@ Development only (not shipped): TypeScript (Apache-2.0), esbuild (MIT, (c) 2020 
 - **Atkinson Hyperlegible Next** (Regular, SemiBold) and **Atkinson Hyperlegible Mono** (Regular, Medium),
   unmodified apart from subsetting, from https://github.com/googlefonts/atkinson-hyperlegible-next and
   https://github.com/googlefonts/atkinson-hyperlegible-next-mono. Licences in `fonts/src/` and `web/fonts/`.
+
+## Test images
+
+- **PngSuite** by Willem van Schaik, 1996 and 2011: small PNG test images are embedded as bytes in
+  `test/apng-external-media.ts` inside APNG shells. The licence text is in `test/PngSuite.LICENSE`; it grants
+  permission to use, copy, modify and distribute the images for any purpose without fee.
 
 ## Standards and prior work (read, not copied)
 

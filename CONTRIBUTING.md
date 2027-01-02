@@ -4,7 +4,7 @@ Thanks for your interest. Stillfield screens videos, GIFs and web pages for flas
 
 ## What you need
 
-Node.js 22.18 or newer, and `ffmpeg` and `ffprobe` 4.4 or newer on your PATH for video tests. GIF and PNG tests do not need ffmpeg.
+Node.js 22.18 or newer, and `ffmpeg` and `ffprobe` 4.4 or newer on your PATH for video tests. GIF and PNG tests do not need ffmpeg. The printed report test needs Poppler's `pdftotext` and `pdftoppm` (the `poppler-utils` package on Debian and Ubuntu).
 
 ## Build
 
@@ -21,7 +21,7 @@ npm run build
 npm test
 ```
 
-This runs the whole suite. Some tests need ffmpeg and the Chromium build from `npx playwright-core install chromium`; without them those tests are skipped. On a clean GitHub Linux runner (ubuntu-24.04) the full suite takes about 8 minutes and all tests pass. On Windows it takes about 13 minutes and a few tests fail there; the project's own checks run only on Linux.
+This runs the whole suite. Some tests need ffmpeg and the Chromium build from `npx playwright-core install chromium`; without them those tests are skipped. Without Poppler the printed report test is skipped with a clear message on your own machine, never in CI. On a clean GitHub Linux runner (ubuntu-24.04) the full suite takes about 8 minutes and all tests pass. On Windows it takes about 13 minutes and a few tests fail there; the project's own checks run only on Linux.
 
 The pinned `playwright-core` does not support Ubuntu 26.04 yet. Use Ubuntu 24.04 for the browser tests.
 

@@ -66,7 +66,7 @@ export function writeMixedLoopingGif(path: string): void {
   const width = 64;
   const height = 64;
   const bytes = new Uint8Array(1 << 20);
-  const writer = new omggif.GifWriter(bytes, width, height, { loop: 2, palette: [0, 0xff0000, 0xffffff] });
+  const writer = new omggif.GifWriter(bytes, width, height, { loop: 2, palette: [0, 0xff0000, 0xffffff, 0] });
   const black = new Array(width * height).fill(0);
   const red = new Array(width * height).fill(1);
   const white = new Array(width * height).fill(2);

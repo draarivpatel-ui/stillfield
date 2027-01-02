@@ -8,13 +8,14 @@ import { OUT, runCli, writeClip } from './helpers.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
 
-/** Full frame flashing whose sound starts two seconds before its first picture, written with -itsoffset. */
-function writeSoundFirstClip(): string {
-  const file = join(OUT, 'presentation-offset-sound-first.mp4');
+/** Full frame flashing whose sound starts before its first picture, written with -itsoffset. */
+function writeSoundFirstClip(offset = '2', fps = 10, duration = 3): string {
+  const tag = `${offset.replace(/\W/g, '_')}-${fps}-${duration}`;
+  const file = join(OUT, `presentation-offset-sound-first-${tag}.mp4`);
   if (existsSync(file)) return file;
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
-    '-itsoffset', '2', '-f', 'lavfi', '-i', 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\\,2)',
-    '-f', 'lavfi', '-i', 'anullsrc=d=5',
+    '-itsoffset', offset, '-f', 'lavfi', '-i', `color=black:s=192x128:r=${fps}:d=${duration},drawbox=c=white:t=fill:enable=mod(n\\,2)`,
+    '-f', 'lavfi', '-i', `anullsrc=d=${Number(offset) + duration}`,
     '-map', '0:v', '-map', '1:a', '-fps_mode', 'passthrough',
     '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
@@ -63,6 +64,29 @@ test('a file whose picture starts after its sound keeps screening times and name
   assert.equal(text.code, 1, text.stderr);
   const wanted = note(shift);
   assert.equal(text.stdout.split('\n').filter((line) => line === wanted).length, 1, text.stdout);
+});
+
+test('JSON starts at one frame while the sentence starts at 0.1 s', () => {
+  const belowFile = writeSoundFirstClip('0.0834', 24, 1);
+  const belowShift = presentationShift(belowFile);
+  assert.ok(belowShift > 1 / 24, `below test file shift ${belowShift}`);
+  assert.ok(belowShift < 0.1, `below test file shift ${belowShift}`);
+  const belowJson = runCli([belowFile, '--json']);
+  assert.equal(belowJson.code, 1, belowJson.stderr);
+  assert.ok(Math.abs(JSON.parse(belowJson.stdout).presentationOffset - belowShift) < 0.02);
+  const belowText = runCli([belowFile, '--no-color']);
+  assert.equal(belowText.code, 1, belowText.stderr);
+  assert.doesNotMatch(belowText.stdout, /picture starts .* into the file/);
+
+  const atFile = writeSoundFirstClip('0.125', 24, 1);
+  const atShift = presentationShift(atFile);
+  assert.ok(atShift >= 0.1, `at test file shift ${atShift}`);
+  const atJson = runCli([atFile, '--json']);
+  assert.equal(atJson.code, 1, atJson.stderr);
+  assert.ok(Math.abs(JSON.parse(atJson.stdout).presentationOffset - atShift) < 0.02);
+  const atText = runCli([atFile, '--no-color']);
+  assert.equal(atText.code, 1, atText.stderr);
+  assert.ok(atText.stdout.includes(note(atShift)), atText.stdout);
 });
 
 test('ordinary video and sound and picture together carry no shift note', async () => {
@@ -116,4 +140,15 @@ test('the action names the shift in its timed annotation, summary and SARIF, and
   assert.doesNotMatch(plain.summary, /picture starts .* into the file/);
   const plainSarif = JSON.parse(readFileSync(join(plainDir, 'out.sarif'), 'utf8'));
   assert.ok(!plainSarif.runs[0].results.some((x: { message: { text: string } }) => /picture starts .* into the file/.test(x.message.text)));
+
+  const small = writeSoundFirstClip('0.0834', 24, 1);
+  const smallDir = join(OUT, 'action-presentation-offset-small');
+  rmSync(smallDir, { recursive: true, force: true });
+  mkdirSync(smallDir, { recursive: true });
+  const smallRun = runAction(smallDir, { INPUT_PATHS: small, INPUT_SARIF: join(smallDir, 'out.sarif') });
+  assert.equal(smallRun.code, 1, smallRun.stdout + smallRun.stderr);
+  assert.doesNotMatch(smallRun.stdout, /picture starts .* into the file/);
+  assert.doesNotMatch(smallRun.summary, /picture starts .* into the file/);
+  const smallSarif = JSON.parse(readFileSync(join(smallDir, 'out.sarif'), 'utf8'));
+  assert.ok(!smallSarif.runs[0].results.some((x: { message: { text: string } }) => /picture starts .* into the file/.test(x.message.text)));
 });

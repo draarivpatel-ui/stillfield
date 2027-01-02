@@ -42,6 +42,8 @@ npx playwright-core install chromium   # only for screening web pages
 
 In cmd, leave off the `#` comments. `npm link` writes into npm's global folder. If it answers EACCES on Linux, either use
 the `node` form above or first choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
+If Node answers `ERR_UNKNOWN_FILE_EXTENSION` for `.ts`, it is older than 22.18. Install Node 22.18 or newer and run
+the command again.
 
 The commands below use `stillfield`. If you did not run `npm link`, replace it with `node src/cli.ts`.
 
@@ -73,7 +75,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 
 | Option | Meaning |
 | --- | --- |
-| `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. GIF bytes under a `.webp` name are fitted inside the reference screen when that is larger. Also `native`, `fullscreen`. |
+| `--display WxH` | Size the content is shown at, exactly W x H CSS px. `auto` is the default: video full screen at the 1024 x 768 reference, GIFs, APNGs and images at their own size, pages 1024 x 768. GIF bytes under a `.webp` name are fitted inside the reference screen when that is larger. `native` is the content's own size. `fullscreen` fits inside the 1024 x 768 reference and keeps the shape. |
 | `--crop <part>` | Local files only. Screen a centred crop of shape `W:H` (for example `9:16`), or `WIDTHxHEIGHT+X+Y` in pixels of the shown picture, as the whole picture. The report names the rectangle; a pass covers only it. Not for pages and not with `--fix`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. APNG input is refused with nothing written. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
@@ -81,7 +83,8 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. Cannot be used with `--fix`. |
 | `--no-loop`, `--background`, `--red-floor` | GIF and APNG looping (on by default), colour behind transparent pixels in GIF, APNG, PNG and video, near black floor for the red test. |
-| `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
+| `--strict`, `-q`, `--quiet`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
+| `-h`, `--help`, `-v`, `--version` | Help and version. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
 whole file (truncated or damaged) and found no failure in the part it read. With `--fix`, a failure in either file gives 1,
@@ -116,8 +119,8 @@ The Action also looks inside changed `.png`, `.apng` and `.webp` files, because 
 An animated PNG over 16,777,216 pixels is refused with exit 2.
 A Git LFS pointer warning does not make `fail-on: warn` fail; only a warning verdict from a screened file does.
 
-Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set. With a different order, Stillfield tries to check every matching file, including still pictures. With the exact default list in changed file mode, PNG and WebP files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
-It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
+Inputs: `paths` (one file or glob a line; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`. Empty `extensions` means the default list. The exact default list written by hand in the same order also behaves like the default. The default written by hand in another order counts as hand-set. With a different order, Stillfield tries to check every matching file, including still pictures. With the exact default list in changed file mode, PNG and WebP files are read first, so a static `.png` asset is not screened just because animated PNGs often use that extension.
+It writes a job summary table, file annotations and a SARIF file, and sets `verdict` and `sarif`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
 Use the `pull_request` event as above. `pull_request_target` works too, but there ffmpeg reads media from a fork in a
@@ -130,8 +133,8 @@ job that holds your repository's token and can reach its secrets. Treat that med
 { "mcpServers": { "stillfield": { "command": "node", "args": ["/path/to/stillfield/src/mcp.ts"] } } }
 ```
 
-One tool, `screen_media` (`path_or_url`, optional `area`, `display`, `duration` up to 120 s, `fps`), returns the
-text report and the JSON report as structured content. Useful when an agent writes CSS animations, canvas effects or
+One tool, `screen_media` (`path_or_url`; optional `area` default `wcag`, `display` default `auto`, `duration` default 10 s
+and at most 120 s, `fps` default 30 and at most 120), returns the text report and the JSON report as structured content. Useful when an agent writes CSS animations, canvas effects or
 videos.
 
 ### Web page
@@ -155,10 +158,31 @@ your project first. It allows the git packages that your own `package.json` name
 
 ```ts
 import { FlashAnalyzer } from 'stillfield/core'; // no Node APIs: works in browsers and workers
-const a = new FlashAnalyzer({ width, height, format: 'rgba', displayWidth: 1024, displayHeight: 768 });
+const width = 2, height = 2;
+const rgba = new Uint8Array(width * height * 4).fill(255);
+const frames = [
+  { data: rgba, time: 0 },
+  { data: rgba, time: 1 / 30 },
+];
+const a = new FlashAnalyzer({ width, height, format: 'rgba', displayWidth: 1024, displayHeight: 768, sampled: false });
 for (const frame of frames) a.push(frame.data, frame.time); // width * height * 4 bytes, and the time in seconds
-const report = a.finish(); // verdict, wcag231, reasons, worstWindows, perSecond, timeline
+const report = a.finish(2 / 30); // verdict, wcag231, reasons, worstWindows, perSecond, timeline
 ```
+
+`sampled: false` says the frames are the content itself. Leave it out, or use the default `true`, for samples of a page
+or another changing source. `finish` takes the time the last frame stops showing when you know it.
+
+For Node programs, `stillfield/node` is the high level API.
+
+```ts
+import { screen } from 'stillfield/node';
+const report = await screen('clip.mp4', { display: 'fullscreen', areaRule: 'wcag' });
+```
+
+`screen(input, options)` takes the same input kinds as the command and returns the report object. `fix(input, output, options)`
+writes a reduced flash video or GIF and returns `before`, `after`, `output` and `tries`. `toSarif(reports)` builds the SARIF
+object. The exported types name the options: `display`, `crop`, `fps`, `duration`, `settle`, `loop`, `background`,
+`maxSeconds`, `areaRule`, `redBlackFloor`, `timeline`, `onProgress`, `maxTries` and `tau`.
 
 ## How it works
 

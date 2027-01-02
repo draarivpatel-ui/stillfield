@@ -168,7 +168,7 @@ export function probe(file: string): Probe {
     .map((s: { codec_name?: string }) => s.codec_name ?? '');
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  const videoStartTime = v.start_time === undefined ? undefined : Number(v.start_time) || 0;
+  const videoStartTime = Number(v.start_time) || 0;
   // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
   const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
@@ -178,7 +178,7 @@ export function probe(file: string): Probe {
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
-  const taggedDuration = ffmpegMatroska ? tagDuration - (videoStartTime ?? 0) : tagDuration;
+  const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   const videoDuration =
@@ -191,6 +191,7 @@ export function probe(file: string): Probe {
           : !hasAudio && Number(j.format?.duration) > 0
             ? Number(j.format.duration)
             : null;
+  const containerStartTime = Number(j.format?.start_time);
   return {
     width: quarter ? v.height : shownWidth,
     height: quarter ? shownWidth : v.height,
@@ -209,7 +210,7 @@ export function probe(file: string): Probe {
     range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
-    startTime: j.format?.start_time === undefined ? undefined : Number(j.format.start_time) || 0,
+    startTime: Number.isFinite(containerStartTime) ? containerStartTime : undefined,
     videoStartTime,
     movDuration,
     streamIndex: v.index ?? 0,
@@ -227,8 +228,6 @@ export interface DecodedFrame {
   t: number;
   /** Presentation time relative to the input container, before subtracting the first video timestamp. */
   sourceTime: number;
-  /** False when ffmpeg gave no timestamp and the frame rate fallback was used. */
-  sourceTimeExact?: boolean;
 }
 
 /** What a decode run found besides frames: filled in as decoding goes, final once the generator has ended. */
@@ -452,6 +451,26 @@ export function firstFrameRgb(file: string): Uint8Array | null {
   return r.status === 0 && r.stdout.length >= 3 ? new Uint8Array(r.stdout) : null;
 }
 
+/** The first decoded picture's own time on the input container clock, or undefined when ffmpeg does not say it. */
+export function firstPictureContainerTime(file: string, info: Probe): number | undefined {
+  const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
+  const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
+  if (vpx) args.push('-c:v', vpx);
+  args.push(
+    '-copyts', '-i', localPath(file),
+    '-map', `0:${info.streamIndex}`,
+    '-vf', 'showinfo',
+    '-frames:v', '1',
+    '-f', 'null', '-',
+  );
+  const r = spawnSync(bin('ffmpeg'), args, { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 10000, killSignal: 'SIGKILL' });
+  if (r.status !== 0) return undefined;
+  const m = /pts_time:\s*([-+eE\d.]+)/.exec(r.stderr ?? '');
+  if (!m) return undefined;
+  const time = Number(m[1]);
+  return Number.isFinite(time) ? time : undefined;
+}
+
 /** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
 function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number; packets: number } | null {
   if (info.videoDuration === null) return null;
@@ -501,7 +520,7 @@ export async function* decodeVideo(
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
-  args.push('-copyts', '-i', localPath(file));
+  args.push('-i', localPath(file));
   const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
   // ffmpeg 8.0 reads the colour planes of 4:2:0 video wrong when it writes 16 bits, the filter is area and the height
   // stays the same: red becomes pink, and a red flash is missed. Bicubic reads them right in every version, and at the
@@ -581,9 +600,8 @@ export async function* decodeVideo(
         data = flat.rgb;
         if (flat.transparent) status.transparent = true;
       }
-      const measuredTime = await waitTime(index);
-      const sourceTimeExact = measuredTime !== undefined && Number.isFinite(measuredTime);
-      const t: number = measuredTime !== undefined && Number.isFinite(measuredTime) ? measuredTime : lastPts === null ? 0 : lastPts + 1 / fps;
+      let t = await waitTime(index);
+      if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
       lastPts = t;
       if (firstPts === null) firstPts = t;
       const relative = t - firstPts;
@@ -599,14 +617,14 @@ export async function* decodeVideo(
       // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
       const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
       const own = durations[index];
-      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts - (info.startTime ?? 0)) > tolerance ||
+      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts) > 1e-6 ||
           (Number.isFinite(own) && own > 0 && Math.abs(own - 1 / fps) > tolerance)) {
         status.variableTiming = true;
       }
       status.frames = ++index;
       status.lastT = relative;
       status.lastEnd = Number.isFinite(own) && own > 0 ? relative + own : null;
-      yield { data, steps, t: relative, sourceTime: t, sourceTimeExact };
+      yield { data, steps, t: relative, sourceTime: t };
     }
   }
   const code = await exit;

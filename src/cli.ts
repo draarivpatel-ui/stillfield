@@ -6,11 +6,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
-import { countFailureMarkers, formatMarkers, markerFormatForPath, type MarkerFormat } from './core/markers.ts';
+import { countFailureMarkers, formatMarkers, getMarkerContext, markerFormatForPath, setMarkerContext, type MarkerFormat } from './core/markers.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
+import { defaultFixPath, fix, measurePresentationOffset, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { parseCrop } from './node/crop.ts';
 import { cropInputError, isApng, isMediaAddress, isUrl, parseDisplay, pngFiles, readPngFile } from './node/sources.ts';
@@ -375,6 +375,9 @@ async function main(argv: string[]): Promise<number> {
   if (values.markers && markerFormat) {
     for (const item of markerReports) {
       const path = markerOutputs[item.index];
+      if (markerFormat === 'srt' && item.report.media.kind === 'video') {
+        setMarkerContext(item.report, { ...getMarkerContext(item.report), ...measurePresentationOffset(inputs[item.index]) });
+      }
       const data = formatMarkers(item.report, markerFormat);
       if (!writeReport(path, data)) continue;
       const count = countFailureMarkers(item.report);

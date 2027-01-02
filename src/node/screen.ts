@@ -8,7 +8,7 @@ import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
-import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, fixedOutputColor, probe } from './ffmpeg.ts';
+import { colorName, decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, firstFrameRgb, firstPictureContainerTime, fixedOutputColor, probe } from './ffmpeg.ts';
 import type { DecodeStatus, OutputColor, Probe } from './ffmpeg.ts';
 import { openSource, isApng, isGifFile, readPngFile } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
@@ -18,6 +18,18 @@ export function notScreenedResult(source: string, error: string, level: 'error' 
   const result: NotScreened = { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
   if (level !== 'error') result.level = level;
   return result;
+}
+
+/** Measure the shift from the first picture's screening time to the player clock used in SRT. Failure means unknown, not an error. */
+export function measurePresentationOffset(input: string): { presentationOffset: number; presentationOffsetKnown: boolean } {
+  try {
+    const info = probe(input);
+    const first = firstPictureContainerTime(input, info);
+    if (first === undefined || info.startTime === undefined) return { presentationOffset: 0, presentationOffsetKnown: false };
+    return { presentationOffset: Math.max(0, first - info.startTime), presentationOffsetKnown: true };
+  } catch {
+    return { presentationOffset: 0, presentationOffsetKnown: false };
+  }
 }
 
 export interface ScreenOptions extends OpenOptions {
@@ -100,12 +112,9 @@ async function screenSingleWithTiming(
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
-  const firstSourceTime = src.firstSourceTime;
   setMarkerContext(r, {
     loopDuration: src.playDuration,
     looping: src.looped,
-    presentationOffset: firstSourceTime !== undefined ? Math.max(0, firstSourceTime - (src.fileStartTime ?? 0)) : 0,
-    presentationOffsetKnown: firstSourceTime !== undefined,
   });
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
@@ -369,7 +378,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     for await (const f of decodeVideo(input, w, h, { info, status, background })) {
       const filtered = filter.process(f.data, f.t);
       firstFiltered ??= filtered.slice();
-      await enc.write(filtered, f.sourceTime - (info.startTime ?? 0));
+      await enc.write(filtered, f.sourceTime);
     }
   } finally {
     const end = status.lastEnd ?? info.videoDuration;

@@ -71,10 +71,6 @@ export interface Source {
   playDuration?: number;
   /** True when screening repeated that play. */
   looped?: boolean;
-  /** Start of the container clock, when the file says it. */
-  fileStartTime?: number;
-  /** Container time of the first picture ffmpeg really decoded, filled in while screening. */
-  firstSourceTime?: number;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
@@ -327,7 +323,6 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     });
   }
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
-  let decodedFirstSourceTime: number | undefined;
   return {
     kind: 'video',
     source: file,
@@ -347,16 +342,8 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     reasons,
     hdr,
     crop,
-    fileStartTime: info.startTime,
-    get firstSourceTime() {
-      return decodedFirstSourceTime;
-    },
     frames: (async function* () {
-      let picture = 0;
-      for await (const frame of decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop })) {
-        if (picture++ === 0 && frame.sourceTimeExact !== false) decodedFirstSourceTime = frame.sourceTime;
-        yield frame;
-      }
+      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop });
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));
     })(),
   };

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatMarkers } from '../src/core/markers.ts';
-import { OUT, runCli, writeClip } from './helpers.ts';
+import { OUT, runCli, writeClip, writeVideoOnlyLatePictureClip } from './helpers.ts';
 import { writeVariableRateClip } from './vfr-media.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
@@ -91,6 +91,19 @@ function writeVariableRateSoundFirstClip(): string {
   return file;
 }
 
+/** Flashing MP4 or MOV in which the sound and the picture both start after zero. */
+function writeAllLateClip(ext: 'mp4' | 'mov', videoOffset = '3', soundOffset = '1'): string {
+  const file = join(OUT, `presentation-offset-all-late-v${videoOffset}-a${soundOffset}.${ext}`);
+  if (existsSync(file)) return file;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-itsoffset', videoOffset, '-f', 'lavfi', '-i', 'color=black:s=192x128:r=10:d=3,drawbox=c=white:t=fill:enable=mod(n\\,2)',
+    '-itsoffset', soundOffset, '-f', 'lavfi', '-i', 'anullsrc=d=7',
+    '-map', '0:v', '-map', '1:a', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
 /** The same flashing video with sound and picture starting together. */
 async function writeTogetherClip(): Promise<string> {
   const file = join(OUT, 'presentation-offset-together.mp4');
@@ -126,6 +139,21 @@ function presentationShift(file: string): number {
   const video = meta.streams.find((x) => x.codec_type === 'video');
   assert.ok(video, JSON.stringify(meta));
   return Math.max(0, Number(video.start_time) - Number(meta.format.start_time));
+}
+
+function streamAndFormatStarts(file: string): { video: number; format: number } {
+  const meta = probeMeta(file);
+  const video = meta.streams.find((x) => x.codec_type === 'video');
+  assert.ok(video, JSON.stringify(meta));
+  return { video: Number(video.start_time), format: Number(meta.format.start_time) };
+}
+
+function firstSrtCueStart(text: string): number {
+  const line = text.split('\n').find((x) => x.includes('-->'));
+  assert.ok(line, text);
+  const m = /(\d+):(\d+):(\d+),(\d+) -->/.exec(line);
+  assert.ok(m, line);
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
 }
 
 function averageFps(file: string): number {
@@ -208,6 +236,39 @@ test('JSON and the sentence start together at 0.1 s', () => {
   const atText = runCli([atFile, '--no-color']);
   assert.equal(atText.code, 1, atText.stderr);
   assert.ok(atText.stdout.includes(note(atShift)), atText.stdout);
+});
+
+test('an MP4 or MOV in which every track starts late counts the wait from zero', () => {
+  for (const ext of ['mp4', 'mov'] as const) {
+    const file = writeAllLateClip(ext);
+    const starts = streamAndFormatStarts(file);
+    assert.ok(starts.format > 0.9, `${ext} format start ${starts.format}`);
+    assert.ok(starts.video > 2.9, `${ext} video start ${starts.video}`);
+    const jsonRun = runCli([file, '--json']);
+    assert.equal(jsonRun.code, 1, jsonRun.stderr);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${ext}: ${report.presentationOffset} != ${starts.video}`);
+    const text = runCli([file, '--no-color']);
+    assert.equal(text.code, 1, text.stderr);
+    assert.ok(text.stdout.includes(note(starts.video)), `${ext}\n${text.stdout}`);
+  }
+});
+
+test('a silent MP4 whose only track starts late counts the wait in JSON, text and SRT', async () => {
+  const file = await writeVideoOnlyLatePictureClip();
+  const starts = streamAndFormatStarts(file);
+  assert.ok(starts.format > 0.45, `format start ${starts.format}`);
+  assert.ok(Math.abs(starts.video - starts.format) < 0.05, `video ${starts.video}, format ${starts.format}`);
+  const srt = join(OUT, 'presentation-offset-video-only-late.srt');
+  rmSync(srt, { force: true });
+  const jsonRun = runCli([file, '--json', '--markers', srt]);
+  assert.equal(jsonRun.code, 1, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.ok(Math.abs(report.presentationOffset - starts.video) < 0.02, `${report.presentationOffset} != ${starts.video}`);
+  const text = runCli([file, '--no-color']);
+  assert.equal(text.code, 1, text.stderr);
+  assert.ok(text.stdout.includes(note(starts.video)), text.stdout);
+  assert.ok(firstSrtCueStart(readFileSync(srt, 'utf8')) >= starts.video - 0.02, readFileSync(srt, 'utf8'));
 });
 
 test('a variable rate picture delay uses the same 0.1 s threshold', () => {

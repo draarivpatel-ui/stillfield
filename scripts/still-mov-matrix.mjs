@@ -5,7 +5,7 @@ import { join, extname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { chromium, webkit } from 'playwright-core';
 
-const dir = '/tmp/still-mov-clips';
+const dir = '/tmp/still-mov-clips2';
 mkdirSync(dir, { recursive: true });
 
 function run(cmd, args, capture = false) {
@@ -15,7 +15,7 @@ function run(cmd, args, capture = false) {
 }
 
 function videoInput() {
-  return 'color=black:s=64x64:r=10:d=5,drawbox=c=white:t=fill:enable=mod(n\\,2)';
+  return 'color=black:s=64x64:r=10:d=5,drawbox=c=white:t=fill:enable=lt(n\\,5)+mod(n\\,2)';
 }
 
 function num(x) {
@@ -72,7 +72,7 @@ add('mp4-v1-a3.mp4', () => movish('mp4-v1-a3.mp4', 1, 3), 'sound 3, picture 1');
 add('mp4-v2-a0.mp4', () => movish('mp4-v2-a0.mp4', 2, 0), 'sound 0, picture 2');
 add('mov-v3-a1.mov', () => movish('mov-v3-a1.mov', 3, 1), 'MOV sound 1, picture 3');
 add('mov-v2-nosound.mov', () => movish('mov-v2-nosound.mov', 2, null), 'MOV video 2, no sound');
-add('mp4-frag-v3-a1.mp4', () => movish('mp4-frag-v3-a1.mp4', 3, 1, ['-movflags', 'frag_keyframe+empty_moov']), 'fragmented, sound 1, picture 3');
+add('mp4-frag-v3-a1.mp4', () => run('ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', join(dir, 'mp4-v3-a1.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', join(dir, 'mp4-frag-v3-a1.mp4')]), 'fragmented copy, sound 1, picture 3');
 add('mkv-v3-a1.mkv', () => mkv('mkv-v3-a1.mkv', 3, 1), 'MKV sound 1, picture 3');
 add('webm-v3-a1.webm', () => webm('webm-v3-a1.webm', 3, 1), 'WebM sound 1, picture 3');
 add('ts-v3-a1.ts', () => ts('ts-v3-a1.ts', 3, 1), 'TS sound 1, picture 3');
@@ -142,11 +142,16 @@ async function measurePage(page, file) {
     v.src = `/clips/${file}`;
     document.body.appendChild(v);
     const support = typeof v.requestVideoFrameCallback === 'function';
+    const rvcs = [];
     let firstRvc = null;
     if (support) {
-      v.requestVideoFrameCallback((_now, metadata) => {
-        if (!firstRvc) firstRvc = { mediaTime: metadata.mediaTime, currentTime: v.currentTime, at: performance.now() };
+      const watch = () => v.requestVideoFrameCallback((_now, metadata) => {
+        const item = { mediaTime: metadata.mediaTime, currentTime: v.currentTime, at: performance.now() };
+        if (!firstRvc) firstRvc = item;
+        if (rvcs.length < 5) rvcs.push(item);
+        if (rvcs.length < 5) watch();
       });
+      watch();
     }
     const beforeLoad = { currentTime: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : String(v.duration) };
     const loaded = new Promise((resolve, reject) => {
@@ -166,7 +171,7 @@ async function measurePage(page, file) {
       videoWidth: v.videoWidth,
       videoHeight: v.videoHeight,
     };
-    try { v.playbackRate = 4; } catch {}
+    try { v.playbackRate = 2; } catch {}
     const playError = await v.play().then(() => null, (error) => String(error?.message || error));
     const canvas = document.createElement('canvas');
     const start = performance.now();
@@ -188,15 +193,14 @@ async function measurePage(page, file) {
           paintError = String(error?.message || error);
         }
       }
-      const newest = Math.max(firstRvc?.at ?? 0, firstPaint?.at ?? 0);
-      if (newest && performance.now() - newest > 120) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (firstPaint && performance.now() - firstPaint.at > 100) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     const end = { currentTime: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : String(v.duration), readyState: v.readyState };
     try { v.pause(); } catch {}
     v.removeAttribute('src');
     v.load();
-    return { support, beforeLoad, atLoaded, playError, firstRvc, firstPaint, paintError, end };
+    return { support, beforeLoad, atLoaded, playError, firstRvc, rvcs, firstPaint, paintError, end };
   }, file);
 }
 
@@ -237,6 +241,7 @@ const playerCell = (p) => {
   if (p.loadError) return `load: ${p.loadError}`;
   const bits = [`start ${r3(p.atLoaded?.currentTime)}`];
   bits.push(p.firstRvc ? `rvfc ${r3(p.firstRvc.mediaTime)}/ct ${r3(p.firstRvc.currentTime)}` : p.support ? 'rvfc none' : 'rvfc unsupported');
+  if (p.rvcs?.[1]) bits.push(`next rvfc ${r3(p.rvcs[1].mediaTime)}/ct ${r3(p.rvcs[1].currentTime)}`);
   bits.push(p.firstPaint ? `paint ct ${r3(p.firstPaint.currentTime)}` : 'paint none');
   if (p.playError) bits.push(`play ${p.playError}`);
   return bits.join(', ');

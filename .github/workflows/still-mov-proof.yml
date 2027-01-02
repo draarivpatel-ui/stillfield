@@ -35,3 +35,9 @@ jobs:
           npx playwright-core install --with-deps chromium webkit
       - name: Build clips and measure players
         run: node scripts/still-mov-matrix.mjs
+      - name: Run focused proof tests
+        run: |
+          node --test test/markers.test.ts
+          node --test test/presentation-offset.test.ts
+          node --test test/web-markers.test.ts
+          node --test test/web-presentation-offset.test.ts

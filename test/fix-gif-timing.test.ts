@@ -1,10 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import omggif from 'omggif';
 import { decodeGif } from '../src/core/gif.ts';
-import { OUT, runCli } from './helpers.ts';
+import { fix } from '../src/node/screen.ts';
+import { OUT, runCli, writeLoopingFlashingGif } from './helpers.ts';
+
+test('the fix API refuses GIF bytes under another image name before writing', async () => {
+  const input = join(OUT, 'misnamed-fix.webp');
+  const output = join(OUT, 'misnamed-fix.reduced.mp4');
+  writeLoopingFlashingGif(input);
+  await assert.rejects(fix(input, output), /GIF with another name/);
+  assert.equal(existsSync(output), false);
+});
 
 for (const delays of [[10, 15, 10, 25], [300, 350], [2, 3, 4, 1, 0, 15]]) {
   test(`--fix keeps each GIF frame and its playback delay (${delays.join(', ')} cs)`, () => {

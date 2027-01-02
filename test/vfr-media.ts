@@ -3,14 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export function writeVariableRateClip(root: string): string {
-  const durations = [50, 80, 50, 20, 40, 150, 30, 90];
+export function writeVariableRateClip(root: string, durations = [50, 80, 50, 20, 40, 150, 30, 90], name = 'variable'): string {
   const totalMs = durations.reduce((a, b) => a + b, 0);
   const width = 32;
   const height = 32;
-  const raw = join(root, 'frames.rgb');
-  const original = join(root, 'original.mp4');
-  const file = join(root, 'variable.mp4');
+  const raw = join(root, `${name}-frames.rgb`);
+  const original = join(root, `${name}-original.mp4`);
+  const file = join(root, `${name}.mp4`);
   const frames: Buffer[] = [];
   for (let i = 0; i < durations.length; i++) {
     const data = Buffer.alloc(width * height * 3);

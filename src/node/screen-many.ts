@@ -5,10 +5,12 @@ import { availableParallelism } from 'node:os';
 import { extname } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { GIF_FRAME_CACHE_BYTES, GifDecoder } from '../core/gif.ts';
+import { setMarkerContext } from '../core/markers.ts';
+import type { MarkerContext } from '../core/markers.ts';
 import type { Report } from '../core/types.ts';
 import { screen } from './screen.ts';
 import type { ScreenOptions } from './screen.ts';
-import { isUrl, REFERENCE } from './sources.ts';
+import { isPngFile, isUrl, REFERENCE } from './sources.ts';
 
 const MAX_THREADS = 4;
 /** Pixels of all GIFs on the threads together, about 90 bytes each while they are checked. A larger one runs alone. */
@@ -49,7 +51,7 @@ function gifNeed(file: string, display: ScreenOptions['display']): Need {
  * input once and in order: the threads work ahead, but anything that is not a GIF starts when it is asked for.
  */
 export function screenMany(inputs: string[], opts: ScreenOptions, threads = Math.min(MAX_THREADS, availableParallelism())): (index: number) => Promise<Report> {
-  const gifs = inputs.map((input) => !isUrl(input) && extname(input).toLowerCase() === '.gif');
+  const gifs = inputs.map((input) => !isUrl(input) && extname(input).toLowerCase() === '.gif' && !isPngFile(input));
   const count = Math.min(threads, gifs.filter(Boolean).length);
   if (count < 2) return (index) => screen(inputs[index], opts);
 
@@ -96,8 +98,12 @@ export function screenMany(inputs: string[], opts: ScreenOptions, threads = Math
       settle(job);
       next();
     };
-    thread.worker.on('message', (m: { report: Report } | { error: string }) =>
-      end(true, (job) => ('report' in m ? job.resolve(m.report) : job.reject(new Error(m.error)))));
+    thread.worker.on('message', (m: { report: Report; markerContext?: MarkerContext } | { error: string }) =>
+      end(true, (job) => {
+        if (!('report' in m)) return job.reject(new Error(m.error));
+        if (m.markerContext) setMarkerContext(m.report, m.markerContext);
+        job.resolve(m.report);
+      }));
     thread.worker.on('error', (e) => end(false, (job) => job.reject(e instanceof Error ? e : new Error(String(e)))));
     thread.worker.on('exit', (code) => end(false, (job) => job.reject(new Error(`the thread that screened this GIF stopped (code ${code})`))));
     return thread;

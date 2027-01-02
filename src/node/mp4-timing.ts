@@ -849,6 +849,8 @@ export interface Mp4SampleCoverage {
   samples: number;
   /** Samples shown after a simple edit list, or null when edits or fragments make that count unproven. */
   visibleSamples: number | null;
+  /** Sum of every declared sample duration in decode order. */
+  sampleDuration: number;
   /** Duration of the sample with the latest presentation time. */
   lastDuration: number;
   /** Duration of the final sample in decode order. ffmpeg 7.1 writes zero here when it does not know it. */
@@ -862,6 +864,7 @@ export function mp4VideoSampleCoverage(file: string, targetTrackId?: number): Mp
   return {
     samples: parsed.track.state.samples,
     visibleSamples: parsed.fragmented ? null : parsed.track.state.visibleSamples,
+    sampleDuration: parsed.track.state.dts / parsed.track.timescale,
     lastDuration: parsed.track.state.maxPtsDur / parsed.track.timescale,
     decodeLastDuration: parsed.track.state.decodeLastDur / parsed.track.timescale,
     fragmented: parsed.fragmented,

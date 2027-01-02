@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
-import { formatMarkers, markerFormatForPath, type MarkerFormat } from './core/markers.ts';
+import { countFailureMarkers, formatMarkers, markerFormatForPath, type MarkerFormat } from './core/markers.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
@@ -110,6 +110,30 @@ function markerInputLabel(input: string): string {
   }
   name = name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._ -]+/g, '_').trim();
   return name || 'input';
+}
+
+function stillfieldSrt(text: string): boolean {
+  const blocks = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split(/\n{2,}/).filter((x) => x.trim());
+  if (!blocks.length) return false;
+  return blocks.every((block) => {
+    const lines = block.split('\n');
+    const time = lines.findIndex((line) => line.includes('-->'));
+    if (time < 0) return false;
+    const words = lines.slice(time + 1).filter((line) => line.trim());
+    return words.length > 0 && words[0].startsWith('Stillfield');
+  });
+}
+
+function assertReusableMarkerFile(path: string, format: MarkerFormat): void {
+  const st = statSync(path, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isFile()) throw new Error(`refusing to overwrite ${path}; it is not a Stillfield marker file`);
+  const text = readFileSync(path, 'utf8');
+  if (!text.length) return;
+  const ours = format === 'edl'
+    ? text.startsWith('TITLE: Stillfield failure markers\n')
+    : stillfieldSrt(text);
+  if (!ours) throw new Error(`refusing to overwrite ${path}; it is not empty or a Stillfield marker file`);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -232,6 +256,9 @@ async function main(argv: string[]): Promise<number> {
     planned.push(output);
     if (!existsSync(output)) newOutputs.add(output);
   }
+  if (markerFormat) {
+    for (const path of markerOutputs) assertReusableMarkerFile(path, markerFormat);
+  }
   // On a case-insensitive volume, writing one new output can make another spelling exist.
   function checkedOutput(path: string): string {
     if (newOutputs.has(path) && existsSync(path)) throw new Error(`refusing to overwrite a new file at ${path}`);
@@ -348,13 +375,15 @@ async function main(argv: string[]): Promise<number> {
   if (values.markers && markerFormat) {
     for (const item of markerReports) {
       const path = markerOutputs[item.index];
-      const data = formatMarkers([item.report], markerFormat);
+      const data = formatMarkers(item.report, markerFormat);
       if (!writeReport(path, data)) continue;
-      const count = item.report.reasons.filter((x) => x.level === 'fail' && x.start !== undefined && x.end !== undefined).length;
-      const what = count ? `${count} failure ${count === 1 ? 'stretch' : 'stretches'}` : 'no failure markers';
+      const count = countFailureMarkers(item.report);
+      const what = count ? `${count} failure ${count === 1 ? 'entry' : 'entries'}` : 'no failure entries';
+      const empty = count === 0 && markerFormat === 'srt' ? ' (empty file)' : '';
+      const incomplete = item.report.complete ? '' : '; screen incomplete';
       console.error(inputs.length === 1
-        ? `stillfield: ${what} written to ${path}`
-        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}`);
+        ? `stillfield: ${what} written to ${path}${empty}${incomplete}`
+        : `stillfield: ${what} for ${inputs[item.index]} written to ${path}${empty}${incomplete}`);
     }
     const missing = inputs.length - markerReports.length;
     if (missing) console.error(`stillfield: no marker file for ${missing} ${missing === 1 ? 'input' : 'inputs'} because it was not screened`);

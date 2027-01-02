@@ -3,12 +3,40 @@ import type { Reason, Report } from './types.ts';
 
 export type MarkerFormat = 'srt' | 'edl';
 
+/** Timing facts screening knows but the JSON report deliberately does not carry. */
+export interface MarkerContext {
+  /** One play of a looping GIF or APNG, seconds. */
+  loopDuration?: number;
+  /** True when screening really repeated that play. */
+  looping?: boolean;
+  /** Seconds from the file's own start to the first video picture. */
+  presentationOffset?: number;
+  /** False when the file does not say both starts. */
+  presentationOffsetKnown?: boolean;
+}
+
+const markerContexts = new WeakMap<Report, MarkerContext>();
+
+export function setMarkerContext(report: Report, context: MarkerContext): void {
+  markerContexts.set(report, context);
+}
+
+export function getMarkerContext(report: Report): MarkerContext | undefined {
+  return markerContexts.get(report);
+}
+
 /** The format comes only from the filename ending, so a mistyped output is refused before screening starts. */
 export function markerFormatForPath(path: string): MarkerFormat {
   const lower = path.toLowerCase();
   if (lower.endsWith('.srt')) return 'srt';
   if (lower.endsWith('.edl')) return 'edl';
   throw new Error('--markers needs a filename ending in .srt or .edl');
+}
+
+interface Entry {
+  start: number;
+  end: number;
+  reasons: Reason[];
 }
 
 interface Cue {
@@ -22,30 +50,108 @@ function oneLine(text: string): string {
   return text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function failures(report: Report): Reason[] {
-  return report.reasons
+function timedFailures(report: Report): Reason[] {
+  const timed = report.reasons
     .filter((r) => r.level === 'fail' && typeof r.start === 'number' && typeof r.end === 'number')
     .sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+  const direct = timed.filter((r) => r.code !== 'flash-on-dark-background');
+  return direct.length ? direct : timed;
 }
 
-function cues(reports: Report[]): Cue[] {
-  const many = reports.length > 1;
+function sameSpanEntries(report: Report): Entry[] {
+  const groups = new Map<string, Entry>();
+  for (const reason of timedFailures(report)) {
+    const key = `${reason.start!.toPrecision(15)}/${reason.end!.toPrecision(15)}`;
+    const group = groups.get(key);
+    if (group) group.reasons.push(reason);
+    else groups.set(key, { start: reason.start!, end: reason.end!, reasons: [reason] });
+  }
+  return [...groups.values()].sort((a, b) => a.start - b.start);
+}
+
+function joinReasons(entries: Entry[]): Entry[] {
+  const sorted = entries.map((x) => ({ ...x, reasons: [...x.reasons] })).sort((a, b) => a.start - b.start);
+  const out: Entry[] = [];
+  for (const next of sorted) {
+    const cur = out[out.length - 1];
+    if (cur && next.start <= cur.end + 1e-6) {
+      cur.end = Math.max(cur.end, next.end);
+      for (const reason of next.reasons) if (!cur.reasons.includes(reason)) cur.reasons.push(reason);
+    } else {
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+function foldEntry(entry: Entry, play: number): Entry[] {
+  const length = Math.max(0, entry.end - entry.start);
+  if (length >= play - 1e-9) return [{ ...entry, start: 0, end: play }];
+  const start = ((entry.start % play) + play) % play;
+  const end = start + length;
+  if (end <= play + 1e-9) return [{ ...entry, start, end: Math.min(play, end) }];
+  return [
+    { ...entry, start, end: play },
+    { ...entry, start: 0, end: end - play },
+  ];
+}
+
+function failureEntries(report: Report, context: MarkerContext = {}): Entry[] {
+  let entries = joinReasons(sameSpanEntries(report));
+  const play = context.loopDuration ?? 0;
+  if (context.looping && play > 0) {
+    entries = joinReasons(entries.flatMap((entry) => foldEntry(entry, play)));
+  }
+  const limit = context.looping && play > 0 ? play : report.media.duration;
+  if (limit > 0) {
+    entries = entries
+      .map((entry) => ({ ...entry, start: Math.max(0, Math.min(entry.start, limit)), end: Math.max(0, Math.min(entry.end, limit)) }))
+      .filter((entry) => entry.end >= entry.start);
+  }
+  return entries.sort((a, b) => a.start - b.start);
+}
+
+/** The number of failure entries a marker file writes after same-span merging and loop folding. */
+export function countFailureMarkers(report: Report, context: MarkerContext = getMarkerContext(report) ?? {}): number {
+  return failureEntries(report, context).length;
+}
+
+function shortNumber(x: number): string {
+  return String(Math.round(x * 100) / 100).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+}
+
+function peakRate(entry: Entry): { rate: number; minimum: boolean } {
+  const values = entry.reasons.map((r) => r.peakFlashesPerSecond).filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+  const rate = values.length ? Math.max(...values) : Number(/(\d+(?:\.\d+)?)/.exec(entry.reasons[0]?.message ?? '')?.[1] ?? 3);
+  const minimum = entry.reasons.some((r) => / or more /.test(r.message));
+  return { rate, minimum };
+}
+
+function failText(entry: Entry, looping: boolean, timingUncertain: boolean): string {
+  const general = entry.reasons.some((r) => r.code === 'general-flash');
+  const red = entry.reasons.some((r) => r.code === 'red-flash');
+  const kind = general && red ? 'general and red flashes' : general ? 'general flashes' : red ? 'red flashes' : 'flashes';
+  const { rate, minimum } = peakRate(entry);
+  const loop = looping ? ' while looping' : '';
+  const timing = timingUncertain ? ', counted from the first picture' : '';
+  return `Stillfield fail${loop}: ${kind}, ${shortNumber(rate)}${minimum ? ' or more' : ''} a second over a large area (limit 3)${timing}`;
+}
+
+function cues(report: Report, context: MarkerContext = {}): Cue[] {
   const out: Cue[] = [];
-  for (const report of reports) {
-    const prefix = many ? `${oneLine(report.media.source)}: ` : '';
-    if (!report.complete) {
-      const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
-      out.push({
-        start: 0,
-        end: Math.max(0.001, end),
-        text: `${prefix}Stillfield note: this screening is not complete; markers cover only the part screened.`,
-        note: true,
-      });
-    }
-    for (const reason of failures(report)) {
-      const end = report.media.duration > 0 ? Math.min(reason.end!, report.media.duration) : reason.end!;
-      out.push({ start: Math.max(0, reason.start!), end: Math.max(0, end), text: `${prefix}${oneLine(reason.message)}` });
-    }
+  if (!report.complete) {
+    const end = report.media.duration > 0 ? Math.min(1, report.media.duration) : 1;
+    out.push({
+      start: 0,
+      end: Math.max(0.001, end),
+      text: 'Stillfield note: screen incomplete; markers cover only the part screened.',
+      note: true,
+    });
+  }
+  const looping = context.looping === true && (context.loopDuration ?? 0) > 0;
+  const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
+  for (const entry of failureEntries(report, context)) {
+    out.push({ start: Math.max(0, entry.start), end: Math.max(0, entry.end), text: failText(entry, looping, timingUncertain) });
   }
   return out;
 }
@@ -60,10 +166,11 @@ function srtStamp(seconds: number): string {
   return `${two(hours)}:${two(minutes)}:${two(sec)},${String(ms).padStart(3, '0')}`;
 }
 
-function srtCues(items: Cue[]): string {
+function srtCues(items: Cue[], offset: number): string {
   if (!items.length) return '';
   return items
-    .map((cue, index) => {
+    .map((item, index) => {
+      const cue = offset ? { ...item, start: item.start + offset, end: item.end + offset } : item;
       let start = Math.max(0, Math.round(cue.start * 1000));
       let end = Math.max(0, Math.round(cue.end * 1000));
       if (end <= start) end = start + 1;
@@ -79,23 +186,26 @@ interface EdlRate {
   nominal: number;
   drop: boolean;
   label: string;
-  approximate: boolean;
+  clock: boolean;
 }
 
 function edlRate(fps: number): EdlRate {
-  const ntsc = [
-    { real: 24000 / 1001, nominal: 24, label: '23.976' },
-    { real: 30000 / 1001, nominal: 30, label: '29.97' },
-    { real: 60000 / 1001, nominal: 60, label: '59.94' },
+  const allowed = [
+    { real: 24000 / 1001, nominal: 24, drop: false, label: '23.976' },
+    { real: 24, nominal: 24, drop: false, label: '24' },
+    { real: 25, nominal: 25, drop: false, label: '25' },
+    { real: 30000 / 1001, nominal: 30, drop: true, label: '29.97' },
+    { real: 30, nominal: 30, drop: false, label: '30' },
+    { real: 48000 / 1001, nominal: 48, drop: false, label: '47.952' },
+    { real: 48, nominal: 48, drop: false, label: '48' },
+    { real: 50, nominal: 50, drop: false, label: '50' },
+    { real: 60000 / 1001, nominal: 60, drop: true, label: '59.94' },
+    { real: 60, nominal: 60, drop: false, label: '60' },
   ];
-  for (const rate of ntsc) {
-    if (Math.abs(fps - rate.real) < 0.01) {
-      return { ...rate, drop: rate.nominal !== 24, approximate: false };
-    }
+  for (const rate of allowed) {
+    if (Math.abs(fps - rate.real) < 0.01) return { ...rate, clock: false };
   }
-  const nominal = Math.max(1, Math.min(120, Math.round(fps || 30)));
-  const label = String(nominal);
-  return { real: nominal, nominal, drop: false, label, approximate: Math.abs(fps - nominal) >= 0.001 };
+  return { real: 30, nominal: 30, drop: false, label: '30', clock: true };
 }
 
 function frameNumber(seconds: number, rate: EdlRate): number {
@@ -132,12 +242,12 @@ function dropAdjusted(frame: number, nominal: number): number {
   return frame + 9 * drop * tens + drop * Math.trunc((rest - drop) / perMinute);
 }
 
-function timecode(frame: number, rate: EdlRate): string {
+function timecode(frame: number, rate: EdlRate, hourOffset = 0): string {
   const labelled = rate.drop ? dropAdjusted(frame, rate.nominal) : frame;
   const ff = labelled % rate.nominal;
   const ss = Math.floor(labelled / rate.nominal) % 60;
   const mm = Math.floor(labelled / (rate.nominal * 60)) % 60;
-  const hh = Math.floor(labelled / (rate.nominal * 3600));
+  const hh = Math.floor(labelled / (rate.nominal * 3600)) + hourOffset;
   return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${rate.drop ? ';' : ':'}${pad2(ff)}`;
 }
 
@@ -147,49 +257,53 @@ function edlText(text: string): string {
 }
 
 function markerName(reasonText: string): string {
+  if (/general and red flashes/i.test(reasonText)) return 'General and red flash failure';
   if (/red flashes/i.test(reasonText)) return 'Red flash failure';
-  if (/general \(luminance\) flashes/i.test(reasonText)) return 'General flash failure';
+  if (/general flashes/i.test(reasonText)) return 'General flash failure';
   return 'Flash failure';
 }
 
-function edlEvents(items: Cue[], rate: EdlRate): string {
-  const zero = timecode(0, rate);
-  const approx = rate.approximate ? ` (the nearest whole frame rate to the media's rate)` : '';
+function edlEvent(lines: string[], index: number, start: number, end: number, rate: EdlRate, text: string, color: 'Red' | 'Yellow', name: string): void {
+  const duration = Math.max(1, end - start);
+  const event = String(index).padStart(3, '0');
+  const inPoint = timecode(start, rate, 1);
+  const outPoint = timecode(start + 1, rate, 1);
+  lines.push(`${event}  001      V     C        ${inPoint} ${outPoint} ${inPoint} ${outPoint}`);
+  lines.push(`${edlText(text)} |C:ResolveColor${color} |M:${name} |D:${duration}`);
+  lines.push('');
+}
+
+function edlEvents(items: Cue[], rate: EdlRate, fps: number): string {
+  const start = timecode(0, rate, 1);
   const lines = [
     'TITLE: Stillfield failure markers',
     `FCM: ${rate.drop ? 'DROP FRAME' : 'NON-DROP FRAME'}`,
-    `* Frame rate: ${rate.label} fps${approx}. Import into a ${rate.label} fps${rate.drop ? ' drop frame' : ''} timeline whose start timecode is ${zero}.`,
+    `* Times start at ${start}, Resolve's usual timeline start; change it in Resolve by right-clicking the timeline in the Media Pool and choosing Timelines, Starting Timecode.`,
+    rate.clock
+      ? `* Frame rate: 30 fps timecode used as a clock; the media's rate is ${shortNumber(fps)} fps.`
+      : `* Frame rate: ${rate.label} fps. Import into a ${rate.label} fps${rate.drop ? ' drop frame' : ''} timeline.`,
   ];
-  const itemsWithNotes = items.filter((x) => x.note);
-  if (itemsWithNotes.length) {
-    for (const note of itemsWithNotes) {
-      const text = edlText(note.text).replace(
-        'Stillfield note: this screening is not complete; markers cover only the part screened.',
-        'Incomplete screening: markers cover only the part screened.',
-      );
-      lines.push(`* ${text}`);
-    }
-  }
   const failuresOnly = items.filter((x) => !x.note);
   if (!failuresOnly.length) lines.push('* No failure markers.');
   lines.push('');
-  failuresOnly.forEach((cue, index) => {
-    const start = frameFloor(cue.start, rate);
-    const end = Math.max(start + 1, frameCeil(cue.end, rate));
-    const duration = Math.max(1, end - start);
-    const event = String(index + 1).padStart(3, '0');
-    const inPoint = timecode(start, rate);
-    const outPoint = timecode(start + 1, rate);
-    lines.push(`${event}  001      V     C        ${inPoint} ${outPoint} ${inPoint} ${outPoint}`);
-    lines.push(`${edlText(cue.text)} |C:ResolveColorRed |M:${markerName(cue.text)} |D:${duration}`);
-    lines.push('');
-  });
+  let index = 1;
+  for (const note of items.filter((x) => x.note)) {
+    edlEvent(lines, index++, 0, 1, rate, note.text, 'Yellow', 'Screen incomplete');
+  }
+  for (const cue of failuresOnly) {
+    const startFrame = frameFloor(cue.start, rate);
+    const endFrame = Math.max(startFrame + 1, frameCeil(cue.end, rate));
+    edlEvent(lines, index++, startFrame, endFrame, rate, cue.text, 'Red', markerName(cue.text));
+  }
   return lines.join('\n');
 }
 
-/** Render one or more reports as a marker file. Reports are kept in input order; several inputs prefix text with the source. */
-export function formatMarkers(reports: Report[], format: MarkerFormat): string {
-  const items = cues(reports);
-  if (format === 'srt') return srtCues(items);
-  return edlEvents(items, edlRate(reports[0]?.media.fps ?? 30));
+/** Render one report as a marker file. */
+export function formatMarkers(report: Report, format: MarkerFormat, context: MarkerContext = getMarkerContext(report) ?? {}): string {
+  const items = cues(report, context);
+  if (format === 'srt') {
+    const offset = context.presentationOffsetKnown === false ? 0 : Math.max(0, context.presentationOffset ?? 0);
+    return srtCues(items, offset);
+  }
+  return edlEvents(items, edlRate(report.media.fps), report.media.fps);
 }

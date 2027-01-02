@@ -168,7 +168,7 @@ export function probe(file: string): Probe {
     .map((s: { codec_name?: string }) => s.codec_name ?? '');
   const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  const videoStartTime = Number(v.start_time) || 0;
+  const videoStartTime = v.start_time === undefined ? undefined : Number(v.start_time) || 0;
   // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
   const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
@@ -178,7 +178,7 @@ export function probe(file: string): Probe {
     ? Number(v.duration) : undefined;
   const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
   const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
-  const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
+  const taggedDuration = ffmpegMatroska ? tagDuration - (videoStartTime ?? 0) : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   const videoDuration =
@@ -209,7 +209,7 @@ export function probe(file: string): Probe {
     range: /^(?:unknown|unspecified|reserved)?$/.test(v.color_range ?? '') ? '' : v.color_range,
     alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
-    startTime: Number(j.format?.start_time) || 0,
+    startTime: j.format?.start_time === undefined ? undefined : Number(j.format.start_time) || 0,
     videoStartTime,
     movDuration,
     streamIndex: v.index ?? 0,

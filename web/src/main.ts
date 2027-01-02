@@ -2,7 +2,8 @@
 import { damagedGifMessage, decodeGif, damagedApngMessage, decodeApng, animationLoopTimestamps, selectBackgroundReport, CLIPS, isWebp, webpAnimationState, webpNotCheckedMessage } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
-import { formatMarkers } from '../../src/core/markers.ts';
+import { countFailureMarkers, formatMarkers, setMarkerContext } from '../../src/core/markers.ts';
+import type { MarkerContext } from '../../src/core/markers.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartSize } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
@@ -142,7 +143,7 @@ function runJob(
   name: string,
   synthetic: boolean,
   expectSeconds: number,
-  opts?: { progressOffset?: number; progressScale?: number; detailSuffix?: string; next?: (r: Result) => boolean },
+  opts?: { progressOffset?: number; progressScale?: number; detailSuffix?: string; next?: (r: Result) => boolean; markerContext?: MarkerContext },
 ): void {
   const w = newWorker();
   // The analysis itself broke. End the job, so that no other way of reading starts and takes the message off the page.
@@ -163,6 +164,7 @@ function runJob(
       const frac = expectSeconds ? m.t / expectSeconds : 0;
       busy(name, offset + frac * scale, `${fmt(m.t)} of ${fmt(expectSeconds)} screened, ${m.frames} frames, ${secs} s${suffix}`);
     } else if (m.type === 'done') {
+      if (opts?.markerContext) setMarkerContext(m.before, opts.markerContext);
       const result: Result = { before: m.before, after: m.after, stills: m.stills, snaps: m.snaps, name, synthetic };
       if (opts?.next?.(result)) return;
       current = result;
@@ -787,8 +789,13 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
   // The worker knows the exact end time, so it does not need the helper's final hold marker.
   if (animation.frames.length > 1) seq.pop();
   const display = displayFor(s.display, animation.width, animation.height, animation.kind);
-  const total = animation.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / animation.frames.length);
+  const onePlay = animation.delays.reduce((sum, delay) => sum + delay, 0);
+  const total = onePlay * (seq.length / animation.frames.length);
   const fps = seq.length / total;
+  const markerContext: MarkerContext = {
+    loopDuration: onePlay,
+    looping: animation.looping && animation.frames.length > 1 && seq.length > animation.frames.length,
+  };
   const baseNotes: string[] = animation.notes.filter((n) => !n.includes('decoded picture memory'));
   if (animation.looping && animation.frames.length > 1 && seq.length > animation.frames.length) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (animation.delayClamped) baseNotes.push(animation.delayNote);
@@ -810,6 +817,7 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
     animation.transparent
       ? {
           progressScale: 0.5,
+          markerContext,
           next: (white) => {
             if (white.before.wcag231 !== 'pass' || signal.aborted) return false;
             worker?.terminate();
@@ -836,6 +844,7 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
                   progressOffset: 0.5,
                   progressScale: 0.5,
                   detailSuffix: ' (dark background)',
+                  markerContext,
                   next: (dark) => {
                     const chosen = selectBackgroundReport(white.before, dark.before, animation.label);
                     if (chosen === dark.before) return false;
@@ -851,7 +860,7 @@ async function screenAnimation(bytes: Uint8Array, name: string, signal: AbortSig
             return true;
           },
         }
-      : undefined,
+      : { markerContext },
   );
 }
 
@@ -935,6 +944,7 @@ function render(r: Result): void {
   const v = $('verdict');
   v.textContent = VERDICT_WORD[rep.verdict];
   v.className = `verdict ${rep.verdict}`;
+  $('download-markers').hidden = countFailureMarkers(rep) === 0 && rep.complete;
   const g = rep.general;
   const red = rep.red;
   const areaPct = Math.round(Math.max(g.maxAreaRatio, red.maxAreaRatio) * 100);
@@ -1197,10 +1207,11 @@ function setup(): void {
   });
   $('download-markers').addEventListener('click', () => {
     if (!current) return;
-    const blob = new Blob([formatMarkers([current.before], 'srt')], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([formatMarkers(current.before, 'srt')], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${current.name.replace(/[^\w.-]+/g, '_')}.markers.srt`;
+    const stem = current.name.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_');
+    a.download = `${stem}.flashes.srt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });

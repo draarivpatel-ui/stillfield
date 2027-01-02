@@ -67,6 +67,14 @@ export interface Source {
   crop?: CropInfo;
   /** True when any shown pixel in the source was transparent (GIF); complete after the frames have been consumed. */
   transparent?: boolean;
+  /** One play of a looping GIF or APNG, seconds. */
+  playDuration?: number;
+  /** True when screening repeated that play. */
+  looped?: boolean;
+  /** Seconds from the file's own start to the first video picture. */
+  presentationOffset?: number;
+  /** False when a video does not say both its own start and the file start. */
+  presentationOffsetKnown?: boolean;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
@@ -338,6 +346,8 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     reasons,
     hdr,
     crop,
+    presentationOffset: info.startTime !== undefined && info.videoStartTime !== undefined ? Math.max(0, info.videoStartTime - info.startTime) : 0,
+    presentationOffsetKnown: info.startTime !== undefined && info.videoStartTime !== undefined,
     frames: (async function* () {
       yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop });
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));
@@ -457,6 +467,8 @@ function openLoopedAnimation(file: string, display: DisplaySpec, opts: OpenOptio
     sampled: false,
     reasons,
     crop,
+    playDuration: total,
+    looped: loop && animation.looping && animation.frameCount > 1 && playLoops > 1,
     get transparent() { return transparent; },
     frames,
   };

@@ -2,8 +2,8 @@
 
 ## 0.9.0
 
-The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Each entry gives the joined stretch, its start and end, the plain-language reason from the report and the measured flash rate. Times follow the pictures themselves, including variable frame rate and delayed first pictures; 23.976, 29.97 and 59.94 fps media keep their NTSC frame rates in EDL output. Passes and warning-only screens write valid files with no failure markers, and an incomplete screen says so inside the file. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each input instead of one output replacing the last.
-The web page now has a button beside the JSON download that downloads the same failure markers as SRT.
+The command line can now write failing stretches as marker files with `--markers`. A `.srt` name writes SubRip cues and an `.edl` name writes DaVinci Resolve timeline markers. Entries use short Stillfield lines, entries at the same times are joined, and a failure in a looping GIF or APNG is folded onto one play and says so. EDL timelines start one hour in; Resolve frame rates through 60 fps are kept, and another rate uses 30 fps timecode as a clock. When a video's sound starts before its picture, SRT times use the file's own start when the file gives both starts. Passes and warning-only screens write no failure entries; an empty SRT is honestly empty. An incomplete screen says so inside the file, with a yellow first-frame marker in EDL. Existing files that do not look like Stillfield marker files are refused instead of overwritten. With `--fix`, the markers describe the input before filtering. With several inputs, one numbered marker file is written for each input instead of one output replacing the last.
+The web page now has a button beside the JSON download that downloads the same failure markers as `clip.flashes.srt`. It is hidden when a complete screen has nothing failed.
 
 ## 0.8.2
 

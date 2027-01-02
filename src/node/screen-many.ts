@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os';
 import { extname } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { GIF_FRAME_CACHE_BYTES, GifDecoder } from '../core/gif.ts';
+import { setMarkerContext } from '../core/markers.ts';
+import type { MarkerContext } from '../core/markers.ts';
 import type { Report } from '../core/types.ts';
 import { screen } from './screen.ts';
 import type { ScreenOptions } from './screen.ts';
@@ -96,8 +98,12 @@ export function screenMany(inputs: string[], opts: ScreenOptions, threads = Math
       settle(job);
       next();
     };
-    thread.worker.on('message', (m: { report: Report } | { error: string }) =>
-      end(true, (job) => ('report' in m ? job.resolve(m.report) : job.reject(new Error(m.error)))));
+    thread.worker.on('message', (m: { report: Report; markerContext?: MarkerContext } | { error: string }) =>
+      end(true, (job) => {
+        if (!('report' in m)) return job.reject(new Error(m.error));
+        if (m.markerContext) setMarkerContext(m.report, m.markerContext);
+        job.resolve(m.report);
+      }));
     thread.worker.on('error', (e) => end(false, (job) => job.reject(e instanceof Error ? e : new Error(String(e)))));
     thread.worker.on('exit', (code) => end(false, (job) => job.reject(new Error(`the thread that screened this GIF stopped (code ${code})`))));
     return thread;

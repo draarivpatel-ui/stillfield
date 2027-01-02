@@ -2,6 +2,7 @@
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
 import { DARK_BACKGROUND_RULE_TEXT, selectBackgroundReport } from '../core/background.ts';
+import { setMarkerContext } from '../core/markers.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -99,6 +100,12 @@ async function screenSingleWithTiming(
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
+  setMarkerContext(r, {
+    loopDuration: src.playDuration,
+    looping: src.looped,
+    presentationOffset: src.presentationOffset,
+    presentationOffsetKnown: src.presentationOffsetKnown,
+  });
   const duration = src.expected?.duration;
   const variableTiming = !!src.status?.variableTiming ||
     (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);

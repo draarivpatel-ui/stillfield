@@ -202,7 +202,7 @@ function writeFragmentedDurationClip(kind: FragmentedDurationKind, indexed = fal
     '-fps_mode', 'passthrough', '-c:v', 'libx264', '-g', '10', '-pix_fmt', 'yuv420p', '-output_ts_offset', '2'];
   if (kind === 'dash-single') {
     const mpd = join(OUT, `fragmented-duration-${kind}${tag}.mpd`);
-    const r = spawnSync('ffmpeg', [...head, '-bf', '0', '-f', 'dash', '-seg_duration', '1', '-single_file', '1', mpd], { encoding: 'utf8' });
+    const r = spawnSync('ffmpeg', [...head, '-bf', '0', '-f', 'dash', '-seg_duration', '1', '-single_file', '1', '-single_file_name', `fragmented-duration-${kind}${tag}.mp4`, mpd], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
   } else {
     const flags = kind === 'delay-moov'

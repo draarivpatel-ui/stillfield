@@ -165,6 +165,90 @@ function streamMinusFileStart(file: string): number {
   return Math.max(0, Number(video.start_time) - Number(meta.format.start_time));
 }
 
+type JoinedStreamKind = 'ts' | 'mpg';
+
+/** Raw black and white pictures at 10 fps. Ten frames end on white, so repeating one second part flashes across the joint. */
+function writeJoinedFlashRaw(root: string, seconds: 1 | 2): string {
+  const file = join(root, `marker-joined-flash-${seconds}s.rgb`);
+  if (existsSync(file)) return file;
+  const width = 64;
+  const height = 64;
+  const frames: Buffer[] = [];
+  for (let i = 0; i < seconds * 10; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (i % 2) data.fill(255);
+    frames.push(data);
+  }
+  writeFileSync(file, Buffer.concat(frames));
+  return file;
+}
+
+function joinedStreamFormat(kind: JoinedStreamKind): string {
+  return kind === 'ts' ? 'mpegts' : 'mpeg';
+}
+
+/** One independently timestamped second of the flashing stream, in the container type being tested. */
+function writeJoinedFlashPart(root: string, kind: JoinedStreamKind, offset: number): string {
+  const ext = kind === 'ts' ? 'ts' : 'mpg';
+  const file = join(root, `marker-joined-${kind}-offset-${offset}.part.${ext}`);
+  if (existsSync(file)) return file;
+  const args = ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '64x64', '-r', '10', '-i', writeJoinedFlashRaw(root, 1),
+    '-c:v', 'mpeg2video', '-bf', '0', '-q:v', '2', '-pix_fmt', 'yuv420p'];
+  if (kind === 'ts') args.push('-mpegts_copyts', '1');
+  args.push('-output_ts_offset', String(offset), '-f', joinedStreamFormat(kind), file);
+  const encoded = spawnSync('ffmpeg', args, { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
+}
+
+/** The same pictures encoded as one continuous two second stream. */
+function writeJoinedFlashReference(root: string, kind: JoinedStreamKind): string {
+  const ext = kind === 'ts' ? 'ts' : 'mpg';
+  const file = join(root, `marker-joined-${kind}-reference.${ext}`);
+  if (existsSync(file)) return file;
+  const args = ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '64x64', '-r', '10', '-i', writeJoinedFlashRaw(root, 2),
+    '-c:v', 'mpeg2video', '-bf', '0', '-q:v', '2', '-pix_fmt', 'yuv420p'];
+  if (kind === 'ts') args.push('-mpegts_copyts', '1');
+  args.push('-f', joinedStreamFormat(kind), file);
+  const encoded = spawnSync('ffmpeg', args, { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  return file;
+}
+
+/** Two capture files byte joined, as a simple recording tool writes them. */
+function writeJoinedFlashContainer(root: string, kind: JoinedStreamKind, firstOffset: number, secondOffset: number): string {
+  const ext = kind === 'ts' ? 'ts' : 'mpg';
+  const file = join(root, `marker-joined-${kind}-${firstOffset}-then-${secondOffset}.${ext}`);
+  if (existsSync(file)) return file;
+  const first = writeJoinedFlashPart(root, kind, firstOffset);
+  const second = writeJoinedFlashPart(root, kind, secondOffset);
+  writeFileSync(file, Buffer.concat([readFileSync(first), readFileSync(second)]));
+  return file;
+}
+
+function copytsPictureTimes(file: string, count: number): number[] {
+  const r = spawnSync('ffmpeg', ['-v', 'info', '-nostats', '-copyts', '-i', file, '-map', '0:v:0', '-vf', 'showinfo', '-frames:v', String(count), '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(r.status, 0, r.stderr);
+  const times = [...r.stderr.matchAll(/pts_time:\s*([-+eE\d.]+)/g)].map((m) => Number(m[1]));
+  assert.equal(times.length, count, `expected ${count} decoded pictures in ${file}`);
+  return times;
+}
+
+/** Prove the fixture really has the clock shape being tested before it can prove anything about screening. */
+function assertJoinedClock(file: string, shape: 'same' | 'later' | 'earlier'): void {
+  const times = copytsPictureTimes(file, 20);
+  const step = times[10] - times[9];
+  if (shape === 'same') assert.ok(step < -0.3, `same-clock joint step ${step}`);
+  if (shape === 'later') assert.ok(step > 100, `later-clock joint step ${step}`);
+  if (shape === 'earlier') assert.ok(step < -100, `earlier-clock joint step ${step}`);
+}
+
+function oneGeneralFailure(report: { reasons: { code: string; level: string; start?: number; end?: number }[] }): { start?: number; end?: number } {
+  const failures = report.reasons.filter((x) => x.code === 'general-flash' && x.level === 'fail');
+  assert.equal(failures.length, 1, JSON.stringify(report.reasons));
+  return failures[0];
+}
+
 /** The keyframe-flashing video elementary input shared by the transport-stream marker fixtures. */
 function writeTransportVideo(root: string): string {
   const file = join(root, 'marker-transport-video.mp4');
@@ -608,6 +692,41 @@ test('a program stream with sound first, cut between keyframes, uses the exact d
   const [start] = firstCueTimes(readFileSync(out, 'utf8'));
   const expected = failure.start + shift;
   assert.ok(Math.abs(start - expected) < 0.05, `${start} != ${expected}; exact shift ${shift}`);
+});
+
+test('joined MPEG transport and program streams keep one continuous screening clock', () => {
+  for (const kind of ['ts', 'mpg'] as const) {
+    const referenceRun = runCli([writeJoinedFlashReference(OUT, kind), '--json']);
+    assert.equal(referenceRun.code, 1, `${kind} reference: ${referenceRun.stderr}`);
+    const wanted = JSON.parse(referenceRun.stdout);
+    const wantedFailure = oneGeneralFailure(wanted);
+    for (const [shape, firstOffset, secondOffset] of [
+      ['same', 0, 0],
+      ['later', 0, 500],
+      ['earlier', 500, 0],
+    ] as const) {
+      const file = writeJoinedFlashContainer(OUT, kind, firstOffset, secondOffset);
+      assertJoinedClock(file, shape);
+      const out = join(OUT, `joined-${kind}-${shape}.srt`);
+      const r = runCli([file, '--markers', out, '--json']);
+      assert.equal(r.code, 1, `${kind} ${shape}: ${r.stderr}`);
+      const actual = JSON.parse(r.stdout);
+      const actualFailure = oneGeneralFailure(actual);
+      assert.equal(actual.media.frames, wanted.media.frames, `${kind} ${shape} frame count`);
+      for (const key of ['fps', 'duration', 'failSeconds'] as const) {
+        const actualNumber = key === 'failSeconds' ? actual.failSeconds : actual.media[key];
+        const wantedNumber = key === 'failSeconds' ? wanted.failSeconds : wanted.media[key];
+        assert.ok(Math.abs(actualNumber - wantedNumber) < 0.03, `${kind} ${shape} ${key}: ${actualNumber} != ${wantedNumber}`);
+      }
+      assert.ok(Math.abs((actualFailure.start ?? 0) - (wantedFailure.start ?? 0)) < 0.03, `${kind} ${shape} failure start ${actualFailure.start} != ${wantedFailure.start}`);
+      assert.ok(Math.abs((actualFailure.end ?? 0) - (wantedFailure.end ?? 0)) < 0.03, `${kind} ${shape} failure end ${actualFailure.end} != ${wantedFailure.end}`);
+      assert.ok(!actual.media.notes.some((x: string) => x.includes('non increasing timestamps')), `${kind} ${shape} nudged frames`);
+      const shift = exactPresentationShift(file);
+      const [cueStart] = firstCueTimes(readFileSync(out, 'utf8'));
+      const expectedCue = (wantedFailure.start ?? 0) + shift;
+      assert.ok(Math.abs(cueStart - expectedCue) < 0.05, `${kind} ${shape} cue ${cueStart} != ${expectedCue}`);
+    }
+  }
 });
 
 test('edit list, negative Matroska and wrapped transport starts keep the exact decoded-picture shift', () => {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { firstPictureContainerTime, probe } from '../src/node/ffmpeg.ts';
 import { OUT, runCli, writeClip, writeMixedLoopingGif, writePngFolder, writeSmallFlashingGif, writeWhiteFlashGif } from './helpers.ts';
 
 function rateNumber(rate: string): number {
@@ -729,6 +730,34 @@ test('joined MPEG transport and program streams keep one continuous screening cl
       assert.ok(Math.abs(cueStart - expectedCue) < 0.05, `${kind} ${shape} cue ${cueStart} != ${expectedCue}`);
     }
   }
+});
+
+test('the first picture probe is a small extra run', () => {
+  const file = writeJoinedFlashReference(OUT, 'ts');
+  const combinedOnce = () => {
+    const info = probe(file);
+    const first = firstPictureContainerTime(file, info);
+    assert.ok(first !== undefined && Number.isFinite(first), 'first picture time missing');
+  };
+  combinedOnce();
+  const combined: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const start = performance.now();
+    combinedOnce();
+    combined.push(performance.now() - start);
+  }
+  const pictureOnly: number[] = [];
+  const info = probe(file);
+  for (let i = 0; i < 7; i++) {
+    const start = performance.now();
+    const first = firstPictureContainerTime(file, info);
+    assert.ok(first !== undefined && Number.isFinite(first), 'first picture time missing');
+    pictureOnly.push(performance.now() - start);
+  }
+  combined.sort((a, b) => a - b);
+  pictureOnly.sort((a, b) => a - b);
+  console.log(`first picture probe cost: one-frame ffmpeg median ${pictureOnly[3].toFixed(1)} ms; ffprobe plus it median ${combined[3].toFixed(1)} ms`);
+  assert.ok(pictureOnly[3] < 1000, `one-frame probe took ${pictureOnly[3]} ms`);
 });
 
 test('edit list, negative Matroska and wrapped transport starts keep the exact decoded-picture shift', () => {

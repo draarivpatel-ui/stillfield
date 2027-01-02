@@ -4,7 +4,7 @@ import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
 import { DARK_BACKGROUND_RULE_TEXT, selectBackgroundReport } from '../core/background.ts';
 import { setMarkerContext } from '../core/markers.ts';
 import type { MarkerContext } from '../core/markers.ts';
-import { presentationOffsetNote } from '../core/format.ts';
+import { PRESENTATION_OFFSET_MIN_SECONDS, presentationOffsetNote } from '../core/format.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -120,12 +120,11 @@ async function screenSingleWithTiming(
     loopDuration: src.playDuration,
     looping: src.looped,
   };
-  if (src.videoProbe) {
-    videoProbes.set(r, src.videoProbe);
+  if (src.videoProbe) videoProbes.set(r, src.videoProbe);
+  if (src.videoProbe && r.reasons.some((x) => x.start !== undefined)) {
     const measured = measurePresentationOffset(input, r);
     Object.assign(markerContext, measured);
-    const oneFrame = src.fps > 0 ? 1 / src.fps : Infinity;
-    if (measured.presentationOffsetKnown && measured.presentationOffset + 1e-9 >= oneFrame) {
+    if (measured.presentationOffsetKnown && measured.presentationOffset + 1e-9 >= PRESENTATION_OFFSET_MIN_SECONDS) {
       r.presentationOffset = round3(measured.presentationOffset);
     }
   }

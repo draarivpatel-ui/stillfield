@@ -182,7 +182,7 @@ export interface Report {
   failSeconds?: number;
   /**
    * Seconds from the file's own start to its first picture, present for a video only when that is at least
-   * one frame. Every time in the report still counts from the first picture.
+   * 0.1 s and the report has a timed reason. Every time in the report still counts from the first picture.
    */
   presentationOffset?: number;
   general: ChannelSummary;

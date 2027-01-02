@@ -487,10 +487,12 @@ level, message, start, end, peak), `failSeconds` (time over either threshold, co
 `general` and `red` summaries (max flashes per second, max area over the limit
 in CSS px, time of the worst moment), `fieldMean` when there is a general flash failure (`field`, `quarter` or
 `none`: whether a whole search window mean, only a quarter window mean, or neither reached the same flash rate;
-section 5 step 7), `presentationOffset` when a video's first picture starts at least one frame after the file start
-(seconds from the file start; every report time still counts from the first picture; readable reports name it only
-from 0.1 s), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
-second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
+section 5 step 7), `presentationOffset` when a video's first picture starts at least 0.1 s after the file start
+and the report has a timed reason (seconds from the file start; every report time still counts from the first picture,
+and readable reports use the same threshold; the web page's times already count from file start, so its JSON has no
+field; if every track starts late, the amount can be short by that shared start), `worstWindows[]` (start, end,
+kind, optional reason code, peak flashes per second, peak area, window rectangle in CSS px), `perSecond[]` (second index,
+general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete
 picture size), `media` (source, fps, frames, duration, notes), `disclaimer`.

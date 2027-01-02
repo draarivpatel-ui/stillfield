@@ -2,7 +2,7 @@
 
 ## 0.9.1
 
-A video whose first picture starts one frame or more after the file start now has that delay in JSON as `presentationOffset`. When the delay is at least 0.1 s, the text report names it once while every reported time still counts from the first picture, and the GitHub Action puts the same note with timed annotations, in the job summary when it shows a worst window, and in timed SARIF results.
+A video whose first picture starts at least 0.1 s after the file start now has that delay in JSON as `presentationOffset` when the report has times. The text report names it once while every reported time still counts from the first picture, and the GitHub Action puts the same note with timed annotations, in the job summary when it shows a worst window, and in timed SARIF results. The web page's times already match the player, so its JSON has no field. If every track starts late, the amount can be short by that shared start.
 
 ## 0.9.0 (2027-01-06)
 

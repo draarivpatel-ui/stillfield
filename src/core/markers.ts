@@ -147,7 +147,7 @@ function failText(entry: Entry, looping: boolean, timingUncertain: boolean): str
   return `Stillfield fail${loop}: ${kind}, ${shortNumber(rate)}${minimum ? ' or more' : ''} a second over a large area (limit 3)${timing}`;
 }
 
-function cues(report: Report, context: MarkerContext = {}): Cue[] {
+function cues(report: Report, context: MarkerContext = {}, countFromFirstPicture = true): Cue[] {
   const out: Cue[] = [];
   const entries = failureEntries(report, context);
   const firstFrameFailure = entries.length && entries[0].start < 1 / edlRate(report.media.fps).real ? 0 : -1;
@@ -161,7 +161,7 @@ function cues(report: Report, context: MarkerContext = {}): Cue[] {
     });
   }
   const looping = context.looping === true && (context.loopDuration ?? 0) > 0;
-  const timingUncertain = report.media.kind === 'video' && context.presentationOffsetKnown === false;
+  const timingUncertain = countFromFirstPicture && report.media.kind === 'video' && context.presentationOffsetKnown === false;
   entries.forEach((entry, index) => {
     let text = failText(entry, looping, timingUncertain);
     if (!report.complete && index === firstFrameFailure) text += '; screen incomplete; markers cover only the part screened';
@@ -314,7 +314,7 @@ function edlEvents(items: Cue[], rate: EdlRate, fps: number): string {
 
 /** Render one report as a marker file. */
 export function formatMarkers(report: Report, format: MarkerFormat, context: MarkerContext = getMarkerContext(report) ?? {}): string {
-  const items = cues(report, context);
+  const items = cues(report, context, format === 'srt');
   if (format === 'srt') {
     const offset = context.presentationOffsetKnown === false ? 0 : Math.max(0, context.presentationOffset ?? 0);
     return srtCues(items, offset);

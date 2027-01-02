@@ -2,9 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { formatMarkers } from '../src/core/markers.ts';
 import { OUT, runCli, writeClip } from './helpers.ts';
+import { writeVariableRateClip } from './vfr-media.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
 
@@ -22,6 +24,34 @@ function writeSoundFirstClip(offset = '2', fps = 10, duration = 3): string {
   return file;
 }
 
+/** A calm video whose sound starts before its first picture, so a pass has no timed reason. */
+function writeCalmSoundFirstClip(offset = '2'): string {
+  const file = join(OUT, `presentation-offset-calm-${offset.replace(/\W/g, '_')}.mkv`);
+  if (existsSync(file)) return file;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-itsoffset', offset, '-f', 'lavfi', '-i', 'color=gray:s=192x128:r=10:d=2',
+    '-f', 'lavfi', '-i', `anullsrc=d=${Number(offset) + 2}`,
+    '-map', '0:v', '-map', '1:a', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
+/** Twenty fast pictures followed by long holds, with the whole video half a second after the sound. */
+function writeVariableRateSoundFirstClip(): string {
+  const file = join(OUT, 'presentation-offset-variable-rate.mp4');
+  if (existsSync(file)) return file;
+  const durations = [...Array(20).fill(100), ...Array(4).fill(4000)];
+  const video = writeVariableRateClip(OUT, durations, 'presentation-variable-rate');
+  const seconds = durations.reduce((a, b) => a + b, 0) / 1000;
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds + 1}`,
+    '-itsoffset', '0.5', '-i', video,
+    '-map', '0:a', '-map', '1:v', '-c:a', 'aac', '-c:v', 'copy', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
 /** The same flashing video with sound and picture starting together. */
 async function writeTogetherClip(): Promise<string> {
   const file = join(OUT, 'presentation-offset-together.mp4');
@@ -35,18 +65,40 @@ async function writeTogetherClip(): Promise<string> {
   return file;
 }
 
+/** The elementary H.264 form of the ordinary failing clip, a stream with no container start time. */
+async function writeRawH264Clip(): Promise<string> {
+  const file = join(OUT, 'presentation-offset-raw.h264');
+  if (existsSync(file)) return file;
+  const video = await writeClip('fail-full-4hz', '.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', video, '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb', '-f', 'h264', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return file;
+}
+
+function probeMeta(file: string): { streams: { codec_type: string; start_time?: string; avg_frame_rate?: string }[]; format: { start_time?: string } } {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time,avg_frame_rate:format=start_time', '-of', 'json', file], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  return JSON.parse(probe.stdout);
+}
+
 /** ffprobe's independent measure of the delay from the file start to the first video picture. */
 function presentationShift(file: string): number {
-  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time:format=start_time', '-of', 'json', file], { encoding: 'utf8' });
-  assert.equal(probe.status, 0, probe.stderr);
-  const meta = JSON.parse(probe.stdout);
-  const video = meta.streams.find((x: { codec_type: string }) => x.codec_type === 'video');
-  assert.ok(video, probe.stdout);
+  const meta = probeMeta(file);
+  const video = meta.streams.find((x) => x.codec_type === 'video');
+  assert.ok(video, JSON.stringify(meta));
   return Math.max(0, Number(video.start_time) - Number(meta.format.start_time));
 }
 
+function averageFps(file: string): number {
+  const video = probeMeta(file).streams.find((x) => x.codec_type === 'video');
+  const rate = video?.avg_frame_rate;
+  assert.ok(rate, 'no average video rate');
+  const [a, b] = rate.split('/').map(Number);
+  return b ? a / b : a;
+}
+
 function note(shift: number): string {
-  return `The picture starts ${shift.toFixed(2)} s into the file. Add that to the times below to find them in a player.`;
+  return `The picture starts ${shift.toFixed(2)} s into the file. Add that to this report's times to find them in a player.`;
 }
 
 test('a file whose picture starts after its sound keeps screening times and names the shift once', () => {
@@ -66,14 +118,14 @@ test('a file whose picture starts after its sound keeps screening times and name
   assert.equal(text.stdout.split('\n').filter((line) => line === wanted).length, 1, text.stdout);
 });
 
-test('JSON starts at one frame while the sentence starts at 0.1 s', () => {
+test('JSON and the sentence start together at 0.1 s', () => {
   const belowFile = writeSoundFirstClip('0.0834', 24, 1);
   const belowShift = presentationShift(belowFile);
-  assert.ok(belowShift > 1 / 24, `below test file shift ${belowShift}`);
+  assert.ok(belowShift > 0, `below test file shift ${belowShift}`);
   assert.ok(belowShift < 0.1, `below test file shift ${belowShift}`);
   const belowJson = runCli([belowFile, '--json']);
   assert.equal(belowJson.code, 1, belowJson.stderr);
-  assert.ok(Math.abs(JSON.parse(belowJson.stdout).presentationOffset - belowShift) < 0.02);
+  assert.equal(JSON.parse(belowJson.stdout).presentationOffset, undefined);
   const belowText = runCli([belowFile, '--no-color']);
   assert.equal(belowText.code, 1, belowText.stderr);
   assert.doesNotMatch(belowText.stdout, /picture starts .* into the file/);
@@ -87,6 +139,89 @@ test('JSON starts at one frame while the sentence starts at 0.1 s', () => {
   const atText = runCli([atFile, '--no-color']);
   assert.equal(atText.code, 1, atText.stderr);
   assert.ok(atText.stdout.includes(note(atShift)), atText.stdout);
+});
+
+test('a variable rate picture delay uses the same 0.1 s threshold', () => {
+  const file = writeVariableRateSoundFirstClip();
+  const shift = presentationShift(file);
+  assert.ok(shift > 0.45 && shift < 0.55, `variable-rate test file shift ${shift}`);
+  assert.ok(averageFps(file) < 2, `variable-rate test file average rate ${averageFps(file)}`);
+  const jsonRun = runCli([file, '--json']);
+  assert.equal(jsonRun.code, 1, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.ok(Math.abs(report.presentationOffset - shift) < 0.02, `${report.presentationOffset} != ${shift}`);
+  const text = runCli([file, '--no-color']);
+  assert.equal(text.code, 1, text.stderr);
+  assert.ok(text.stdout.includes(note(shift)), text.stdout);
+});
+
+test('a passing report has no field or sentence even when its picture starts late', () => {
+  const file = writeCalmSoundFirstClip();
+  assert.ok(presentationShift(file) >= 0.1, 'the calm test file should start late');
+  const jsonRun = runCli([file, '--json']);
+  assert.equal(jsonRun.code, 0, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.equal(report.verdict, 'pass');
+  assert.equal(report.presentationOffset, undefined);
+  const text = runCli([file, '--no-color']);
+  assert.equal(text.code, 0, text.stderr);
+  assert.doesNotMatch(text.stdout, /picture starts .* into the file/);
+});
+
+function writeCountingFfmpeg(): { countFile: string; env: Record<string, string> } {
+  const dir = join(OUT, 'presentation-offset-counting-ffmpeg');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const found = spawnSync('sh', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' });
+  assert.equal(found.status, 0, found.stderr);
+  const real = found.stdout.trim();
+  assert.ok(real, 'ffmpeg is not on PATH');
+  const countFile = join(dir, 'count.txt');
+  const wrapper = join(dir, 'ffmpeg');
+  writeFileSync(wrapper, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+appendFileSync(process.env.FFMPEG_COUNT, JSON.stringify(process.argv.slice(2)) + '\\n');
+const r = spawnSync(process.env.REAL_FFMPEG, process.argv.slice(2), { stdio: 'inherit' });
+if (r.error) {
+  console.error(r.error.message);
+  process.exit(1);
+}
+process.exit(r.status ?? 1);
+`);
+  chmodSync(wrapper, 0o755);
+  return { countFile, env: { FFMPEG_PATH: wrapper, REAL_FFMPEG: real, FFMPEG_COUNT: countFile } };
+}
+
+function ffmpegStarts(countFile: string): number {
+  return existsSync(countFile) ? readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+}
+
+test('a pass starts no extra ffmpeg, and SRT never measures the shift twice', async () => {
+  const { countFile, env } = writeCountingFfmpeg();
+  const passing = await writeClip('pass-full-2hz', '.mp4');
+  const plain = runCli([passing, '--json'], env);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.equal(ffmpegStarts(countFile), 3, readFileSync(countFile, 'utf8'));
+
+  rmSync(countFile, { force: true });
+  const srt = join(OUT, 'presentation-offset-counted.srt');
+  rmSync(srt, { force: true });
+  const marked = runCli([writeSoundFirstClip(), '--json', '--markers', srt], env);
+  assert.equal(marked.code, 1, marked.stderr);
+  assert.equal(ffmpegStarts(countFile), 4, readFileSync(countFile, 'utf8'));
+  assert.match(readFileSync(srt, 'utf8'), /00:00:02,\d{3} --> /);
+});
+
+test('a raw h264 EDL is byte for byte the one written without measuring a start time', async () => {
+  const file = await writeRawH264Clip();
+  const edl = join(OUT, 'presentation-offset-raw.edl');
+  rmSync(edl, { force: true });
+  const r = runCli([file, '--json', '--markers', edl]);
+  assert.equal(r.code, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.presentationOffset, undefined);
+  assert.equal(readFileSync(edl, 'utf8'), formatMarkers(report, 'edl'));
 });
 
 test('ordinary video and sound and picture together carry no shift note', async () => {

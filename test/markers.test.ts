@@ -286,3 +286,11 @@ test('unknown video start times say they count from the first picture', () => {
   assert.match(text, /counted from the first picture/);
   assert.match(text, /00:00:01,000 --> 00:00:02,000/);
 });
+
+test('unknown video start times leave EDL text byte for byte unchanged', () => {
+  const input = report({ reasons: [reason(1, 2)] });
+  assert.equal(
+    formatMarkers(input, 'edl', { presentationOffsetKnown: false }),
+    formatMarkers(input, 'edl'),
+  );
+});

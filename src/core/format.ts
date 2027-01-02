@@ -10,13 +10,13 @@ export function fmtTime(s: number): string {
 
 const LABEL: Record<Report['verdict'], string> = { pass: 'PASS', warn: 'WARN', fail: 'FAIL' };
 
-/** Smallest first-picture delay that people are told about; smaller encoder delays are ordinary and invisible. */
-export const PRESENTATION_OFFSET_NOTE_MIN_SECONDS = 0.1;
+/** Smallest first-picture delay carried in a report; smaller encoder delays are ordinary and invisible. */
+export const PRESENTATION_OFFSET_MIN_SECONDS = 0.1;
 
 /** The one plain timing note a report carries when its screening clock starts after the file does. */
 export function presentationOffsetNote(report: Report): string | null {
-  if (report.presentationOffset === undefined || report.presentationOffset < PRESENTATION_OFFSET_NOTE_MIN_SECONDS) return null;
-  return `The picture starts ${report.presentationOffset.toFixed(2)} s into the file. Add that to the times below to find them in a player.`;
+  if (report.presentationOffset === undefined || report.presentationOffset < PRESENTATION_OFFSET_MIN_SECONDS) return null;
+  return `The picture starts ${report.presentationOffset.toFixed(2)} s into the file. Add that to this report's times to find them in a player.`;
 }
 
 export function formatText(report: Report, opts: { color?: boolean } = {}): string {
@@ -39,7 +39,7 @@ export function formatText(report: Report, opts: { color?: boolean } = {}): stri
         `${s.crop.frameWidth} x ${s.crop.frameHeight} shown picture was screened as the whole picture; a pass says nothing about the rest${c.off}`,
     );
   }
-  const offsetNote = presentationOffsetNote(report);
+  const offsetNote = report.reasons.some((x) => x.start !== undefined) ? presentationOffsetNote(report) : null;
   if (offsetNote) lines.push(offsetNote);
   const partial = report.complete === false;
   lines.push(

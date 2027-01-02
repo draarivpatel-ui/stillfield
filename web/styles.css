@@ -287,10 +287,15 @@ td .lvl.warn { background: var(--warn); }
   .field-pair { grid-template-columns: 1fr; }
   .foot { padding: var(--space-5) var(--space-4) var(--space-6); }
 }
-@media (max-width: 24em) {
+/* In px: a phone this narrow, not a wider page with large text. */
+@media (max-width: 384px) {
   .rail { gap: 6px; padding: 0 6px; }
   .wordmark { font-size: 1.125rem; }
   .rail nav { gap: 6px; font-size: 0.8125rem; }
+}
+/* A click in the result focuses it; only one column needs the ring, where a start moves the focus there. */
+@media (min-width: 53.7625em) {
+  .result:focus { outline: none; }
 }
 @media (max-width: 53.75em), (pointer: coarse) {
   .rail a, .samples button, .intake .button, #cancel { min-height: 44px; }

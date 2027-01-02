@@ -42,6 +42,10 @@ test('a clip brings the result into focus once, only in one column and only on r
   await page.click(clip);
   await page.waitForSelector('#verdict');
   assert.ok(await page.locator(clip).evaluate((el) => el === document.activeElement));
+  // A click on the report and a key must not draw a ring round all of it.
+  await page.click('#verdict');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator('#result').evaluate((el) => getComputedStyle(el).outlineStyle), 'none');
   await page.close();
 });
 

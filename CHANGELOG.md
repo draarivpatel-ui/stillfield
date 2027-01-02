@@ -3,8 +3,8 @@
 ## Unreleased
 
 On a page with one column, starting or stopping a screen now puts the result in view and moves the keyboard focus there. Finishing the screen no longer pulls the page back if you have moved on. Opening a link to a test clip leaves the page where it started.
-How it works and Command line are back in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
-On narrow pages and touch screens, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
+How it works and Command line are now in the top bar on phones. With large text the bar scrolls sideways rather than covering more of the page.
+On narrow pages, phones and tablets, the test clips, Choose a file, Screen, Stop and the links in the top bar are at least 44 pixels tall.
 The privacy note now says files are screened on this device, whether it is a phone or a computer.
 
 ## 0.9.0 (2027-01-06)
